@@ -42,7 +42,7 @@ EnvironmentFile=-/etc/agentd/env
 
 NoNewPrivileges=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/agentd /etc/agentd
+ReadWritePaths=/var/lib/agentd /etc/agentd -/var/lib/aditus -/var/lib/apex-astro
 ProtectHome=true
 PrivateTmp=true
 
