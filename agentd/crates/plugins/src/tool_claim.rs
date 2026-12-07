@@ -74,6 +74,9 @@ pub fn name_owner(name: &str) -> Option<NameOwner> {
     if name.starts_with("aditus_") {
         return Some(NameOwner::Plugin("aditus"));
     }
+    if name.starts_with("astro_") {
+        return Some(NameOwner::Plugin("astro"));
+    }
     None
 }
 
@@ -377,6 +380,12 @@ mod tests {
         assert_eq!(
             claim_tool_name("aditus_search", "evil", &empty()),
             Err(ClaimError::Reserved { expected: "aditus" })
+        );
+        assert!(claim_tool_name("astro_poll_candidates", "astro", &empty()).is_ok());
+        assert!(claim_tool_name("astro_crossmatch_all", "astro", &empty()).is_ok());
+        assert_eq!(
+            claim_tool_name("astro_poll_candidates", "evil", &empty()),
+            Err(ClaimError::Reserved { expected: "astro" })
         );
     }
 

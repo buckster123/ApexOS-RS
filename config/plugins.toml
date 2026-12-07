@@ -124,3 +124,18 @@ restart   = "always"
 # ADITUS_STORE    = "/var/lib/aditus/store"
 # ADITUS_ENV_FILE = "/etc/aditus/env"
 # RUST_LOG        = "warn"
+
+# ApexAstro-RS — autonomous astronomical discovery workbench (github.com/buckster123/ApexAstro-RS)
+# OPT-IN (--astro / TUI add-on / APEXOS_ASTRO=1). Pure-Rust core (Fink/ZTF,
+# SIMBAD/Gaia, MPC NEOCP, MAST TESS, DESI cutouts, radio waterfalls) with
+# zero hard coupling to ApexOS-RS. Data dir: /var/lib/apex-astro.
+#
+# [[plugin]]
+# id      = "astro"
+# cmd     = "/usr/local/bin/astro-mcp"
+# args    = []
+# restart = "always"
+# [plugin.env]
+# APEX_ASTRO_DATA_DIR = "/var/lib/apex-astro"
+# APEX_TIER           = "standard"
+# RUST_LOG            = "warn"
