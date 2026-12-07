@@ -272,6 +272,22 @@ mode = "suggest"
 "aditus_disable"   = "ask"
 "aditus_revoke"    = "ask"
 
+# ApexAstro-RS (autonomous sky surveillance & triage, ApexAstro-RS sibling) ---
+# Read/ingest/triage/render tools use HTTPS allowlisted astronomy archives and
+# stay allow. Ephemeral Python sandbox execution and live detector policy
+# registration stay ask so operators review code/policy mutations.
+"astro_poll_candidates"    = "allow"
+"astro_crossmatch_all"     = "allow"
+"astro_inspect_fink_object"= "allow"
+"astro_scan_mpc_neocp"     = "allow"
+"astro_mine_cutouts"       = "allow"
+"astro_morning_digest"     = "allow"
+"astro_inspect_timeseries" = "allow"
+"astro_inspect_waterfall"  = "allow"
+"astro_render_triplet"     = "allow"
+"astro_run_sandbox_script" = "ask"
+"astro_register_detector"  = "ask"
+
 # Cerebro plugin tools --------------------------------------------------------
 "remember"     = "allow"
 "recall"       = "allow"

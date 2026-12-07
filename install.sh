@@ -31,7 +31,7 @@
 # re-verified on a key-less re-run.
 #   APEXOS_MODE=kiosk|headless|desktop      APEXOS_TIER=nano|micro|standard|pro
 #   APEXOS_NO_UI=1   APEXOS_NO_SENSOR=0   APEXOS_NO_CEREBRO_API=0   APEXOS_VOICE=1
-#   APEXOS_IMAGINARIUM=1   APEXOS_SONUS=1   APEXOS_ADITUS=1
+#   APEXOS_IMAGINARIUM=1   APEXOS_SONUS=1   APEXOS_ADITUS=1   APEXOS_ASTRO=1
 #
 # Idempotency: the resolved choices are saved to /etc/agentd/install.conf and
 # restored on every re-run, so `apexos-update` (a flag-forwarding, no-USB re-run) keeps the
@@ -49,6 +49,7 @@
 #   --imaginarium           Install the Imaginarium image/video-gen node (xAI Imagine, BYOK — opt-in)
 #   --sonus                 Install Sonus-RS music generation (Suno via sunoapi.org, BYOK — opt-in)
 #   --aditus                Install Aditus-RS third-party MCP/OpenAPI/skill airlock (opt-in)
+#   --astro                 Install ApexAstro-RS astronomical discovery workbench (opt-in)
 #   --no-voice              Skip whisper + piper wake-word
 #   --api-key=KEY           Set ANTHROPIC_API_KEY non-interactively
 #   --openrouter-key=KEY    Set OPENROUTER_API_KEY
@@ -113,7 +114,7 @@ KEYFILE_NAMES=(apexos.env apexos.conf apexos-rs.env agentd.env apex.env apexos.t
 FOUND_ANTHROPIC=""; FOUND_OPENROUTER=""; FOUND_KEY_SRC=""
 FOUND_MODE=""; FOUND_TIER=""; FOUND_NO_UI=""; FOUND_NO_SENSOR=""
 FOUND_NO_CEREBRO_API=""; FOUND_VOICE=""; FOUND_NO_OCCIPITAL=""; FOUND_IMAGINARIUM=""
-FOUND_SONUS=""; FOUND_ADITUS=""
+FOUND_SONUS=""; FOUND_ADITUS=""; FOUND_ASTRO=""
 
 # Resolved-choices record: written at the end of a successful install and restored
 # on every re-run (load_persisted_config) so `apexos-update` keeps the same
@@ -217,7 +218,8 @@ _parse_key_file() {
   FOUND_IMAGINARIUM=$(_envval "$f" APEXOS_IMAGINARIUM)
   FOUND_SONUS=$(_envval "$f" APEXOS_SONUS)
   FOUND_ADITUS=$(_envval "$f" APEXOS_ADITUS)
-  [[ -n "${FOUND_ANTHROPIC}${FOUND_OPENROUTER}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}" ]]
+  FOUND_ASTRO=$(_envval "$f" APEXOS_ASTRO)
+  [[ -n "${FOUND_ANTHROPIC}${FOUND_OPENROUTER}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}${FOUND_ASTRO}" ]]
 }
 
 # Scan mounted media + the SD boot partition, then probe UNmounted removable
@@ -289,6 +291,7 @@ load_boot_provisioning() {
   [[ -n "$FOUND_IMAGINARIUM"    ]] && ! $IMAGINARIUM_CLI    && { _truthy "$FOUND_IMAGINARIUM"    && NO_IMAGINARIUM=false || NO_IMAGINARIUM=true; }
   [[ -n "$FOUND_SONUS"          ]] && ! $SONUS_CLI          && { _truthy "$FOUND_SONUS"          && NO_SONUS=false      || NO_SONUS=true; }
   [[ -n "$FOUND_ADITUS"         ]] && ! $ADITUS_CLI         && { _truthy "$FOUND_ADITUS"         && NO_ADITUS=false     || NO_ADITUS=true; }
+  [[ -n "$FOUND_ASTRO"          ]] && ! $ASTRO_CLI          && { _truthy "$FOUND_ASTRO"          && NO_ASTRO=false      || NO_ASTRO=true; }
   local what="settings"; [[ -n "$FOUND_ANTHROPIC" ]] && what="key + settings"
   ok "Provisioned from ${FOUND_KEY_SRC} ($what)"
 }
@@ -314,7 +317,7 @@ load_persisted_config() {
     fi
     return 0
   fi
-  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_ui_root
+  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_astro c_ui_root
   c_mode=$(_envval "$CONF_FILE" APEXOS_MODE)
   c_tier=$(_envval "$CONF_FILE" APEXOS_TIER)
   c_no_ui=$(_envval "$CONF_FILE" APEXOS_NO_UI)
@@ -325,6 +328,7 @@ load_persisted_config() {
   c_imaginarium=$(_envval "$CONF_FILE" APEXOS_IMAGINARIUM)
   c_sonus=$(_envval "$CONF_FILE" APEXOS_SONUS)
   c_aditus=$(_envval "$CONF_FILE" APEXOS_ADITUS)
+  c_astro=$(_envval "$CONF_FILE" APEXOS_ASTRO)
   c_ui_root=$(_envval "$CONF_FILE" APEXOS_UI_AS_ROOT)
   [[ -n "$c_mode" ]] && ! $MODE_CLI && MODE="$c_mode"
   [[ -n "$c_tier" ]] && ! $TIER_CLI && TIER="$c_tier"
@@ -336,6 +340,7 @@ load_persisted_config() {
   [[ -n "$c_imaginarium" ]] && ! $IMAGINARIUM_CLI  && { _truthy "$c_imaginarium" && NO_IMAGINARIUM=false || NO_IMAGINARIUM=true; }
   [[ -n "$c_sonus" ]] && ! $SONUS_CLI && { _truthy "$c_sonus" && NO_SONUS=false || NO_SONUS=true; }
   [[ -n "$c_aditus" ]] && ! $ADITUS_CLI && { _truthy "$c_aditus" && NO_ADITUS=false || NO_ADITUS=true; }
+  [[ -n "$c_astro"  ]] && ! $ASTRO_CLI  && { _truthy "$c_astro"  && NO_ASTRO=false  || NO_ASTRO=true; }
   [[ -n "$c_ui_root" ]] && ! $UI_AS_ROOT_CLI && { _truthy "$c_ui_root" && UI_AS_ROOT=true || UI_AS_ROOT=false; }
   ok "Restored install choices from $CONF_FILE (mode=$MODE tier=$TIER)"
 }
@@ -370,6 +375,9 @@ SONUS_ENV=/etc/sonus/env
 # HTTP token is NOT minted here. ADITUS_ENV is knobs only (0640 root:agentd).
 NO_ADITUS=true; ADITUS_INSTALLED=false
 ADITUS_ENV=/etc/aditus/env
+# ApexAstro-RS (astronomical discovery workbench, sibling repo) defaults OFF —
+# opt-in: --astro / --apex-astro / TUI add-on / APEXOS_ASTRO=1.
+NO_ASTRO=true; ASTRO_INSTALLED=false
 API_KEY=""; OPENROUTER_KEY=""; API_KEY_SRC=""
 TIER="auto"; MODE="auto"; REPO_DIR=""
 IS_DESKTOP=false   # MODE==desktop → build the UI but launch a winit window, not the kiosk service
@@ -379,7 +387,7 @@ IS_DESKTOP=false   # MODE==desktop → build the UI but launch a winit window, n
 # user did NOT pass. (Precedence: CLI > USB file > install.conf > auto-detect.)
 MODE_CLI=false; TIER_CLI=false
 NO_UI_CLI=false; NO_CEREBRO_API_CLI=false; NO_SENSOR_CLI=false; NO_VOICE_CLI=false
-NO_OCCIPITAL_CLI=false; IMAGINARIUM_CLI=false; SONUS_CLI=false; ADITUS_CLI=false
+NO_OCCIPITAL_CLI=false; IMAGINARIUM_CLI=false; SONUS_CLI=false; ADITUS_CLI=false; ASTRO_CLI=false
 # Kiosk DRM fallback (SA-13). Default is User=apexos-ui; persist via install.conf.
 UI_AS_ROOT=false; UI_AS_ROOT_CLI=false
 
@@ -399,6 +407,8 @@ for arg in "$@"; do
     --no-sonus)            NO_SONUS=true;  SONUS_CLI=true ;;
     --aditus)              NO_ADITUS=false; ADITUS_CLI=true ;;
     --no-aditus)           NO_ADITUS=true;  ADITUS_CLI=true ;;
+    --astro|--apex-astro)  NO_ASTRO=false;  ASTRO_CLI=true ;;
+    --no-astro|--no-apex-astro) NO_ASTRO=true; ASTRO_CLI=true ;;
     --no-voice)            NO_VOICE=true;  NO_VOICE_CLI=true ;;
     --voice)               NO_VOICE=false; NO_VOICE_CLI=true ;;
     --api-key=*)           API_KEY="${arg#*=}"; API_KEY_SRC="--api-key flag" ;;
@@ -662,6 +672,7 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
   IMAG_STATE="OFF";  $NO_IMAGINARIUM || IMAG_STATE="ON"
   SONUS_STATE="OFF"; $NO_SONUS || SONUS_STATE="ON"
   ADITUS_STATE="OFF"; $NO_ADITUS || ADITUS_STATE="ON"
+  ASTRO_STATE="OFF";  $NO_ASTRO  || ASTRO_STATE="ON"
 
   ADDONS=$(tui_checklist "Components" \
     "Select the components to install:\n(Space to toggle, Enter to confirm)" \
@@ -671,6 +682,7 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
     "imaginarium" "Imaginarium      xAI Imagine image/video gen (paid key)"     "$IMAG_STATE" \
     "sonus"       "Sonus            Suno music generation (paid key)"           "$SONUS_STATE" \
     "aditus"      "Aditus           Third-party MCP/OpenAPI/skill airlock"      "$ADITUS_STATE" \
+    "astro"       "ApexAstro        Autonomous sky surveillance & triage"       "$ASTRO_STATE" \
     "sensor"      "Sensor Head      BME688 air quality + MLX90640 thermal cam"  "$SENSOR_STATE" \
     "voice"       "Voice            Wake-word + whisper transcription"          "OFF")
 
@@ -681,6 +693,7 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
   echo "$ADDONS" | grep -q '"imaginarium"' && NO_IMAGINARIUM=false || NO_IMAGINARIUM=true
   echo "$ADDONS" | grep -q '"sonus"'       && NO_SONUS=false || NO_SONUS=true
   echo "$ADDONS" | grep -q '"aditus"'      && NO_ADITUS=false || NO_ADITUS=true
+  echo "$ADDONS" | grep -q '"astro"'       && NO_ASTRO=false || NO_ASTRO=true
   echo "$ADDONS" | grep -q '"sensor"'      && NO_SENSOR=false || NO_SENSOR=true
   echo "$ADDONS" | grep -q '"voice"'       && NO_VOICE=false  || NO_VOICE=true
 fi
@@ -771,6 +784,7 @@ if ! $YES; then
   ! $NO_IMAGINARIUM && ADDONS_LIST+="  ✓ imaginarium   (xAI Imagine image/video gen)\n"
   ! $NO_SONUS       && ADDONS_LIST+="  ✓ sonus         (Suno music generation)\n"
   ! $NO_ADITUS      && ADDONS_LIST+="  ✓ aditus        (third-party MCP/OpenAPI/skill airlock)\n"
+  ! $NO_ASTRO       && ADDONS_LIST+="  ✓ apex-astro    (autonomous astronomical discovery workbench)\n"
   ! $NO_SENSOR      && ADDONS_LIST+="  ✓ sensor-head   (BME688 + MLX90640)\n"
   ! $NO_VOICE       && ADDONS_LIST+="  ✓ voice         (whisper transcription)\n"
   [[ -n "$API_KEY" ]]        && KEY_STATUS="Anthropic key: set" \
@@ -1654,6 +1668,87 @@ if ! $NO_ADITUS; then
   fi
 fi
 
+# ── ApexAstro-RS (autonomous astronomical discovery workbench, opt-in) ────────
+# Pure-Rust sibling repo (github.com/buckster123/ApexAstro-RS). Always applies
+# low-RAM build bounds + temporary disk-backed build swap on 4 GB / 8 GB boards
+# so rustc cannot OOM-kill mid-compile even when agentd/cerebro are resident.
+if ! $NO_ASTRO; then
+  hdr "ApexAstro-RS (autonomous sky surveillance & triage)"
+  ASTRO_DIR="$(dirname "$REPO_DIR")/ApexAstro-RS"
+
+  astro_provision() {
+    ensure_bootstrap_deps
+    if [[ -d "$ASTRO_DIR/.git" ]]; then
+      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$ASTRO_DIR"
+      info "Updating ApexAstro-RS clone at $ASTRO_DIR …"
+      local GIT_ASTRO=(git -C "$ASTRO_DIR")
+      [[ "$BUILD_USER" != "root" ]] && GIT_ASTRO=(sudo -u "$BUILD_USER" git -C "$ASTRO_DIR")
+      "${GIT_ASTRO[@]}" checkout -- Cargo.lock 2>/dev/null || true
+      "${GIT_ASTRO[@]}" pull --ff-only
+    else
+      info "Cloning ApexAstro-RS …"
+      git clone --depth=1 https://github.com/buckster123/ApexAstro-RS "$ASTRO_DIR"
+      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$ASTRO_DIR"
+    fi
+
+    # Low-RAM build guard + temporary disk-backed swap (ignores zram).
+    local ASTRO_BUILD_ENV=()
+    local ASTRO_RAM_KB ASTRO_AVAIL_KB ASTRO_JOBS
+    ASTRO_RAM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    ASTRO_AVAIL_KB=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    if [[ "$ASTRO_RAM_KB" -gt 0 && "$ASTRO_RAM_KB" -lt 6291456 ]]; then
+      ASTRO_JOBS=2
+      [[ "$ASTRO_RAM_KB" -lt 4718592 ]] && ASTRO_JOBS=1
+      warn "Low-RAM node ($((ASTRO_RAM_KB / 1024)) MB) — ApexAstro build capped: -j$ASTRO_JOBS, opt-level=2, LTO off"
+      ASTRO_BUILD_ENV=(
+        CARGO_BUILD_JOBS="$ASTRO_JOBS"
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+        CARGO_PROFILE_RELEASE_LTO=off
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+      )
+      ensure_build_swap 4194304
+    elif [[ "$ASTRO_AVAIL_KB" -gt 0 && "$ASTRO_AVAIL_KB" -lt 8388608 ]]; then
+      warn "Busy/8GB-class node ($((ASTRO_AVAIL_KB / 1024)) MB RAM available) — capping ApexAstro build to -j2 + swap check"
+      ASTRO_BUILD_ENV=(
+        CARGO_BUILD_JOBS=2
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+        CARGO_PROFILE_RELEASE_LTO=off
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+      )
+      ensure_build_swap 4194304
+    fi
+
+    info "Building astro-mcp + apex-astro CLI …"
+    local ASTRO_LOCK=()
+    [[ -f "$ASTRO_DIR/Cargo.lock" ]] && ASTRO_LOCK=(--locked)
+    sudo -u "$BUILD_USER" env "${ASTRO_BUILD_ENV[@]}" "$CARGO" build --release "${ASTRO_LOCK[@]}" \
+      --bin astro-mcp --bin apex-astro \
+      --manifest-path "$ASTRO_DIR/Cargo.toml" 2>&1 \
+      | grep --line-buffered -E "(^[[:space:]]*Compiling astro|Finished|^error)" || true
+    remove_build_swap
+
+    [[ -x "$ASTRO_DIR/target/release/astro-mcp" ]] \
+      || { warn "astro-mcp build produced no binary"; return 1; }
+    install -m 755 "$ASTRO_DIR/target/release/astro-mcp" /usr/local/bin/astro-mcp
+    [[ -x "$ASTRO_DIR/target/release/apex-astro" ]] \
+      && install -m 755 "$ASTRO_DIR/target/release/apex-astro" /usr/local/bin/apex-astro \
+      || warn "apex-astro CLI binary missing — MCP plugin still usable"
+
+    install -d -o agentd -g agentd /var/lib/apex-astro
+    install -d -o agentd -g agentd /var/lib/apex-astro/artifacts
+    install -d -o agentd -g agentd /var/lib/apex-astro/policies
+    install -d -o agentd -g agentd /var/lib/apex-astro/digests
+    ok "astro-mcp + apex-astro → /usr/local/bin/ (data: /var/lib/apex-astro)"
+    return 0
+  }
+
+  if astro_provision; then
+    ASTRO_INSTALLED=true
+  else
+    warn "ApexAstro-RS not installed — node runs without astronomy tools; apexos-update retries"
+  fi
+fi
+
 # ── Config ─────────────────────────────────────────────────────────────────────
 hdr "Configuration"
 
@@ -1889,6 +1984,25 @@ if $ADITUS_INSTALLED && [[ -f /etc/agentd/plugins.toml ]] \
   ok "Aditus plugin registered in /etc/agentd/plugins.toml"
 fi
 
+# Enable the ApexAstro-RS MCP plugin when the binary installed. Anchored-grep
+# idempotency matches aditus/sonus; data dir owned by agentd at /var/lib/apex-astro.
+if $ASTRO_INSTALLED && [[ -f /etc/agentd/plugins.toml ]] \
+   && ! grep -qE '^[[:space:]]*id[[:space:]]*=[[:space:]]*"astro"' /etc/agentd/plugins.toml; then
+  {
+    echo ""
+    echo "[[plugin]]"
+    echo 'id      = "astro"'
+    echo 'cmd     = "/usr/local/bin/astro-mcp"'
+    echo "args    = []"
+    echo 'restart = "always"'
+    echo "[plugin.env]"
+    echo 'APEX_ASTRO_DATA_DIR = "/var/lib/apex-astro"'
+    echo "APEX_TIER           = \"$TIER\""
+    echo 'RUST_LOG            = "warn"'
+  } >> /etc/agentd/plugins.toml
+  ok "ApexAstro plugin registered in /etc/agentd/plugins.toml"
+fi
+
 # ── policy-sync ───────────────────────────────────────────────────────────────
 # policy.toml is seed-if-absent (self-evolved rules must survive updates), which
 # meant a rule shipped AFTER a node's first install never reached it — the tool
@@ -2092,6 +2206,7 @@ write_install_conf() {
     echo "APEXOS_IMAGINARIUM=$( $NO_IMAGINARIUM && echo false || echo true )"
     echo "APEXOS_SONUS=$( $NO_SONUS && echo false || echo true )"
     echo "APEXOS_ADITUS=$( $NO_ADITUS && echo false || echo true )"
+    echo "APEXOS_ASTRO=$( $NO_ASTRO && echo false || echo true )"
     echo "APEXOS_UI_AS_ROOT=$UI_AS_ROOT"
   } > "$tmp"
   chmod 644 "$tmp"; chown root:root "$tmp"
