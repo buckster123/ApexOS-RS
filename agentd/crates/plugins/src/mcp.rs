@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 use anyhow::{anyhow, Result};
@@ -15,6 +15,10 @@ use apexos_core::{ToolOutput, ToolSpec};
 /// MCP protocol version we negotiate.
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// Bounded handshake timeout for `initialize` and `tools/list` so a wedged
+/// plugin at startup cannot freeze the supervisor for the 30-minute tool window.
+const HANDSHAKE_TIMEOUT_SECS: u64 = 15;
+
 /// Async JSON-RPC client attached to a child process's stdio.
 ///
 /// Wire format: newline-delimited JSON (no Content-Length framing).
@@ -23,6 +27,7 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 pub struct McpClient {
     write_tx: tokio::sync::mpsc::Sender<String>,
     pending:  Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    closed:   Arc<AtomicBool>,
     next_id:  Arc<AtomicU64>,
 }
 
@@ -45,6 +50,7 @@ impl McpClient {
     {
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let closed = Arc::new(AtomicBool::new(false));
 
         let (write_tx, mut write_rx) = tokio::sync::mpsc::channel::<String>(64);
 
@@ -58,6 +64,7 @@ impl McpClient {
 
         let (closed_tx, closed_rx) = oneshot::channel();
         let pending_clone = pending.clone();
+        let closed_clone = closed.clone();
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
@@ -75,6 +82,14 @@ impl McpClient {
                     }
                 }
             }
+            // Peer stdout hit EOF — mark closed and drop all pending oneshot
+            // senders under the same lock so in-flight requests fail immediately
+            // instead of blocking for AGENTD_TOOL_RESULT_TIMEOUT_SECS (30 min).
+            {
+                let mut map = pending_clone.lock().await;
+                closed_clone.store(true, Ordering::Release);
+                map.clear();
+            }
             let _ = closed_tx.send(());
         });
 
@@ -82,6 +97,7 @@ impl McpClient {
             Self {
                 write_tx,
                 pending,
+                closed,
                 next_id: Arc::new(AtomicU64::new(1)),
             },
             closed_rx,
@@ -90,18 +106,26 @@ impl McpClient {
 
     /// Perform the MCP initialize handshake.
     pub async fn initialize(&self) -> Result<()> {
-        self.request("initialize", json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities":    {},
-            "clientInfo":      { "name": "agentd", "version": env!("CARGO_PKG_VERSION") },
-        })).await?;
+        self.request_with_timeout(
+            "initialize",
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities":    {},
+                "clientInfo":      { "name": "agentd", "version": env!("CARGO_PKG_VERSION") },
+            }),
+            std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
+        ).await?;
         // initialized notification has no id and expects no response.
         self.notify("notifications/initialized", json!({})).await
     }
 
     /// Retrieve the tool manifest from the server.
     pub async fn list_tools(&self) -> Result<Vec<ToolSpec>> {
-        let result = self.request("tools/list", json!({})).await?;
+        let result = self.request_with_timeout(
+            "tools/list",
+            json!({}),
+            std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
+        ).await?;
         let tools = result["tools"]
             .as_array()
             .ok_or_else(|| anyhow!("tools/list: missing tools array"))?;
@@ -134,9 +158,32 @@ impl McpClient {
     // ── internal ──────────────────────────────────────────────────────────────
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        // Bounded wait — same knob + default as the turn-level tool timeout
+        // (AGENTD_TOOL_RESULT_TIMEOUT_SECS, 1800s), so a plugin that never
+        // answers can't wedge a caller forever on either the agent path or a
+        // DirectCall, and the pending entry is reclaimed instead of leaking.
+        let timeout = std::time::Duration::from_secs(
+            std::env::var("AGENTD_TOOL_RESULT_TIMEOUT_SECS")
+                .ok().and_then(|s| s.parse().ok()).unwrap_or(1800),
+        );
+        self.request_with_timeout(method, params, timeout).await
+    }
+
+    async fn request_with_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(id, tx);
+        {
+            let mut map = self.pending.lock().await;
+            if self.closed.load(Ordering::Acquire) {
+                anyhow::bail!("MCP server closed before responding to {method}");
+            }
+            map.insert(id, tx);
+        }
 
         if let Err(e) = self.send_line(&json!({
             "jsonrpc": "2.0",
@@ -148,14 +195,6 @@ impl McpClient {
             return Err(e);
         }
 
-        // Bounded wait — same knob + default as the turn-level tool timeout
-        // (AGENTD_TOOL_RESULT_TIMEOUT_SECS, 1800s), so a plugin that never
-        // answers can't wedge a caller forever on either the agent path or a
-        // DirectCall, and the pending entry is reclaimed instead of leaking.
-        let timeout = std::time::Duration::from_secs(
-            std::env::var("AGENTD_TOOL_RESULT_TIMEOUT_SECS")
-                .ok().and_then(|s| s.parse().ok()).unwrap_or(1800),
-        );
         let response = match tokio::time::timeout(timeout, rx).await {
             Ok(r)  => r.map_err(|_| anyhow!("MCP server closed before responding to {method}"))?,
             Err(_) => {
@@ -262,5 +301,46 @@ mod tests {
 
         let (client, _closed) = McpClient::attach_io(client_r, client_w).await.unwrap();
         client.initialize().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn eof_fails_pending_and_future_requests_immediately() {
+        use tokio::io::duplex;
+        let (client_end, server_end) = duplex(4096);
+        let (client_r, client_w) = tokio::io::split(client_end);
+        let (client, closed) = McpClient::attach_io(client_r, client_w).await.unwrap();
+
+        // Simulate a plugin crashing on startup right after spawn.
+        drop(server_end);
+        let _ = closed.await;
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            client.initialize(),
+        )
+        .await
+        .expect("initialize must fail immediately on EOF, not hang until timeout");
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn inflight_request_wakes_immediately_when_peer_crashes() {
+        use tokio::io::duplex;
+        let (client_end, server_end) = duplex(4096);
+        let (client_r, client_w) = tokio::io::split(client_end);
+        let (client, _closed) = McpClient::attach_io(client_r, client_w).await.unwrap();
+
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            drop(server_end);
+        });
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            client.initialize(),
+        )
+        .await
+        .expect("in-flight initialize must wake immediately on EOF");
+        assert!(res.is_err());
     }
 }
