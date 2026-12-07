@@ -205,16 +205,40 @@ fn apply_conversation_cache(messages: &mut [Value], control: &Value) {
     }
 }
 
+/// Anthropic rejects thinking blocks whose signature came from another provider
+/// (e.g., OpenRouter `reasoning_details` / Gemini `thought_signature`) or is
+/// empty. Filter those out so rolling sessions survive Claude <-> Gemini/OAI
+/// backend switches cleanly.
+fn keep_block_for_anthropic(b: &ContentBlock) -> bool {
+    match b {
+        ContentBlock::Thinking { signature, .. } => {
+            !signature.is_empty()
+                && !signature.starts_with(crate::oai::OAI_REASONING_SIG_PREFIX)
+        }
+        _ => true,
+    }
+}
+
 fn msg_to_json(msg: &Message) -> Value {
     match msg {
         Message::User { content } => serde_json::json!({
             "role":    "user",
             "content": content.iter().map(block_to_json).collect::<Vec<_>>(),
         }),
-        Message::Assistant { content } => serde_json::json!({
-            "role":    "assistant",
-            "content": content.iter().map(block_to_json).collect::<Vec<_>>(),
-        }),
+        Message::Assistant { content } => {
+            let mut blocks: Vec<Value> = content
+                .iter()
+                .filter(|b| keep_block_for_anthropic(b))
+                .map(block_to_json)
+                .collect();
+            if blocks.is_empty() {
+                blocks.push(serde_json::json!({ "type": "text", "text": "…" }));
+            }
+            serde_json::json!({
+                "role":    "assistant",
+                "content": blocks,
+            })
+        }
     }
 }
 
@@ -702,6 +726,41 @@ mod tests {
             matches!(c, Chunk::ToolUse { id, name, .. } if id == "tid1" && name == "cerebro.recall")
         });
         assert!(tool.is_some());
+    }
+
+    #[test]
+    fn filters_foreign_and_unsigned_thinking_blocks_in_rolling_history() {
+        let history = vec![
+            Message::User { content: vec![ContentBlock::Text { text: "hi".into() }] },
+            Message::Assistant {
+                content: vec![
+                    ContentBlock::Thinking {
+                        thinking: "gemini thought".into(),
+                        signature: format!(
+                            "{}{{\"reasoning_details\":[]}}",
+                            crate::oai::OAI_REASONING_SIG_PREFIX
+                        ),
+                    },
+                    ContentBlock::Thinking {
+                        thinking: "unsigned local thought".into(),
+                        signature: String::new(),
+                    },
+                    ContentBlock::Thinking {
+                        thinking: "claude thought".into(),
+                        signature: "CLAUDE_SIG_OK".into(),
+                    },
+                    ContentBlock::Text { text: "hello".into() },
+                ],
+            },
+        ];
+
+        let body = build_body("claude-sonnet-5", &history, &[], None, &CacheConfig::default());
+        let blocks = body["messages"][1]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "thinking");
+        assert_eq!(blocks[0]["signature"], "CLAUDE_SIG_OK");
+        assert_eq!(blocks[1]["type"], "text");
+        assert_eq!(blocks[1]["text"], "hello");
     }
 
     #[tokio::test]
