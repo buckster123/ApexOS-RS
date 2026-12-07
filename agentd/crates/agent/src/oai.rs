@@ -2,10 +2,31 @@ use crate::provider::{Chunk, ChunkStream, Provider};
 use apexos_core::{ContentBlock, Message, ToolSpec};
 use async_trait::async_trait;
 use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
+
+/// Prefix stored in `ContentBlock::Thinking.signature` for reasoning metadata
+/// captured from OpenAI-compatible endpoints (OpenRouter `reasoning_details`
+/// including Gemini encrypted `thought_signature` blocks, and Google OAI-compat
+/// per-tool-call `extra_content`).
+///
+/// Namespacing keeps cross-provider rolling threads safe:
+/// - `OaiProvider` only replays `Thinking` blocks carrying this prefix (ignoring
+///   Anthropic signatures from earlier turns).
+/// - `AnthropicProvider` skips `Thinking` blocks carrying this prefix (or empty
+///   signatures) so switching back to Claude never 400s on a foreign signature.
+pub(crate) const OAI_REASONING_SIG_PREFIX: &str = "oai_reasoning_v1:";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct OaiReasoningEnvelope {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reasoning_details: Vec<Value>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    tool_extra_content: HashMap<String, Value>,
+}
 
 /// Per-cloud-backend Bearer keys for OpenAI-compatible endpoints.
 ///
@@ -112,7 +133,7 @@ impl Provider for OaiProvider {
         };
         let model    = self.model.read().await.clone();
         let base_url = self.base_url.read().await.clone();
-        let body = build_body(&model, history, tools, system);
+        let body = build_body_for_backend(&backend, &model, history, tools, system);
 
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
 
@@ -142,13 +163,27 @@ impl Provider for OaiProvider {
 fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
+        // Guard against silent upstream SSE stalls without violating Nano-first
+        // patience (CLAUDE.md: no LLM timeouts under 30s).
+        .read_timeout(std::time::Duration::from_secs(180))
         .build()
         .unwrap_or_default()
 }
 
 // ── request body ─────────────────────────────────────────────────────────────
 
+#[cfg(test)]
 fn build_body(model: &str, history: &[Message], tools: &[ToolSpec], system: Option<&str>) -> Value {
+    build_body_for_backend("openrouter", model, history, tools, system)
+}
+
+fn build_body_for_backend(
+    backend: &str,
+    model: &str,
+    history: &[Message],
+    tools: &[ToolSpec],
+    system: Option<&str>,
+) -> Value {
     let mut messages: Vec<Value> = Vec::new();
 
     if let Some(sys) = system {
@@ -252,20 +287,40 @@ fn build_body(model: &str, history: &[Message], tools: &[ToolSpec], system: Opti
             Message::Assistant { content } => {
                 let mut text = String::new();
                 let mut tool_calls: Vec<Value> = Vec::new();
+                let mut reasoning_details: Vec<Value> = Vec::new();
+                let mut tool_extra_content: HashMap<String, Value> = HashMap::new();
+                let attach_reasoning = matches!(backend, "openrouter" | "oai");
+
+                if attach_reasoning {
+                    for block in content {
+                        if let ContentBlock::Thinking { signature, .. } = block {
+                            if let Some(raw) = signature.strip_prefix(OAI_REASONING_SIG_PREFIX) {
+                                if let Ok(env) = serde_json::from_str::<OaiReasoningEnvelope>(raw) {
+                                    reasoning_details.extend(env.reasoning_details);
+                                    tool_extra_content.extend(env.tool_extra_content);
+                                }
+                            }
+                        }
+                    }
+                }
 
                 for block in content {
                     match block {
                         ContentBlock::Text { text: t } => text.push_str(t),
-                        ContentBlock::Thinking { .. } => {} // no thinking blocks in OAI
+                        ContentBlock::Thinking { .. } => {} // handled above for OpenRouter/OAI
                         ContentBlock::ToolUse { id, name, input } => {
-                            tool_calls.push(serde_json::json!({
+                            let mut tc = serde_json::json!({
                                 "id":   id,
                                 "type": "function",
                                 "function": {
                                     "name":      name,
                                     "arguments": input.to_string(),
                                 },
-                            }));
+                            });
+                            if let Some(extra) = tool_extra_content.get(id) {
+                                tc["extra_content"] = extra.clone();
+                            }
+                            tool_calls.push(tc);
                         }
                         ContentBlock::ToolResult { .. } => {}
                         ContentBlock::Image { .. } => {} // user-only; never in assistant turns
@@ -276,6 +331,9 @@ fn build_body(model: &str, history: &[Message], tools: &[ToolSpec], system: Opti
                 msg["content"] = if text.is_empty() { Value::Null } else { Value::String(text) };
                 if !tool_calls.is_empty() {
                     msg["tool_calls"] = Value::Array(tool_calls);
+                }
+                if !reasoning_details.is_empty() {
+                    msg["reasoning_details"] = Value::Array(reasoning_details);
                 }
                 messages.push(msg);
             }
@@ -342,9 +400,94 @@ fn xai_reasoning_effort_for(model: &str, env_effort: Option<&str>) -> Option<&'s
 
 #[derive(Default)]
 struct ToolCallState {
-    id:   String,
-    name: String,
-    args: String,
+    id:            String,
+    name:          String,
+    args:          String,
+    extra_content: Option<Value>,
+}
+
+/// Merge one streamed `delta.reasoning_details` item into the accumulated array,
+/// returning any newly arrived human-readable thinking delta for live UI display.
+///
+/// OpenRouter streams `reasoning.text` and `reasoning.summary` incrementally
+/// (appending `.text` / `.summary` into the matching entry) while delivering
+/// `reasoning.encrypted` (e.g., Gemini `thought_signature` blocks) with opaque
+/// base64 `.data` that must be preserved verbatim.
+fn merge_reasoning_detail(acc: &mut Vec<Value>, item: &Value) -> Option<String> {
+    let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
+    let item_index = item.get("index").and_then(Value::as_u64);
+    let item_id = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+
+    let visible_delta = match item_type {
+        "reasoning.text" => item.get("text").and_then(Value::as_str).map(str::to_owned),
+        "reasoning.summary" => item.get("summary").and_then(Value::as_str).map(str::to_owned),
+        _ => None,
+    };
+
+    match item_type {
+        "reasoning.text" | "reasoning.summary" => {
+            let text_key = if item_type == "reasoning.text" { "text" } else { "summary" };
+            let target_pos = acc.iter().rposition(|existing| {
+                if existing.get("type").and_then(Value::as_str) != Some(item_type) {
+                    return false;
+                }
+                let ex_index = existing.get("index").and_then(Value::as_u64);
+                let ex_id = existing.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+                match (item_index, item_id) {
+                    (Some(i), Some(id)) => ex_index == Some(i) && (ex_id == Some(id) || ex_id.is_none()),
+                    (Some(i), None) => ex_index == Some(i),
+                    (None, Some(id)) => ex_id == Some(id),
+                    (None, None) => true,
+                }
+            });
+
+            if let Some(pos) = target_pos {
+                if let Some(obj) = acc[pos].as_object_mut() {
+                    if let Some(delta_s) = item.get(text_key).and_then(Value::as_str) {
+                        let cur = obj.get(text_key).and_then(Value::as_str).unwrap_or("").to_owned();
+                        obj.insert(text_key.to_string(), Value::String(format!("{cur}{delta_s}")));
+                    }
+                    if let Some(sig) = item.get("signature").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        obj.insert("signature".to_string(), Value::String(sig.to_owned()));
+                    }
+                    for meta_key in ["id", "format", "index"] {
+                        if let Some(v) = item.get(meta_key) {
+                            if !v.is_null() && obj.get(meta_key).is_none_or(Value::is_null) {
+                                obj.insert(meta_key.to_string(), v.clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                acc.push(item.clone());
+            }
+        }
+        _ => {
+            // Encrypted blocks (`reasoning.encrypted`) or unknown future types:
+            // preserve verbatim, deduplicating identical entries or updating
+            // matching non-empty (id, index) entries without corrupting base64.
+            let dup = acc.iter().any(|existing| existing == item);
+            if !dup {
+                let replace_pos = if let Some(id) = item_id {
+                    acc.iter().rposition(|existing| {
+                        existing.get("type").and_then(Value::as_str) == Some(item_type)
+                            && existing.get("id").and_then(Value::as_str) == Some(id)
+                            && (item_index.is_none()
+                                || existing.get("index").and_then(Value::as_u64) == item_index)
+                    })
+                } else {
+                    None
+                };
+                if let Some(pos) = replace_pos {
+                    acc[pos] = item.clone();
+                } else {
+                    acc.push(item.clone());
+                }
+            }
+        }
+    }
+
+    visible_delta.filter(|s| !s.is_empty())
 }
 
 fn sse_to_chunks(
@@ -355,6 +498,8 @@ fn sse_to_chunks(
         let mut carry: Vec<u8> = Vec::new(); // partial multi-byte chars between chunks
         let mut done = false;
         let mut text_buf: String = String::new();
+        let mut reasoning_buf: String = String::new();
+        let mut reasoning_details: Vec<Value> = Vec::new();
         let mut tool_calls: HashMap<usize, ToolCallState> = HashMap::new();
 
         tokio::pin!(byte_stream);
@@ -376,8 +521,8 @@ fn sse_to_chunks(
                 let line = buf[..pos].trim_end_matches('\r').to_owned();
                 buf.drain(..=pos);
 
-                let data = match line.strip_prefix("data: ") {
-                    Some(d) => d.to_owned(),
+                let data = match line.strip_prefix("data:") {
+                    Some(d) => d.trim_start().to_owned(),
                     None    => continue,
                 };
 
@@ -391,11 +536,45 @@ fn sse_to_chunks(
                     Err(_) => continue,
                 };
 
+                if let Some(err) = val.get("error").filter(|v| !v.is_null()) {
+                    Err(anyhow::anyhow!("OAI stream error: {err}"))?;
+                }
+
                 let choice = match val["choices"].get(0) {
                     Some(c) => c,
                     None    => continue,
                 };
+
+                if choice["finish_reason"].as_str() == Some("error") {
+                    let detail = choice.get("error").unwrap_or(&val);
+                    Err(anyhow::anyhow!("OAI stream terminated with error: {detail}"))?;
+                }
+
                 let delta = &choice["delta"];
+
+                // Reasoning / thinking deltas + OpenRouter `reasoning_details`
+                // (Gemini encrypted thought_signature blocks ride here).
+                let mut emitted_thinking = false;
+                if let Some(rd_arr) = delta["reasoning_details"].as_array() {
+                    for item in rd_arr {
+                        if let Some(t) = merge_reasoning_detail(&mut reasoning_details, item) {
+                            reasoning_buf.push_str(&t);
+                            emitted_thinking = true;
+                            yield Chunk::ThinkingDelta(t);
+                        }
+                    }
+                }
+                if !emitted_thinking {
+                    let plain_reasoning = delta["reasoning"]
+                        .as_str()
+                        .or_else(|| delta["reasoning_content"].as_str());
+                    if let Some(r) = plain_reasoning {
+                        if !r.is_empty() {
+                            reasoning_buf.push_str(r);
+                            yield Chunk::ThinkingDelta(r.to_owned());
+                        }
+                    }
+                }
 
                 // Incremental text
                 if let Some(text) = delta["content"].as_str() {
@@ -411,17 +590,72 @@ fn sse_to_chunks(
                         let idx = tc["index"].as_u64().unwrap_or(0) as usize;
                         let entry = tool_calls.entry(idx).or_default();
                         if let Some(id) = tc["id"].as_str() {
-                            entry.id = id.to_owned();
+                            if !id.is_empty() {
+                                entry.id = id.to_owned();
+                            }
                         }
                         if let Some(name) = tc["function"]["name"].as_str() {
-                            entry.name = name.to_owned();
+                            if !name.is_empty() {
+                                entry.name = name.to_owned();
+                            }
                         }
                         if let Some(args) = tc["function"]["arguments"].as_str() {
                             entry.args.push_str(args);
                         }
+                        if let Some(ec) = tc.get("extra_content").filter(|v| !v.is_null()) {
+                            entry.extra_content = Some(ec.clone());
+                        }
                     }
                 }
             }
+        }
+
+        // Flush a final unterminated line (e.g. an error frame sent right before EOF).
+        if !done && !buf.trim().is_empty() {
+            let line = buf.trim_end_matches('\r');
+            if let Some(d) = line.strip_prefix("data:").map(str::trim_start) {
+                if d.trim() != "[DONE]" {
+                    if let Ok(val) = serde_json::from_str::<Value>(d) {
+                        if let Some(err) = val.get("error").filter(|v| !v.is_null()) {
+                            Err(anyhow::anyhow!("OAI stream error: {err}"))?;
+                        }
+                        if let Some(choice) = val["choices"].get(0) {
+                            if choice["finish_reason"].as_str() == Some("error") {
+                                let detail = choice.get("error").unwrap_or(&val);
+                                Err(anyhow::anyhow!("OAI stream terminated with error: {detail}"))?;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Collect per-tool-call extra_content (e.g. Google OAI-compat thought_signature)
+        let mut tool_extra_content: HashMap<String, Value> = HashMap::new();
+        for tc in tool_calls.values() {
+            if !tc.id.is_empty() {
+                if let Some(ec) = &tc.extra_content {
+                    tool_extra_content.insert(tc.id.clone(), ec.clone());
+                }
+            }
+        }
+
+        // Emit complete thinking block first so history retains reasoning_details /
+        // thought_signatures for the next turn in a tool-use loop.
+        if !reasoning_buf.is_empty() || !reasoning_details.is_empty() || !tool_extra_content.is_empty() {
+            let signature = if !reasoning_details.is_empty() || !tool_extra_content.is_empty() {
+                let env = OaiReasoningEnvelope {
+                    reasoning_details,
+                    tool_extra_content,
+                };
+                match serde_json::to_string(&env) {
+                    Ok(s) => format!("{OAI_REASONING_SIG_PREFIX}{s}"),
+                    Err(_) => String::new(),
+                }
+            } else {
+                String::new()
+            };
+            yield Chunk::ThinkingBlock { thinking: reasoning_buf, signature };
         }
 
         // Emit complete blocks after stream ends
@@ -580,5 +814,147 @@ mod tests {
         assert_eq!(OaiKeyRing::slot_for_backend("xai"), "xai");
         assert_eq!(OaiKeyRing::slot_for_backend("openrouter"), "openrouter");
         assert_eq!(OaiKeyRing::slot_for_backend("ollama"), "oai");
+    }
+
+    #[tokio::test]
+    async fn openrouter_gemini_reasoning_details_stream_and_roundtrip() {
+        let sse = make_sse(&[
+            r#"data: {"choices":[{"delta":{"reasoning":"Checking ","reasoning_details":[{"type":"reasoning.summary","index":0,"format":"google-gemini-v1","summary":"Checking "}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning":"peers.","reasoning_details":[{"type":"reasoning.summary","index":0,"format":"google-gemini-v1","summary":"peers."}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.encrypted","id":"call_99","index":0,"format":"google-gemini-v1","data":"BASE64_THOUGHT_SIG=="}],"tool_calls":[{"index":0,"id":"call_99","type":"function","function":{"name":"send_to_agent","arguments":"{\"node\":\"forge\"}"}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"","function":{"name":"","arguments":""}}]},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ]);
+
+        let chunks: Vec<Chunk> = sse_to_chunks(sse)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
+
+        // Live thinking streamed once per delta (no double-emit when both reasoning + reasoning_details arrive)
+        let deltas: Vec<&str> = chunks
+            .iter()
+            .filter_map(|c| match c {
+                Chunk::ThinkingDelta(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(deltas, vec!["Checking ", "peers."]);
+
+        // Tool call survived empty continuation id/name chunks
+        let tool = chunks.iter().find_map(|c| match c {
+            Chunk::ToolUse { id, name, input } => Some((id.clone(), name.clone(), input.clone())),
+            _ => None,
+        });
+        let (tid, tname, tinput) = tool.expect("expected ToolUse chunk");
+        assert_eq!(tid, "call_99");
+        assert_eq!(tname, "send_to_agent");
+        assert_eq!(tinput["node"], "forge");
+
+        // ThinkingBlock captured the namespaced envelope and round-trips on openrouter
+        let (thinking, sig) = chunks
+            .iter()
+            .find_map(|c| match c {
+                Chunk::ThinkingBlock { thinking, signature } => Some((thinking.clone(), signature.clone())),
+                _ => None,
+            })
+            .expect("expected ThinkingBlock");
+        assert_eq!(thinking, "Checking peers.");
+        assert!(sig.starts_with(OAI_REASONING_SIG_PREFIX));
+
+        let history = vec![
+            Message::User { content: vec![ContentBlock::Text { text: "say hi".into() }] },
+            Message::Assistant {
+                content: vec![
+                    ContentBlock::Thinking { thinking, signature: sig },
+                    ContentBlock::ToolUse { id: tid, name: tname, input: tinput },
+                ],
+            },
+            Message::User {
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call_99".into(),
+                    content: Value::String("sent".into()),
+                    is_error: false,
+                }],
+            },
+        ];
+
+        // OpenRouter replays reasoning_details intact
+        let or_body = build_body_for_backend("openrouter", "google/gemini-neon-latest", &history, &[], None);
+        let assistant_msg = &or_body["messages"][1];
+        let rd = assistant_msg["reasoning_details"].as_array().expect("reasoning_details replayed");
+        assert_eq!(rd.len(), 2);
+        assert_eq!(rd[0]["type"], "reasoning.summary");
+        assert_eq!(rd[0]["summary"], "Checking peers.");
+        assert_eq!(rd[1]["type"], "reasoning.encrypted");
+        assert_eq!(rd[1]["data"], "BASE64_THOUGHT_SIG==");
+
+        // Switching to xai/ollama mid-thread does NOT attach OpenRouter reasoning_details
+        let xai_body = build_body_for_backend("xai", "grok-4.5", &history, &[], None);
+        assert!(xai_body["messages"][1].get("reasoning_details").is_none());
+    }
+
+    #[tokio::test]
+    async fn google_oai_compat_extra_content_thought_signature_roundtrips() {
+        let sse = make_sse(&[
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_g1","type":"function","function":{"name":"status","arguments":"{}"},"extra_content":{"google":{"thought_signature":"Ep0CCpoC_SIG"}}}]},"finish_reason":"tool_calls"}]}"#,
+            "data: [DONE]",
+        ]);
+
+        let chunks: Vec<Chunk> = sse_to_chunks(sse)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
+
+        let (thinking, sig) = chunks
+            .iter()
+            .find_map(|c| match c {
+                Chunk::ThinkingBlock { thinking, signature } => Some((thinking.clone(), signature.clone())),
+                _ => None,
+            })
+            .expect("expected ThinkingBlock holding tool extra_content");
+
+        let history = vec![
+            Message::Assistant {
+                content: vec![
+                    ContentBlock::Thinking { thinking, signature: sig },
+                    ContentBlock::ToolUse { id: "call_g1".into(), name: "status".into(), input: serde_json::json!({}) },
+                ],
+            },
+        ];
+        let body = build_body_for_backend("oai", "gemini-2.5-pro", &history, &[], None);
+        assert_eq!(
+            body["messages"][0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
+            "Ep0CCpoC_SIG"
+        );
+    }
+
+    #[tokio::test]
+    async fn ignores_anthropic_thinking_signatures_on_oai() {
+        let history = vec![Message::Assistant {
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking: "claude thought".into(),
+                    signature: "AnthropicRawBase64Sig".into(),
+                },
+                ContentBlock::Text { text: "hi".into() },
+            ],
+        }];
+        let body = build_body_for_backend("openrouter", "google/gemini-neon-latest", &history, &[], None);
+        assert!(body["messages"][0].get("reasoning_details").is_none());
+        assert_eq!(body["messages"][0]["content"], "hi");
+    }
+
+    #[tokio::test]
+    async fn surfaces_midstream_sse_error() {
+        let sse = make_sse(&[
+            r#"data: {"error":{"code":400,"message":"Thought signature is not valid"}}"#,
+        ]);
+        let results: Vec<anyhow::Result<Chunk>> = sse_to_chunks(sse).collect().await;
+        assert!(results.iter().any(|r| r.is_err()), "expected stream error to propagate");
     }
 }
