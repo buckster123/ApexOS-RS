@@ -291,9 +291,21 @@ impl Router {
     /// which is a legitimate answer the caller must handle rather than an
     /// error to bubble.
     pub async fn send(&mut self, class: MeshClass, frame: &MeshFrame) -> RouteOutcome {
-        let frame_len = apexos_mesh_proto::encode_datagram(frame)
-            .map(|b| b.len())
-            .unwrap_or(usize::MAX);
+        // `encode_datagram` enforces the 248 B BLE extended-advertisement cap.
+        // Turning `Error::TooLarge` into `usize::MAX` silently dropped every
+        // `send_to_agent` message > ~180 chars from WifiLan too (whose MTU is
+        // 64 KiB). Measure frames above MAX_DATAGRAM_FRAME by payload + header
+        // bound so narrow radio lanes still exclude them while WifiLan carries
+        // normal A2A messages cleanly.
+        let frame_len = match apexos_mesh_proto::encode_datagram(frame) {
+            Ok(b) => b.len(),
+            Err(apexos_mesh_proto::Error::TooLarge) => frame
+                .ct
+                .len()
+                .saturating_add(24)
+                .max(apexos_mesh_proto::MAX_DATAGRAM_FRAME + 1),
+            Err(_) => usize::MAX,
+        };
         let lanes = self.route(class, frame_len);
 
         let mut outcome = RouteOutcome {
@@ -627,6 +639,21 @@ mod tests {
             outcome.failed.is_empty(),
             "refused before trying, not after"
         );
+    }
+
+    #[tokio::test]
+    async fn large_a2a_frame_past_ble_cap_still_routes_over_wifilan() {
+        // Regression: frames > MAX_DATAGRAM_FRAME (248 B) previously mapped
+        // Error::TooLarge → usize::MAX, dropping WifiLan (64 KiB MTU) too.
+        let (wifi, wifi_sent) = MockTransport::up(TransportId::WifiLan, 64 * 1024);
+        let (ble, ble_sent) = MockTransport::up(TransportId::BleGossip, 248);
+        let mut router = Router::new(vec![wifi, ble], 64);
+
+        let outcome = router.send(MeshClass::Gossip, &frame(7, 1, 1200)).await;
+        assert!(outcome.delivered(), "WifiLan must carry >248 B A2A frames");
+        assert_eq!(wifi_sent.load(Ordering::SeqCst), 1);
+        assert_eq!(ble_sent.load(Ordering::SeqCst), 0);
+        assert_eq!(outcome.sent[0].via, TransportId::WifiLan);
     }
 
     #[test]
