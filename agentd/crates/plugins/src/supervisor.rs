@@ -1357,14 +1357,21 @@ impl Supervisor {
                                     .collect();
                                 let ok = outcome.delivered();
                                 let detail = if ok {
-                                    "sent"
+                                    "sent".to_string()
                                 } else if outcome.failed.iter().any(|(id, _)| {
                                     *id == apexos_core::mesh_router::TransportId::BleGossip
                                 }) && radio == 0
                                 {
-                                    "no lane delivered — set radio_id on the peer (or APEXNET_RADIO_MAP) for BLE fallback"
+                                    "no lane delivered — set radio_id on the peer (or APEXNET_RADIO_MAP) for BLE fallback".to_string()
+                                } else if !outcome.failed.is_empty() {
+                                    let reasons: Vec<String> = outcome
+                                        .failed
+                                        .iter()
+                                        .map(|(id, e)| format!("{}: {e:?}", id.as_str()))
+                                        .collect();
+                                    format!("delivery failed ({})", reasons.join("; "))
                                 } else {
-                                    "delivery failed"
+                                    "delivery failed (no usable lane matched frame size/health)".to_string()
                                 };
                                 let mut c = serde_json::json!({
                                     "status": if ok { "sent" } else { "error" },
