@@ -995,9 +995,13 @@ if ! $NO_UI && ! $IS_DESKTOP; then
 fi
 
 mkdir -p /etc/agentd /var/lib/agentd/{workspace,events,ui,cerebro/models,update}
-chown -R agentd:agentd /var/lib/agentd
+# Do not chown media/ — USB helpers require a root-owned mountpoint, and mounted
+# FAT32/exFAT removable drives reject POSIX chown with EPERM. -xdev also ensures
+# we never cross into any mounted filesystem under /var/lib/agentd.
+find /var/lib/agentd -xdev \
+  \( -path '/var/lib/agentd/workspace/media' -o -path '/var/lib/agentd/workspace/media/*' \) -prune \
+  -o -exec chown -h agentd:agentd {} +
 # Workspace is the only tree the tools users may write (2770 setgid).
-# Do not chown media/ — USB helpers require a root-owned mountpoint.
 chown agentd:apexos-workspace /var/lib/agentd/workspace
 chmod 2770 /var/lib/agentd/workspace
 install -d -o agentd -g apexos-workspace -m 2770 /var/lib/agentd/usb-eject /var/lib/agentd/usb-prep
@@ -1006,8 +1010,8 @@ chown agentd:apexos-workspace /var/lib/agentd/notifications.jsonl
 chmod 660 /var/lib/agentd/notifications.jsonl
 # Existing workspace files keep owner; flip group so the fs worker can write.
 if [[ -d /var/lib/agentd/workspace ]]; then
-  find /var/lib/agentd/workspace -mindepth 1 \( -path '/var/lib/agentd/workspace/media' -o -path '/var/lib/agentd/workspace/media/*' \) -prune -o -exec chgrp apexos-workspace {} + 2>/dev/null || true
-  find /var/lib/agentd/workspace -mindepth 1 \( -path '/var/lib/agentd/workspace/media' -o -path '/var/lib/agentd/workspace/media/*' \) -prune -o -exec chmod g+rwX {} + 2>/dev/null || true
+  find /var/lib/agentd/workspace -xdev -mindepth 1 \( -path '/var/lib/agentd/workspace/media' -o -path '/var/lib/agentd/workspace/media/*' \) -prune -o -exec chgrp -h apexos-workspace {} + 2>/dev/null || true
+  find /var/lib/agentd/workspace -xdev -mindepth 1 \( -path '/var/lib/agentd/workspace/media' -o -path '/var/lib/agentd/workspace/media/*' \) -prune -o -exec chmod g+rwX {} + 2>/dev/null || true
 fi
 install -d -o agentd -g apexos-workspace -m 2770 /var/lib/agentd/workspace/notes
 # Self-update: the watchdog consumes ONLY /var/lib/agentd/update/agentd.staged
@@ -1488,11 +1492,12 @@ if ! $NO_IMAGINARIUM; then
       _itok=$(openssl rand -hex 24 2>/dev/null || true)
       [[ -n "$_itok" ]] || _itok=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
       {
-        echo "# Imaginarium node env — the xAI key lives HERE and only here."
-        echo "# agentd / the MCP proxy / the UI never see it; they use IMAGINARIUM_TOKEN."
+        echo "# Imaginarium node env — upstream API keys live HERE and only here."
+        echo "# agentd / the MCP proxy / the UI never see them; they use IMAGINARIUM_TOKEN."
         echo "IMAGINARIUM_TOKEN=${_itok}"
-        echo "# Add your xAI key to activate the node, then re-run apexos-update:"
+        echo "# Add your xAI and/or Google Gemini key to activate the node, then re-run apexos-update:"
         echo "XAI_API_KEY="
+        echo "# GEMINI_API_KEY="
       } > "$IMAG_ENV"
       chmod 600 "$IMAG_ENV"; chown root:root "$IMAG_ENV"
       ok "IMAGINARIUM_TOKEN generated → $IMAG_ENV"
@@ -1509,15 +1514,13 @@ if ! $NO_IMAGINARIUM; then
 
   if imaginarium_provision; then
     IMAGINARIUM_INSTALLED=true
-    # ACTIVE only when the operator has dropped an xAI key in — a keyless
-    # `imaginarium serve` refuses to start (upstream credentials required), so
-    # enabling the unit would just crash-loop, and registering the MCP plugin
-    # would hand the agent ten dead tools.
-    if [[ -n "$(_envval "$IMAG_ENV" XAI_API_KEY)" ]]; then
+    # ACTIVE when the operator has configured at least one upstream key (xAI or
+    # Google Gemini) — a keyless `imaginarium serve` cannot call upstream APIs.
+    if [[ -n "$(_envval "$IMAG_ENV" XAI_API_KEY)" || -n "$(_envval "$IMAG_ENV" GEMINI_API_KEY)" ]]; then
       IMAGINARIUM_ACTIVE=true
     else
-      warn "No XAI_API_KEY in $IMAG_ENV yet — imaginarium installed but not started."
-      info "Add the key there, then re-run apexos-update to activate the node + agent tools."
+      warn "No XAI_API_KEY or GEMINI_API_KEY in $IMAG_ENV yet — imaginarium installed but not started."
+      info "Add a key there, then re-run apexos-update to activate the node + agent tools."
     fi
   else
     warn "Imaginarium not installed — node runs without image/video gen; apexos-update retries"
