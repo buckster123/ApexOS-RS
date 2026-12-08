@@ -216,19 +216,24 @@ mode = "suggest"
 # per SECOND, ≈$0.50 for an 8s clip): the spend-heavy verbs default to "ask",
 # the same footing as web_submit — an external consequence is the operator's
 # call until they trust their agent's budget sense, then flip to "allow".
-"imaginarium_models"         = "allow"
-"imaginarium_estimate"       = "allow"
-"imaginarium_job_status"     = "allow"
-"imaginarium_job_wait"       = "allow"
-"imaginarium_jobs_list"      = "allow"
-"imaginarium_image_generate" = "allow"
-"imaginarium_image_edit"     = "allow"
-"imaginarium_video_generate" = "ask"
-"imaginarium_video_edit"     = "ask"
-"imaginarium_video_extend"   = "ask"
-# craft_video assembles/edits LOCALLY (ffmpeg on the node — concat, audio,
-# normalize): no upstream spend, so it sits on the free-reads footing.
-"imaginarium_craft_video"    = "allow"
+"imaginarium_models"          = "allow"
+"imaginarium_estimate"        = "allow"
+"imaginarium_job_status"      = "allow"
+"imaginarium_job_wait"        = "allow"
+"imaginarium_jobs_list"       = "allow"
+"imaginarium_image_generate"  = "allow"
+"imaginarium_image_edit"      = "allow"
+"imaginarium_image_decompose" = "allow"
+"imaginarium_image_upscale"   = "allow"
+"imaginarium_video_generate"  = "ask"
+"imaginarium_video_edit"      = "ask"
+"imaginarium_video_extend"    = "ask"
+# Local-only media tools (ffmpeg / pure-Rust audio analysis / library import /
+# frame extraction / video craft): zero upstream spend, free-reads footing.
+"imaginarium_import_media"    = "allow"
+"imaginarium_analyze_audio"   = "allow"
+"imaginarium_extract_frame"   = "allow"
+"imaginarium_craft_video"     = "allow"
 
 # Sonus music-gen tools (sonus-mcp, Sonus-RS sibling) -------------------------
 # Same money logic as imaginarium. Reads + downloads are free: allow
