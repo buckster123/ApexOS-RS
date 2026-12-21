@@ -42,7 +42,7 @@ Restart=on-failure
 RestartSec=3
 UMask=0077
 
-# Hardening — KMS/DRM + loopback WS/HTTP (agentd :8787, snapshot :8788).
+# Hardening — KMS/DRM + loopback WS/HTTP (agentd :8787, snapshot :8789).
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

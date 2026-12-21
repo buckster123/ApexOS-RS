@@ -303,36 +303,73 @@ export component SettingsView {
                         letter-spacing: 2px;
                     }
 
-                    HorizontalLayout {
+                    VerticalLayout {
                         spacing: 5px;
-                        alignment: start;
-                        for opt in ["anthropic", "openrouter", "xai", "ollama", "custom"]: Rectangle {
-                            width: 78px;
-                            height: 32px;
-                            border-radius: Palette.radius;
-                            background: (root.backend == opt || (opt == "custom" && (root.backend == "oai" || root.backend == "vllm")))
-                                ? Palette.primary-dim : Palette.surface;
-                            border-width: 1px;
-                            border-color: (root.backend == opt || (opt == "custom" && (root.backend == "oai" || root.backend == "vllm")))
-                                ? Palette.primary : Palette.border;
-                            animate background   { duration: 150ms; }
-                            animate border-color { duration: 150ms; }
-                            TouchArea {
-                                clicked => { root.set-backend(opt == "custom" ? "oai" : opt); }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: start;
+                            for opt in ["gemini", "apexrouter", "anthropic", "openrouter"]: Rectangle {
+                                width: 84px;
+                                height: 32px;
+                                border-radius: Palette.radius;
+                                background: root.backend == opt ? Palette.primary-dim : Palette.surface;
+                                border-width: 1px;
+                                border-color: root.backend == opt ? Palette.primary : Palette.border;
+                                animate background   { duration: 150ms; }
+                                animate border-color { duration: 150ms; }
+                                TouchArea {
+                                    clicked => { root.set-backend(opt); }
+                                }
+                                Text {
+                                    text: opt;
+                                    color: root.backend == opt ? Palette.primary : Palette.text-dim;
+                                    font-size: 9px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
-                            Text {
-                                text: opt;
-                                color: (root.backend == opt || (opt == "custom" && (root.backend == "oai" || root.backend == "vllm")))
-                                    ? Palette.primary : Palette.text-dim;
-                                font-size: 9px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+                        }
+                        HorizontalLayout {
+                            spacing: 5px;
+                            alignment: start;
+                            for opt in ["xai", "ollama", "custom"]: Rectangle {
+                                width: 84px;
+                                height: 32px;
+                                border-radius: Palette.radius;
+                                background: (root.backend == opt || (opt == "custom" && (root.backend == "oai" || root.backend == "vllm")))
+                                    ? Palette.primary-dim : Palette.surface;
+                                border-width: 1px;
+                                border-color: (root.backend == opt || (opt == "custom" && (root.backend == "oai" || root.backend == "vllm")))
+                                    ? Palette.primary : Palette.border;
+                                animate background   { duration: 150ms; }
+                                animate border-color { duration: 150ms; }
+                                TouchArea {
+                                    clicked => { root.set-backend(opt == "custom" ? "oai" : opt); }
+                                }
+                                Text {
+                                    text: opt;
+                                    color: (root.backend == opt || (opt == "custom" && (root.backend == "oai" || root.backend == "vllm")))
+                                        ? Palette.primary : Palette.text-dim;
+                                    font-size: 9px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }
 
-                    // Endpoint URL — editable for local/custom backends; openrouter/xai
+                    // Endpoint URL — editable for local/custom backends; gemini/openrouter/xai
                     // are canonical (server pins them), anthropic doesn't use one.
+                    if root.backend == "gemini": Text {
+                        text: "endpoint: generativelanguage.googleapis.com/v1beta · key " + (root.oai-key-set ? "set ✓" : "NOT SET — enter below");
+                        color: root.oai-key-set ? Palette.text-dim : Palette.warning;
+                        font-size: 10px;
+                    }
+                    if root.backend == "apexrouter": Text {
+                        text: "endpoint: " + (root.oai-base-url == "" ? "http://127.0.0.1:8888/v1" : root.oai-base-url) + " · local multi-model router";
+                        color: Palette.text-dim;
+                        font-size: 10px;
+                    }
                     if root.backend == "openrouter": Text {
                         text: "endpoint: openrouter.ai/api/v1 · key " + (root.oai-key-set ? "set ✓" : "NOT SET — enter below");
                         color: root.oai-key-set ? Palette.text-dim : Palette.warning;
@@ -343,7 +380,7 @@ export component SettingsView {
                         color: root.oai-key-set ? Palette.text-dim : Palette.warning;
                         font-size: 10px;
                     }
-                    if root.backend != "anthropic" && root.backend != "openrouter" && root.backend != "xai": HorizontalLayout {
+                    if root.backend != "anthropic" && root.backend != "gemini" && root.backend != "openrouter" && root.backend != "xai": HorizontalLayout {
                         spacing: 6px;
                         Rectangle {
                             height: 32px;
@@ -417,10 +454,14 @@ export component SettingsView {
                             if key-input.text == "": Text {
                                 x: 10px;
                                 text: root.oai-key-set
-                                    ? (root.backend == "xai" ? "xAI key (set ✓ — paste to replace)"
+                                    ? (root.backend == "gemini" ? "Gemini key (set ✓ — paste to replace)"
+                                        : root.backend == "apexrouter" ? "ApexRouter bearer (set ✓ — paste to replace)"
+                                        : root.backend == "xai" ? "xAI key (set ✓ — paste to replace)"
                                         : root.backend == "openrouter" ? "OpenRouter key (set ✓ — paste to replace)"
                                         : "OAI key (set ✓ — paste to replace)")
-                                    : (root.backend == "xai" ? "xAI API key (console.x.ai)"
+                                    : (root.backend == "gemini" ? "GEMINI_API_KEY (AIza…)"
+                                        : root.backend == "apexrouter" ? "Optional ApexRouter token (blank if local)"
+                                        : root.backend == "xai" ? "xAI API key (console.x.ai)"
                                         : root.backend == "openrouter" ? "OpenRouter API key (sk-or-…)"
                                         : "OAI API key");
                                 color: Palette.text-dim;
@@ -476,7 +517,14 @@ export component SettingsView {
                         border-width: 1px;
                         border-color: root.oai-base-url == e.url ? Palette.primary : Palette.border;
                         TouchArea {
-                            clicked => { root.apply-endpoint(e.url, e.kind == "ollama" ? "ollama" : "oai"); }
+                            clicked => {
+                                root.apply-endpoint(
+                                    e.url,
+                                    e.kind == "ollama" ? "ollama"
+                                        : e.kind == "apexrouter" ? "apexrouter"
+                                        : "oai"
+                                );
+                            }
                         }
                         HorizontalLayout {
                             padding-left: 14px;

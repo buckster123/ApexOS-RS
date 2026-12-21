@@ -33,7 +33,7 @@ export component AppWindow inherits Window {
     in-out property <image>          thermal-image;   // MLX90640 ironbow heatmap (Rust-built)
     in-out property <[SessionItem]>  sessions;
     in-out property <int>            sessions-selected-count: 0;
-    in-out property <int>            current-session-id: 0;
+    in-out property <string>         current-session-id: "0";
     in-out property <int>            current-view: 0;   // 0=chat 1=system 2=sensor 3=sessions 4=settings (Focus mode)
     in-out property <ShellMode>      shell-mode: ShellMode.desktop;  // Desktop (windowed) ⇄ Focus (full-screen app)
     in-out property <bool>           recording: false;
@@ -232,8 +232,8 @@ export component AppWindow inherits Window {
     callback refresh-workspace-images();
     callback stop-turn();
     callback refresh-sessions();
-    callback restore-session(int);
-    callback sessions-toggle-select(int);
+    callback restore-session(string);
+    callback sessions-toggle-select(string);
     callback sessions-clear-selection();
     callback sessions-export-selected();
     callback sessions-export-all();
@@ -266,7 +266,7 @@ export component AppWindow inherits Window {
     callback remove-peer(string);            // node_id
     callback start-pairing();
     callback redeem-pairing(string, string);     // peer ws_url, code
-    callback open-mesh-thread(int);              // peer thread SessionId → restore
+    callback open-mesh-thread(string);           // peer thread SessionId → restore
     callback refresh-inference();
     callback refresh-audio();
     callback select-audio(string, string);   // path, name
@@ -348,7 +348,9 @@ export component AppWindow inherits Window {
 
     Timer {
         interval: 1000ms;
-        running: Palette.scanlines;
+        // Gate on `agent-busy` (`H-22`) so an idle kiosk sleeps at 0 FPS instead
+        // of repainting 60 FPS 24/7 on Pi V3D.
+        running: Palette.scanlines && root.agent-busy;
         triggered => {
             root.jarvis-phase = !root.jarvis-phase;
             root.jarvis-pulse = root.jarvis-phase ? Palette.glow-max-opacity : 0.0;
@@ -810,10 +812,11 @@ export component AppWindow inherits Window {
                         recording: root.recording;
                         scroll-tick: AgentBridge.chat-scroll-tick;
                         stats: root.sys-stats;
+                        thermal-image: root.thermal-image;
                         sessions: root.sessions;
                         active-session-id: root.current-session-id;
                         sessions-selected-count: root.sessions-selected-count;
-                        soul-text: root.soul-text;
+                        soul-text <=> root.soul-text;
                         policy-mode: root.settings-policy;
                         current-model: root.settings-model;
                         api-key-set: root.settings-api-key-set;

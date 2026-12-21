@@ -2,7 +2,7 @@
 <html lang="en" data-theme="apex">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0d0f18">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -57,7 +57,9 @@
         <span id="agent-name">APEX</span>
       </div>
       <div class="topbar-actions">
+        <button id="sessions-btn" title="Sessions">🕘</button>
         <button id="files-btn" title="Files">📁</button>
+        <button id="settings-btn" class="hidden" title="Node Settings">⚙</button>
         <button id="new-btn" title="New chat">＋ New</button>
         <button id="logout-btn" title="Log out">⏻</button>
       </div>
@@ -87,6 +89,93 @@
     <footer class="files-actions">
       <label class="upload-btn" id="upload-label">⤒ Upload a file<input id="files-upload" type="file" hidden></label>
     </footer>
+  </div>
+
+  <!-- ── Sessions Drawer (headless cockpit parity) ────────────────────────── -->
+  <div id="sessions-panel" class="files hidden">
+    <header class="files-bar">
+      <div class="files-path">Sessions</div>
+      <button id="sessions-refresh" title="Refresh">⟳</button>
+      <button id="sessions-close" title="Close">✕</button>
+    </header>
+    <div id="sessions-msg" class="files-msg hidden"></div>
+    <div id="sessions-list" class="files-list"></div>
+  </div>
+
+  <!-- ── Owner-Gated Node Settings Sheet (headless cockpit parity) ────────── -->
+  <div id="settings-panel" class="files hidden">
+    <header class="files-bar">
+      <div class="files-path">Node Settings</div>
+      <a id="cfg-lucida-link" class="chip-link hidden" target="_blank" rel="noopener noreferrer">Lucida ↗</a>
+      <button id="settings-refresh" title="Reload">⟳</button>
+      <button id="settings-close" title="Close">✕</button>
+    </header>
+    <div id="settings-msg" class="files-msg hidden"></div>
+    <div class="settings-body">
+      <section class="cfg-card">
+        <div class="cfg-head">
+          <span>Inference Backend</span>
+          <span id="cfg-key-badge" class="tool-status"></span>
+        </div>
+        <div id="cfg-backends" class="chip-row"></div>
+      </section>
+
+      <section class="cfg-card">
+        <div class="cfg-head"><span>Model &amp; Endpoint</span></div>
+        <div class="cfg-row">
+          <select id="cfg-model-select" class="cfg-input"></select>
+        </div>
+        <div class="cfg-row">
+          <input id="cfg-model-input" class="cfg-input" type="text" autocomplete="off" placeholder="Model ID (e.g. gemini-3-flash-preview)">
+          <button id="cfg-model-save" class="cfg-btn">Apply</button>
+        </div>
+        <div id="cfg-url-wrap" class="cfg-col">
+          <div class="cfg-sub">OpenAI-Compatible Base URL</div>
+          <div class="cfg-row">
+            <input id="cfg-base-url" class="cfg-input" type="url" autocomplete="off" placeholder="http://127.0.0.1:8888/v1">
+            <button id="cfg-url-8888" class="chip" type="button">:8888</button>
+            <button id="cfg-url-save" class="cfg-btn" type="button">Save URL</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="cfg-card">
+        <div class="cfg-head"><span>Provider API Key</span></div>
+        <div class="cfg-row">
+          <select id="cfg-key-slot" class="cfg-input cfg-slot">
+            <option value="gemini">gemini</option>
+            <option value="anthropic">anthropic</option>
+            <option value="apexrouter">apexrouter</option>
+            <option value="openrouter">openrouter</option>
+            <option value="xai">xai</option>
+            <option value="oai">oai / custom</option>
+          </select>
+          <input id="cfg-key-input" class="cfg-input" type="password" autocomplete="off" placeholder="Paste API key (stored 0600 on node)">
+          <button id="cfg-key-save" class="cfg-btn" type="button">Save</button>
+        </div>
+      </section>
+
+      <section class="cfg-card">
+        <div class="cfg-head"><span>Tool Approval Policy</span></div>
+        <div id="cfg-policy" class="chip-row"></div>
+      </section>
+
+      <section class="cfg-card">
+        <div class="cfg-head"><span>Voice (TTS / STT)</span></div>
+        <div class="cfg-sub">TTS Replies</div>
+        <div id="cfg-voice-tts" class="chip-row"></div>
+        <div class="cfg-sub">STT Microphone</div>
+        <div id="cfg-voice-stt" class="chip-row"></div>
+      </section>
+
+      <section class="cfg-card">
+        <div class="cfg-head">
+          <span>Agent Soul (<code>soul.md</code>)</span>
+          <button id="cfg-soul-save" class="cfg-btn" type="button">Save Soul</button>
+        </div>
+        <textarea id="cfg-soul" class="cfg-input cfg-textarea" rows="8" spellcheck="false" placeholder="Agent identity &amp; operating charter…"></textarea>
+      </section>
+    </div>
   </div>
 
   <script src="/app.js"></script>

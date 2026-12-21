@@ -1781,7 +1781,7 @@ fn screenshot_mirror() -> Value {
     let url = std::env::var("APEXOS_UI_SNAPSHOT_URL")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:8788/snapshot".to_string());
+        .unwrap_or_else(|| "http://127.0.0.1:8789/snapshot".to_string());
 
     let client = match reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -3939,7 +3939,7 @@ fn ui_state_url() -> String {
     std::env::var("APEXOS_UI_STATE_URL")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:8788/state".to_string())
+        .unwrap_or_else(|| "http://127.0.0.1:8789/state".to_string())
 }
 
 /// Best-effort loopback fetch of the shell's /state JSON. None on any failure —

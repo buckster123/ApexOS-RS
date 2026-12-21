@@ -196,9 +196,31 @@ impl IdState {
 /// so the normal (token-present) connection path runs unchanged — no boot refactor.
 /// Returns ONLY on failure (`exec` replaces the process image on success). Unix-only
 /// (every ApexOS-RS tier is Linux/Unix).
+/// Truncate `s` to at most `max_chars` Unicode scalar values, appending `…`
+/// when truncated (`C-15` — never byte-slice `&s[..n]` across multi-byte UTF-8).
+fn trunc_chars(s: &str, max_chars: usize) -> String {
+    let mut it = s.chars();
+    let head: String = it.by_ref().take(max_chars).collect();
+    if it.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
 fn reexec_with_token(token: &str) -> std::io::Error {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("apexos-rs-ui"));
+    // Strip Linux's `" (deleted)"` suffix on `/proc/self/exe` if `apexos-update`
+    // replaced `/usr/local/bin/apexos-rs-ui` while the login wizard was open (`M-20`).
+    let exe = std::env::current_exe()
+        .map(|p| {
+            let s = p.to_string_lossy();
+            match s.strip_suffix(" (deleted)") {
+                Some(clean) => std::path::PathBuf::from(clean),
+                None => p,
+            }
+        })
+        .unwrap_or_else(|_| std::path::PathBuf::from("apexos-rs-ui"));
     std::process::Command::new(exe)
         .args(std::env::args().skip(1))
         .env("AGENTD_TOKEN", token)
@@ -493,14 +515,15 @@ static TOAST_SEQ: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::n
 
 /// Push a toast. Must run on the Slint thread (touches the TOASTS thread-local).
 fn toast(kind: ToastKind, text: &str) {
-    toast_action(kind, text, -1);
+    toast_action(kind, text, "");
 }
 
-/// Push a toast that, when `action_session >= 0`, opens that session on click
+/// Push a toast that, when `action_session` is non-empty, opens that session on click
 /// (the transient toast AND its persisted notification-center copy both carry it).
 /// Used by the mesh-message notification so a peer's message is one click from its
 /// thread. Must run on the Slint thread.
-fn toast_action(kind: ToastKind, text: &str, action_session: i32) {
+fn toast_action(kind: ToastKind, text: &str, action_session: &str) {
+    const NOTIF_LOG_CAP: usize = 100;
     let timeout_ms = match kind {
         ToastKind::Error => 7000,
         ToastKind::Warn => 6000,
@@ -512,18 +535,21 @@ fn toast_action(kind: ToastKind, text: &str, action_session: i32) {
         kind,
         text: text.into(),
         timeout_ms,
-        action_session,
+        action_session: action_session.into(),
     };
     TOASTS.with(|t| {
         if let Some(model) = t.borrow().as_ref() {
             model.push(item.clone());
         }
     });
-    // Persist a copy to the notification center history (newest first) and bump
-    // the tray's unread badge.
+    // Persist a copy to the notification center history (newest first, capped `H-22`)
+    // and bump the tray's unread badge.
     NOTIF_LOG.with(|l| {
         if let Some(model) = l.borrow().as_ref() {
             model.insert(0, item);
+            while model.row_count() > NOTIF_LOG_CAP {
+                model.remove(model.row_count() - 1);
+            }
         }
     });
     UI_WEAK.with(|u| {
@@ -554,9 +580,9 @@ fn notify(kind: ToastKind, text: impl Into<String>) {
 }
 
 /// Like `notify`, but the toast/notification opens `action_session` on click.
-fn notify_action(kind: ToastKind, text: impl Into<String>, action_session: i32) {
+fn notify_action(kind: ToastKind, text: impl Into<String>, action_session: String) {
     let text = text.into();
-    slint::invoke_from_event_loop(move || toast_action(kind, &text, action_session)).ok();
+    slint::invoke_from_event_loop(move || toast_action(kind, &text, &action_session)).ok();
 }
 
 // ── Window manager (G2) ───────────────────────────────────────────────────────
@@ -602,9 +628,15 @@ fn board_remove(m: &slint::VecModel<BoardCard>, id: &str) {
 }
 
 fn board_upsert(m: &slint::VecModel<BoardCard>, card: BoardCard) {
+    const BOARD_LANE_CAP: usize = 64;
     match board_find(m, &card.id) {
         Some(i) => m.set_row_data(i, card),
-        None => m.push(card),
+        None => {
+            if m.row_count() >= BOARD_LANE_CAP {
+                m.remove(0);
+            }
+            m.push(card);
+        }
     }
 }
 
@@ -1917,12 +1949,7 @@ fn parse_reader_markdown(md: &str) -> Vec<(String, String, i32)> {
 
         if in_code {
             if lead.starts_with("```") {
-                let body = code.trim_end().to_string();
-                let body = if body.len() > 4000 {
-                    format!("{}…", &body[..4000])
-                } else {
-                    body
-                };
+                let body = trunc_chars(code.trim_end(), 4000);
                 blocks.push(("code".into(), body, 0));
                 code.clear();
                 in_code = false;
@@ -1963,8 +1990,8 @@ fn parse_reader_markdown(md: &str) -> Vec<(String, String, i32)> {
         }
     }
     flush_para(&mut para, &mut blocks);
-    if in_code && !code.trim().is_empty() {
-        blocks.push(("code".into(), code.trim_end().to_string(), 0));
+    if in_code && !code.trim().is_empty() && blocks.len() < OCCIPITAL_MAX_BLOCKS {
+        blocks.push(("code".into(), trunc_chars(code.trim_end(), 4000), 0));
     }
     blocks
 }
@@ -2702,17 +2729,32 @@ fn wm_index_by_kind(model: &Rc<slint::VecModel<WindowDesc>>, kind: AppKind) -> O
     (0..model.row_count()).find(|&i| model.row_data(i).map(|d| d.kind) == Some(kind))
 }
 
-/// True when a face window exists and is not minimised. Slint-thread only
-/// (reads the WINDOWS thread-local). Gates both the GL face draw and its 30fps
-/// redraw loop, so a closed face window costs nothing on the kiosk.
-fn face_window_visible() -> bool {
+/// True when a face window exists and is the topmost non-minimised window (`H-22`).
+fn face_window_topmost() -> bool {
     WINDOWS.with(|w| {
         w.borrow().as_ref().is_some_and(|m| {
-            wm_index_by_kind(m, AppKind::Face)
-                .and_then(|i| m.row_data(i))
-                .is_some_and(|d| !d.minimized)
+            for i in (0..m.row_count()).rev() {
+                if let Some(d) = m.row_data(i) {
+                    if !d.minimized {
+                        return d.kind == AppKind::Face;
+                    }
+                }
+            }
+            false
         })
     })
+}
+
+/// Gate raw `AfterRendering` GL face drawing strictly on Desktop mode, topmost
+/// non-minimised Face window, and no modal overlays (`H-22`).
+fn face_gl_should_draw(ui: &AppWindow) -> bool {
+    ui.get_shell_mode() == ShellMode::Desktop
+        && !ui.get_start_menu_open()
+        && !ui.get_notif_center_open()
+        && !ui.get_image_picker_open()
+        && !ui.get_identity_wizard_open()
+        && !ui.get_persona_picker_open()
+        && face_window_topmost()
 }
 
 /// Move a window to the top of the z-order (end of the model) and mark it focused.
@@ -3205,9 +3247,22 @@ fn bump_scroll(ui: &AppWindow) {
         .set_chat_scroll_tick(t.wrapping_add(1));
 }
 
-fn push_message(item: MessageItem) {
+const MESSAGES_MODEL_CAP: usize = 300;
+const TOOL_ARGS_DISPLAY_CAP: usize = 8_000;
+const TOOL_OUT_DISPLAY_CAP: usize = 12_000;
+
+fn push_message(mut item: MessageItem) {
+    if !item.tool_args.is_empty() && item.tool_args.len() > TOOL_ARGS_DISPLAY_CAP {
+        item.tool_args = trunc_chars(&item.tool_args, TOOL_ARGS_DISPLAY_CAP).into();
+    }
+    if !item.tool_output.is_empty() && item.tool_output.len() > TOOL_OUT_DISPLAY_CAP {
+        item.tool_output = trunc_chars(&item.tool_output, TOOL_OUT_DISPLAY_CAP).into();
+    }
     MESSAGES.with(|m| {
         if let Some(model) = m.borrow().as_ref() {
+            while model.row_count() >= MESSAGES_MODEL_CAP {
+                model.remove(0);
+            }
             model.push(item);
         }
     });
@@ -3364,7 +3419,7 @@ fn selected_session_ids() -> Vec<u64> {
                 (0..m.row_count())
                     .filter_map(|i| m.row_data(i))
                     .filter(|it| it.selected)
-                    .map(|it| it.session_id as u64)
+                    .filter_map(|it| it.session_id.as_str().parse::<u64>().ok())
                     .collect()
             })
             .unwrap_or_default()
@@ -3507,7 +3562,7 @@ fn inbox_refresh_badge() {
 /// A mesh a2a message from `from` (its thread = `session`) arrived: bump that
 /// peer's unread, refresh preview/time, float it to the top. Marshals onto the
 /// Slint thread (called from the WS receive task).
-fn inbox_upsert(from: String, session: i32, preview: String) {
+fn inbox_upsert(from: String, session: String, preview: String) {
     slint::invoke_from_event_loop(move || {
         INBOX.with(|m| {
             if let Some(model) = m.borrow().as_ref() {
@@ -3532,7 +3587,7 @@ fn inbox_upsert(from: String, session: i32, preview: String) {
                         unread: prior_unread + 1,
                         last_seen: ago_label(0).into(),
                         last_ts: now_secs() as i32,
-                        session,
+                        session: session.into(),
                     },
                 );
             }
@@ -3543,12 +3598,12 @@ fn inbox_upsert(from: String, session: i32, preview: String) {
 }
 
 /// User opened the thread for `session` → clear that peer's unread. Slint thread.
-fn inbox_clear_session(session: i32) {
+fn inbox_clear_session(session: &str) {
     INBOX.with(|m| {
         if let Some(model) = m.borrow().as_ref() {
             for i in 0..model.row_count() {
                 if let Some(mut t) = model.row_data(i) {
-                    if t.session == session && t.unread != 0 {
+                    if t.session.as_str() == session && t.unread != 0 {
                         t.unread = 0;
                         model.set_row_data(i, t);
                     }
@@ -4054,6 +4109,11 @@ fn iaq_label(score: f32) -> &'static str {
 fn web_host(base: &str) -> String {
     let no_scheme = base.split("://").nth(1).unwrap_or(base);
     let host_port = no_scheme.split('/').next().unwrap_or(no_scheme);
+    if host_port.starts_with('[') {
+        if let Some(end) = host_port.find(']') {
+            return host_port[..=end].to_string();
+        }
+    }
     host_port
         .rsplit_once(':')
         .map(|(h, _)| h)
@@ -5338,7 +5398,7 @@ async fn fetch_sessions(client: &reqwest::Client, base_url: &str) -> Vec<Session
     };
     arr.iter()
         .map(|item| SessionItem {
-            session_id: item["session_id"].as_u64().unwrap_or(0) as i32,
+            session_id: item["session_id"].as_u64().unwrap_or(0).to_string().into(),
             time_ago: format_time_ago(item["last_active"].as_u64().unwrap_or(0)).into(),
             message_count: item["message_count"].as_u64().unwrap_or(0) as i32,
             preview: item["preview"].as_str().unwrap_or("").into(),
@@ -5422,7 +5482,15 @@ async fn delete_one(client: &reqwest::Client, base_url: &str, id: u64) -> bool {
 // session (a local `arecord`), so it reaches the mic — unlike agentd's server-side
 // /api/record/* (the sandboxed agentd user can't reach a desktop's PipeWire). The
 // captured WAV is POSTed to /api/transcribe (which runs the STT backend plan).
-const MIC_WAV: &str = "/tmp/apex_mic_capture.wav";
+fn mic_wav_path() -> std::path::PathBuf {
+    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR") {
+        if !dir.trim().is_empty() {
+            return std::path::PathBuf::from(dir).join("apex_mic_capture.wav");
+        }
+    }
+    let uid = unsafe { libc::geteuid() };
+    std::env::temp_dir().join(format!("apex_mic_capture_{uid}.wav"))
+}
 
 fn mic_recorder() -> &'static std::sync::Mutex<Option<tokio::process::Child>> {
     static R: std::sync::OnceLock<std::sync::Mutex<Option<tokio::process::Child>>> =
@@ -5439,16 +5507,17 @@ fn mic_record_start() -> bool {
             let _ = c.start_kill();
         }
     }
-    let _ = std::fs::remove_file(MIC_WAV);
+    let wav = mic_wav_path();
+    let _ = std::fs::remove_file(&wav);
     let mut cmd = tokio::process::Command::new("arecord");
+    cmd.env_remove("AGENTD_TOKEN");
     if let Ok(dev) = std::env::var("ALSA_CAPTURE_DEVICE") {
         if !dev.trim().is_empty() {
             cmd.args(["-D", &dev]);
         }
     }
-    cmd.args([
-        "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", "120", MIC_WAV,
-    ]);
+    cmd.args(["-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", "120"])
+        .arg(&wav);
     cmd.kill_on_drop(true);
     match cmd.spawn() {
         Ok(child) => {
@@ -5474,10 +5543,11 @@ async fn mic_stop_and_transcribe(client: &reqwest::Client, base_url: &str) -> St
         }
     }
     let _ = child.wait().await;
-    let Ok(bytes) = tokio::fs::read(MIC_WAV).await else {
+    let wav = mic_wav_path();
+    let Ok(bytes) = tokio::fs::read(&wav).await else {
         return String::new();
     };
-    let _ = tokio::fs::remove_file(MIC_WAV).await;
+    let _ = tokio::fs::remove_file(&wav).await;
     if bytes.is_empty() {
         return String::new();
     }
@@ -6048,7 +6118,11 @@ fn imagine_thumb_backfill(rt: &tokio::runtime::Handle, uw: slint::Weak<AppWindow
                     None => ThumbState::Failed,
                 };
                 IMAGINE_THUMBS.with(|t| {
-                    t.borrow_mut().insert(id2.clone(), state);
+                    let mut map = t.borrow_mut();
+                    if map.len() >= 64 && !map.contains_key(&id2) {
+                        map.clear();
+                    }
+                    map.insert(id2.clone(), state);
                 });
                 if let Some(ui) = uw2.upgrade() {
                     // Repaint the row that just got its poster (in place), and
@@ -6552,6 +6626,14 @@ async fn imagine_download_clip(
     token: &str,
     job_id: &str,
 ) -> Result<std::path::PathBuf, String> {
+    if job_id.is_empty()
+        || job_id.len() > 80
+        || !job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("invalid imagine job_id".into());
+    }
     let dir = imagine_cache_dir();
     let path = dir.join(format!("{job_id}.mp4"));
     if tokio::fs::metadata(&path)
@@ -6609,7 +6691,7 @@ async fn imagine_poster(path: &std::path::Path, w: u32, h: u32) -> Option<(u32, 
         .output()
         .await
         .ok()?;
-    let need = (w * h * 4) as usize;
+    let need = usize::try_from((w as u64).checked_mul(h as u64)?.checked_mul(4)?).ok()?;
     if out.stdout.len() < need {
         return None;
     }
@@ -7189,7 +7271,7 @@ async fn fetch_inbox(client: &reqwest::Client, base_url: &str) -> Vec<InboxThrea
                         unread: t["unread"].as_i64().unwrap_or(0) as i32,
                         last_seen: ago_label(now - last_ts).into(),
                         last_ts: last_ts as i32,
-                        session: t["session"].as_i64().unwrap_or(0) as i32,
+                        session: t["session"].as_u64().unwrap_or(0).to_string().into(),
                     })
                 })
                 .collect()
@@ -7687,17 +7769,14 @@ struct AppState {
 }
 
 // ── Screen mirror (#36): serve a PNG of APEX's own screen ────────────────────
-// APEX's `screenshot_mirror` tool GETs http://127.0.0.1:8788/snapshot. We render
-// the live window via Slint's renderer-agnostic Window::take_snapshot() — works
-// on winit/femtovg (desktop), linuxkms/skia (Pi 5) and femtovg-software (Pi
-// Zero) alike, so there's no DRM framebuffer readback and no Wayland screencopy
-// to fight. Loopback-only: the screen is never exposed on the network.
+// APEX's `screenshot_mirror` tool GETs http://127.0.0.1:8789/snapshot (`D17` / `H-21`,
+// avoiding Callosum on :8788). Loopback-only + strict method/path/Host guard.
 
 fn snapshot_addr() -> String {
     std::env::var("APEXOS_UI_SNAPSHOT_ADDR")
         .ok()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "127.0.0.1:8788".to_string())
+        .unwrap_or_else(|| "127.0.0.1:8789".to_string())
 }
 
 async fn run_snapshot_server(addr: String, ui_weak: slint::Weak<AppWindow>) {
@@ -7710,33 +7789,58 @@ async fn run_snapshot_server(addr: String, ui_weak: slint::Weak<AppWindow>) {
         }
     };
     eprintln!("[mirror] screen-snapshot server on http://{addr}/snapshot (+ /state)");
+    let sem = Arc::new(tokio::sync::Semaphore::new(2));
     loop {
-        let (mut stream, _) = match listener.accept().await {
+        let (mut stream, peer) = match listener.accept().await {
             Ok(p) => p,
             Err(_) => continue,
         };
+        if !peer.ip().is_loopback() {
+            continue;
+        }
+        let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+            continue;
+        };
         let uw = ui_weak.clone();
         tokio::spawn(async move {
-            // Read the request head for the target only: `/state` serves the
-            // shell-structure JSON (adaptive UI's ui_query eyes); anything else
-            // keeps the historical behaviour — the snapshot PNG.
+            let _permit = permit;
             let mut scratch = [0u8; 1024];
-            let n = stream.read(&mut scratch).await.unwrap_or(0);
-            let is_state = std::str::from_utf8(&scratch[..n])
-                .ok()
-                .and_then(|h| h.lines().next())
-                .and_then(|l| l.split_whitespace().nth(1))
-                .is_some_and(|t| t == "/state" || t.starts_with("/state?"));
-            let (status, ctype, body) = if is_state {
+            let n =
+                tokio::time::timeout(std::time::Duration::from_secs(2), stream.read(&mut scratch))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or(0);
+            let head_str = std::str::from_utf8(&scratch[..n]).unwrap_or("");
+            let mut lines = head_str.lines();
+            let req_line = lines.next().unwrap_or("");
+            let mut parts = req_line.split_whitespace();
+            let method = parts.next().unwrap_or("");
+            let target = parts.next().unwrap_or("");
+            // Reject DNS-rebinding cross-host browser requests (`H-21`).
+            let host_ok = lines
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim().eq_ignore_ascii_case("host").then_some(v.trim())
+                })
+                .is_none_or(|h| {
+                    let host = h.split(':').next().unwrap_or(h);
+                    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+                });
+            let (status, ctype, body) = if method != "GET" || !host_ok {
+                ("403 Forbidden", "text/plain", b"forbidden".to_vec())
+            } else if target == "/state" || target.starts_with("/state?") {
                 match capture_state(uw).await {
                     Ok(json) => ("200 OK", "application/json", json.into_bytes()),
                     Err(e) => ("500 Internal Server Error", "text/plain", e.into_bytes()),
                 }
-            } else {
+            } else if target == "/snapshot" || target.starts_with("/snapshot?") {
                 match capture_png(uw).await {
                     Ok(png) => ("200 OK", "image/png", png),
                     Err(e) => ("500 Internal Server Error", "text/plain", e.into_bytes()),
                 }
+            } else {
+                ("404 Not Found", "text/plain", b"not found".to_vec())
             };
             let head = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\n\
@@ -8122,15 +8226,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Terminal (G3d): stdin channel + WS URL (parked until first launch) ────
     let term_url = {
-        let base =
+        let raw =
             std::env::var("AGENTD_WS").unwrap_or_else(|_| "ws://localhost:8787/ws".to_string());
-        let base = base
+        let (path_part, query_part) = match raw.split_once('?') {
+            Some((p, q)) => (p, Some(q)),
+            None => (raw.as_str(), None),
+        };
+        let term_path = path_part
             .strip_suffix("/ws")
             .map(|b| format!("{b}/terminal-ws"))
-            .unwrap_or(base);
-        match std::env::var("AGENTD_TOKEN") {
-            Ok(t) if !t.is_empty() => format!("{base}?token={t}"),
-            _ => base,
+            .unwrap_or_else(|| path_part.to_string());
+        match (query_part, std::env::var("AGENTD_TOKEN")) {
+            (Some(q), Ok(t)) if !t.is_empty() && !q.contains("token=") => {
+                format!("{term_path}?{q}&token={}", percent_encode_component(&t))
+            }
+            (Some(q), _) => format!("{term_path}?{q}"),
+            (None, Ok(t)) if !t.is_empty() => {
+                format!("{term_path}?token={}", percent_encode_component(&t))
+            }
+            (None, _) => term_path,
         }
     };
     {
@@ -8306,24 +8420,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let base =
             std::env::var("AGENTD_WS").unwrap_or_else(|_| "ws://localhost:8787/ws".to_string());
         match std::env::var("AGENTD_TOKEN") {
-            Ok(t) if !t.is_empty() => format!("{base}?token={t}"),
+            Ok(t) if !t.is_empty() && !base.contains("token=") => {
+                let sep = if base.contains('?') { '&' } else { '?' };
+                format!("{base}{sep}token={}", percent_encode_component(&t))
+            }
             _ => base,
         }
     };
     let http_base = ws_to_http(&ws_url);
 
-    // Web launcher (Tier D): point the dashboard tiles at the real agentd host
-    // (not localhost), so the URL is usable from any device on the LAN. Full-URL
-    // env overrides win. Cerebro URL is the Lucida observatory (:8765). Append
-    // ?token= (percent-encoded) so the first paint can park it in sessionStorage
-    // for API/SSE Bearer auth — the shell HTML/CSS/JS themselves are public.
+    // Web launcher (Tier D): seed default Lucida (:8765) and SensorHead (:8080) URLs.
+    // The real `CEREBRO_API_TOKEN` is resolved asynchronously via `GET /api/cerebro`
+    // below (`H-23`) so a desktop human session token in `AGENTD_TOKEN` never poisons
+    // Lucida's `sessionStorage` with a token `cerebro-api` rejects with `401`.
     {
         let host = web_host(&http_base);
         let mut cerebro = std::env::var("CEREBRO_WEB_URL")
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("http://{host}:8765"));
-        if let Ok(t) = std::env::var("AGENTD_TOKEN") {
+        if let Ok(t) = std::env::var("CEREBRO_API_TOKEN") {
             if !t.is_empty() && !cerebro.contains("token=") {
                 let enc = percent_encode_component(&t);
                 let sep = if cerebro.contains('?') { '&' } else { '?' };
@@ -8354,6 +8470,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         builder.build().unwrap_or_default()
     });
+
+    // Resolve Lucida `:8765` token from `GET /api/cerebro` (`H-23`).
+    {
+        let client_cb = Arc::clone(&http_client);
+        let base_cb = http_base.clone();
+        let uw_cb = ui.as_weak();
+        let host = web_host(&http_base);
+        rt.spawn(async move {
+            let Ok(resp) = client_cb
+                .get(format!("{base_cb}/api/cerebro"))
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+            else {
+                return;
+            };
+            if !resp.status().is_success() {
+                return;
+            }
+            let Ok(v) = resp.json::<Value>().await else {
+                return;
+            };
+            let raw_url = v["url"].as_str().unwrap_or("");
+            let tok = v["token"].as_str().unwrap_or("");
+            let mut url = if std::env::var("CEREBRO_WEB_URL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .is_some()
+            {
+                std::env::var("CEREBRO_WEB_URL").unwrap_or_default()
+            } else if !raw_url.is_empty() && !raw_url.contains("127.0.0.1") {
+                raw_url.to_string()
+            } else {
+                format!("http://{host}:8765")
+            };
+            if !tok.is_empty() && !url.contains("token=") {
+                let enc = percent_encode_component(tok);
+                let sep = if url.contains('?') { '&' } else { '?' };
+                url = format!("{url}{sep}token={enc}");
+            }
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = uw_cb.upgrade() {
+                    ui.set_web_cerebro_url(url.into());
+                }
+            })
+            .ok();
+        });
+    }
 
     // ── WS task ──────────────────────────────────────────────────────────────
     let ui_weak = ui.as_weak();
@@ -9731,24 +9895,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tx_restore = tx.clone();
     let ui_weak_restore = ui.as_weak();
     ui.on_restore_session(move |session_id| {
+        let sid_str = session_id.to_string();
+        let Ok(sid_u64) = sid_str.parse::<u64>() else {
+            return;
+        };
         // Clear current message list and switch to chat view
         clear_messages();
         if let Some(ui) = ui_weak_restore.upgrade() {
             ui.set_current_view(0);
             ui.set_current_session_id(session_id);
             ui.set_status("Restoring…".into());
-            // Restoring must also SURFACE the chat: in desktop mode the replay
-            // otherwise lands in a closed/hidden window (set_current_view only
-            // drives the focus shell). Route through the menu-launch path — a
-            // restore is the user's own act, so the latch-clear it performs is
-            // correct — which reveals/creates + focuses the Chat window. Covers
-            // all restore entry points (session row, toast, mesh inbox).
             ui.invoke_launch_app(0); // AppKind::Chat ordinal
         }
         // Ask agentd to replay the session (Rust agentd: hello + resume_session field)
         let payload = serde_json::json!({
             "type": "hello",
-            "resume_session": session_id as u64
+            "resume_session": sid_u64
         })
         .to_string();
         tx_restore.send(payload).ok();
@@ -10224,18 +10386,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_identity_pin_error(false);
                     ui.set_identity_pin_message("".into());
                 } else if k == "OK" {
-                    let (user_id, pin) = ID_STATE.with(|s| {
+                    // Read `ID_STATE` (`login` + `setup`) on the Slint main thread BEFORE
+                    // spawning onto Tokio (`C-16` — `ID_STATE` is `thread_local!`).
+                    let (user_id, pin, login, setup) = ID_STATE.with(|s| {
                         let s = s.borrow();
-                        (s.selected.clone(), s.pin.clone())
+                        (s.selected.clone(), s.pin.clone(), s.login, s.setup)
                     });
-                    let login = ID_STATE.with(|s| s.borrow().login);
                     let ui_w2 = ui_w.clone();
                     let client = Arc::clone(&client_c);
                     let base = base_c.clone();
                     rt_h.spawn(async move {
                         // Login mode (3e): mint a session token + re-exec instead of verify.
                         if login {
-                            let setup = ID_STATE.with(|s| s.borrow().setup);
                             if setup {
                                 do_setup_then_login(&client, &base, pin, ui_w2).await;
                             } else {
@@ -10551,18 +10713,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let client_read = Arc::clone(&http_client);
         let base_read = http_base.clone();
         ui.on_open_mesh_thread(move |session| {
-            inbox_clear_session(session);
-            // Persist the read so the cleared unread survives a restart.
-            let client = Arc::clone(&client_read);
-            let base = base_read.clone();
-            rt_h_read.spawn(async move {
-                let _ = client
-                    .post(format!("{base}/api/mesh/inbox/read"))
-                    .json(&serde_json::json!({ "session": session as u64 }))
-                    .timeout(std::time::Duration::from_secs(8))
-                    .send()
-                    .await;
-            });
+            let sess_str = session.to_string();
+            inbox_clear_session(&sess_str);
+            if let Ok(sess_u64) = sess_str.parse::<u64>() {
+                let client = Arc::clone(&client_read);
+                let base = base_read.clone();
+                rt_h_read.spawn(async move {
+                    let _ = client
+                        .post(format!("{base}/api/mesh/inbox/read"))
+                        .json(&serde_json::json!({ "session": sess_u64 }))
+                        .timeout(std::time::Duration::from_secs(8))
+                        .send()
+                        .await;
+                });
+            }
             if let Some(ui) = uw.upgrade() {
                 ui.invoke_restore_session(session);
             }
@@ -11272,9 +11436,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client_exs = Arc::clone(&http_client);
     let base_exs = http_base.clone();
     let ui_weak_exs = ui.as_weak();
-    ui.on_explorer_select(move |path, abs, ext| {
+    ui.on_explorer_select(move |path, _abs, ext| {
         let p = path.to_string();
-        let a = abs.to_string();
         let e = ext.to_string();
         let name = p.rsplit('/').next().unwrap_or(&p).to_string();
         let Some(ui) = ui_weak_exs.upgrade() else {
@@ -11284,25 +11447,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_explorer_selected_name(name.into());
 
         if is_image_ext(&e) {
-            // Load directly from the absolute path (UI + agentd co-located).
-            match slint::Image::load_from_path(std::path::Path::new(&a)) {
-                Ok(img) => {
-                    let sz = img.size();
-                    ui.set_explorer_preview_image(img);
-                    ui.set_explorer_preview_kind("image".into());
-                    ui.set_explorer_selected_info(
-                        format!("{} · {}×{}", e.to_uppercase(), sz.width, sz.height).into(),
-                    );
-                }
-                Err(_) => {
-                    ui.set_explorer_preview_kind("binary".into());
-                    ui.set_explorer_selected_info(
-                        format!("{} image (no preview)", e.to_uppercase()).into(),
-                    );
-                }
-            }
+            // Decode image previews asynchronously via HTTP (`H-22`) so remote
+            // nodes work and 60fps UI frames never block on synchronous disk IO.
             ui.set_explorer_preview_text("".into());
             ui.set_explorer_can_attach(true);
+            ui.set_explorer_selected_info(format!("{} image (loading…)", e.to_uppercase()).into());
+            let client = Arc::clone(&client_exs);
+            let base = base_exs.clone();
+            let uw = ui_weak_exs.clone();
+            let ext_up = e.to_uppercase();
+            let sel_path = p.clone();
+            rt_h_exs.spawn(async move {
+                let decoded: Option<(u32, u32, Vec<u8>)> = async {
+                    let resp = client
+                        .get(format!("{base}/api/workspace/download"))
+                        .query(&[("path", sel_path.as_str())])
+                        .timeout(std::time::Duration::from_secs(12))
+                        .send()
+                        .await
+                        .ok()?;
+                    if !resp.status().is_success() {
+                        return None;
+                    }
+                    let bytes = resp.bytes().await.ok()?;
+                    tokio::task::spawn_blocking(move || {
+                        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                        let (w, h) = (img.width(), img.height());
+                        Some((w, h, img.into_raw()))
+                    })
+                    .await
+                    .ok()?
+                }
+                .await;
+                slint::invoke_from_event_loop(move || {
+                    let Some(ui) = uw.upgrade() else { return };
+                    if ui.get_explorer_selected_path().as_str() != sel_path {
+                        return;
+                    }
+                    match decoded {
+                        Some((w, h, rgba)) => {
+                            let buf =
+                                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                    &rgba, w, h,
+                                );
+                            ui.set_explorer_preview_image(slint::Image::from_rgba8(buf));
+                            ui.set_explorer_preview_kind("image".into());
+                            ui.set_explorer_selected_info(format!("{ext_up} · {w}×{h}").into());
+                        }
+                        None => {
+                            ui.set_explorer_preview_kind("binary".into());
+                            ui.set_explorer_selected_info(
+                                format!("{ext_up} image (no preview)").into(),
+                            );
+                        }
+                    }
+                })
+                .ok();
+            });
         } else {
             ui.set_explorer_can_attach(false);
             ui.set_explorer_selected_info(if e.is_empty() {
@@ -11377,14 +11578,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let n = name.to_string();
         let content = text.to_string();
         rt_h_nsave.spawn(async move {
-            let ok = client
+            let ok = match client
                 .post(format!("{base}/api/notes/write"))
                 .json(&serde_json::json!({ "name": n, "content": content }))
                 .timeout(std::time::Duration::from_secs(8))
                 .send()
                 .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
+            {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v["ok"].as_bool())
+                    .unwrap_or(true),
+                _ => false,
+            };
             if ok {
                 notify(ToastKind::Success, "Note saved");
                 // Refresh the list so the size label reflects the save.
@@ -11478,9 +11686,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "xdg-open".into());
-        // Run + reap on the blocking pool so we neither block the UI nor leave a zombie.
-        rt_h_url.spawn_blocking(
-            move || match std::process::Command::new(&prog).arg(&u).spawn() {
+        // Run + reap on the blocking pool without leaking AGENTD_TOKEN in env (`H-21`).
+        rt_h_url.spawn_blocking(move || {
+            match std::process::Command::new(&prog)
+                .env_remove("AGENTD_TOKEN")
+                .arg(&u)
+                .spawn()
+            {
                 Ok(mut child) => {
                     let _ = child.wait();
                 }
@@ -11488,8 +11700,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ToastKind::Warn,
                     format!("No browser here — open {shown} on another device"),
                 ),
-            },
-        );
+            }
+        });
     });
 
     // ── Calculator: feed a key to the Rust state machine, show the result ───────
@@ -11728,20 +11940,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|ui| ui.get_settings_backend().to_string())
             .unwrap_or_else(|| "oai".into());
         let slot = match backend.as_str() {
+            "gemini" => "gemini",
+            "apexrouter" => "apexrouter",
             "openrouter" => "openrouter",
             "xai" => "xai",
             _ => "oai", // ollama/vllm/custom
         };
         rt_h_key.spawn(async move {
             let body = serde_json::json!({ slot: k });
-            let ok = client
+            let ok = match client
                 .post(format!("{base}/api/keys"))
                 .json(&body)
                 .timeout(std::time::Duration::from_secs(8))
                 .send()
                 .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
+            {
+                Ok(r) if r.status().is_success() => r
+                    .json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v["ok"].as_bool())
+                    .unwrap_or(false),
+                _ => false,
+            };
             if ok {
                 notify(ToastKind::Success, format!("{slot} API key saved"));
             } else {
@@ -12052,10 +12273,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 slint::RenderingState::AfterRendering => {
-                    // Only paint when a face window is open & visible — the FaceGl
-                    // global keeps stale geometry after it closes.
                     if let (Some(f), Some(ui)) = (&face_gl, geom_weak.upgrade()) {
-                        if !face_window_visible() {
+                        if !face_gl_should_draw(&ui) {
                             return;
                         }
                         let sf = ui.window().scale_factor();
@@ -12096,19 +12315,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
-                slint::RenderingState::RenderingTeardown => face_gl = None,
+                slint::RenderingState::RenderingTeardown => {
+                    if let Some(mut f) = face_gl.take() {
+                        f.destroy();
+                    }
+                }
                 _ => {}
             });
         match res {
             Ok(()) => {
-                // Tell FaceView to publish its rect (gates its sample Timer).
-                // The actual GL draw is separately gated on a real NativeOpenGL
-                // context (face_gl.is_some()), so on a notifier-but-no-GL backend
-                // this just runs a cheap idle Timer while the 2D face shows.
                 ui.global::<FaceGl>().set_active(true);
-                // Drive ~30fps redraws so the GL animation runs (Slint is
-                // on-demand) — but only while a face window is visible, so a
-                // closed face doesn't pin the CPU at 30fps on the kiosk.
                 let redraw_weak = ui.as_weak();
                 let timer = slint::Timer::default();
                 timer.start(
@@ -12116,7 +12332,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     std::time::Duration::from_millis(33),
                     move || {
                         if let Some(ui) = redraw_weak.upgrade() {
-                            if face_window_visible() {
+                            if face_gl_should_draw(&ui) {
                                 ui.window().request_redraw();
                             }
                         }
@@ -12202,7 +12418,7 @@ fn dispatch_event(
                     if let Some(id) = id {
                         state.lock().unwrap_or_else(|e| e.into_inner()).session_id = Some(id);
                         ui.set_status(format!("Session {id}").into());
-                        ui.set_current_session_id(id as i32);
+                        ui.set_current_session_id(id.to_string().into());
                     }
                     // Fresh/restored session — the adaptive-UI rate rail refills.
                     UI_TURN_MUTATIONS.with(|m| m.set(0));
@@ -12240,24 +12456,6 @@ fn dispatch_event(
                 }
             })
             .ok();
-            return;
-        }
-
-        // A mesh peer messaged this node (a2a). It already landed in that peer's
-        // own session (agentd routes it there); surface a global, click-to-open
-        // notification so the user sees it from any active session.
-        "mesh_message" => {
-            let from = ev["from_node"].as_str().unwrap_or("peer");
-            let session = ev["session"].as_u64().unwrap_or(0) as i32;
-            let preview = ev["preview"].as_str().unwrap_or("");
-            let body = if preview.is_empty() {
-                format!("✉ {from}")
-            } else {
-                format!("✉ {from}: {preview}")
-            };
-            notify_action(ToastKind::Info, body, session);
-            // Fold it into the per-peer inbox (grouped threads + unread badge).
-            inbox_upsert(from.to_string(), session, preview.to_string());
             return;
         }
 
@@ -12334,11 +12532,7 @@ fn dispatch_event(
             } else {
                 message
             };
-            let toast_msg = if msg.len() > 160 {
-                format!("{}…", &msg[..160])
-            } else {
-                msg.clone()
-            };
+            let toast_msg = trunc_chars(&msg, 160);
             notify(ToastKind::Error, toast_msg);
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
@@ -12667,10 +12861,11 @@ fn dispatch_event(
                 None
             };
             let w = ui_weak.clone();
+            let output_capped = trunc_chars(&output, TOOL_OUT_DISPLAY_CAP);
             slint::invoke_from_event_loop(move || {
                 if let Some(row) = find_tool_row(&call_id) {
                     update_tool_row(row, |item| {
-                        item.tool_output = output.into();
+                        item.tool_output = output_capped.into();
                         item.tool_status = status.into();
                         item.awaiting_approval = false;
                     });
@@ -12968,9 +13163,19 @@ fn dispatch_event(
         }
 
         Event::MeshMessage {
-            from_node, preview, ..
+            from_node,
+            session,
+            preview,
         } => {
-            let (from, prev) = (from_node.clone(), preview.clone());
+            let sess_str = session.0.to_string();
+            let body = if preview.is_empty() {
+                format!("✉ {from_node}")
+            } else {
+                format!("✉ {from_node}: {preview}")
+            };
+            notify_action(ToastKind::Info, body, sess_str.clone());
+            inbox_upsert(from_node.clone(), sess_str, preview.clone());
+            let (from, prev) = (from_node, preview);
             slint::invoke_from_event_loop(move || {
                 board_push_recent(
                     format!("Mesh ← {from}"),

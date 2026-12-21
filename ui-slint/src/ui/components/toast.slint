@@ -15,7 +15,7 @@ export global Notifications {
     callback show(ToastKind, string);  // implemented in Rust (assigns id, pushes)
     callback dismiss(int);             // implemented in Rust (removes by id)
     callback clear-log();              // implemented in Rust (empties log + unread)
-    callback action(int);              // implemented in Rust (opens the session id)
+    callback action(string);           // implemented in Rust (opens the 64-bit session id)
 }
 
 component ToastCard inherits Rectangle {
@@ -78,7 +78,7 @@ component ToastCard inherits Rectangle {
         }
 
         // Actionable toasts (mesh a2a) get an "open ›" affordance.
-        if item.action-session >= 0: Text {
+        if item.action-session != "": Text {
             text: "open ›";
             color: accent;
             font-size: 11px;
@@ -90,9 +90,9 @@ component ToastCard inherits Rectangle {
     // Click opens the linked session (if any), then dismisses; a plain toast
     // just dismisses.
     TouchArea {
-        mouse-cursor: item.action-session >= 0 ? MouseCursor.pointer : MouseCursor.default;
+        mouse-cursor: item.action-session != "" ? MouseCursor.pointer : MouseCursor.default;
         clicked => {
-            if (item.action-session >= 0) { Notifications.action(item.action-session); }
+            if (item.action-session != "") { Notifications.action(item.action-session); }
             Notifications.dismiss(item.id);
         }
     }

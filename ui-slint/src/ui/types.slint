@@ -212,11 +212,11 @@ export struct ToastItem {
     kind:       ToastKind,
     text:       string,
     timeout-ms: int,     // auto-dismiss after this many ms; 0 = sticky
-    action-session: int, // >=0: clicking opens this session (mesh a2a); -1 = none
+    action-session: string, // non-empty: clicking opens this 64-bit session (`M-19`); "" = none
 }
 
 export struct SessionItem {
-    session-id:    int,
+    session-id:    string,   // full 64-bit u64 string (`M-19` — preserves `1 << 62` worker sessions)
     time-ago:      string,   // "2 min ago", "3 hr ago", etc.
     message-count: int,
     preview:       string,   // first 80 chars of first user message
@@ -267,7 +267,7 @@ export struct InboxThread {
     unread:    int,      // unread count since last opened (0 = read)
     last-seen: string,   // relative time label, re-stamped each tick
     last-ts:   int,      // epoch seconds of the last message (for re-stamping)
-    session:   int,      // SessionId of the peer's thread → restore on tap
+    session:   string,   // 64-bit SessionId string of the peer's thread → restore on tap (`M-19`)
 }
 
 // One audio file in the Audio Editor (🎛️) list. /api/audio/files.

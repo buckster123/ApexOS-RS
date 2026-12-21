@@ -21,8 +21,9 @@ component TaskButton inherits Rectangle {
     callback clicked;
 
     height: 40px;
-    min-width: 96px;
-    horizontal-stretch: 0;
+    min-width: 40px;
+    max-width: 144px;
+    horizontal-stretch: 10;
     border-radius: Palette.radius;
     background: active ? Palette.primary-dim
                        : (touch.has-hover ? Palette.surface-hi : transparent);
@@ -162,16 +163,26 @@ export component Taskbar inherits Rectangle {
         // Divider between Start and the running tasks.
         Rectangle { width: 1px; background: Palette.border-hi; }
 
-        // Running-window buttons — one per window in z-order.
-        for w in root.windows: TaskButton {
-            label: w.title;
-            active: w.id == root.focused-id && !w.minimized;
-            minimized: w.minimized;
-            clicked => { root.task-activate(w.id); }
-        }
+        // Running-window buttons — clipped flex strip so 8+ open windows shrink
+        // cleanly instead of pushing the tray & clock off-screen (L-11).
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            clip: true;
 
-        // Push the tray to the far right.
-        Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout {
+                spacing: 6px;
+
+                for w in root.windows: TaskButton {
+                    label: w.title;
+                    active: w.id == root.focused-id && !w.minimized;
+                    minimized: w.minimized;
+                    clicked => { root.task-activate(w.id); }
+                }
+
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            }
+        }
 
         // Council indicator — only present while a council is in session or
         // sub-agents are running; the badge counts running sub-agents.
@@ -246,15 +257,27 @@ export component Taskbar inherits Rectangle {
         // Sunken seam after Start (classic quick-launch separator).
         Rectangle { width: 4px; }
 
-        // Running-window buttons — beveled tabs, sunken when active.
-        for w in root.windows: Win98Button {
-            width: 150px;
-            label: w.title;
-            active: w.id == root.focused-id && !w.minimized;
-            clicked => { root.task-activate(w.id); }
-        }
+        // Running-window buttons — beveled tabs, clipped & shrinkable (L-11).
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            clip: true;
 
-        Rectangle { horizontal-stretch: 1; }
+            HorizontalLayout {
+                spacing: 4px;
+
+                for w in root.windows: Win98Button {
+                    min-width: 44px;
+                    max-width: 150px;
+                    horizontal-stretch: 10;
+                    label: w.title;
+                    active: w.id == root.focused-id && !w.minimized;
+                    clicked => { root.task-activate(w.id); }
+                }
+
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
+            }
+        }
 
         // ── Sunken system tray (council + notifications) ────────────────
         Rectangle {

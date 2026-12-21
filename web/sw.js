@@ -1,11 +1,16 @@
 // ApexOS PWA service worker — makes the web client installable + offline-capable.
-// Network-first for the app shell (so a deploy shows up immediately when online),
-// cache as the offline fallback. API + WS are never touched (network-only).
-const CACHE = 'apexos-web-v1';
+// Network-first (cache: 'no-store') for the app shell so an apexos-update deploy
+// shows up immediately when online, with CacheStorage as the offline fallback.
+// API + WS endpoints are never intercepted (network-only).
+const CACHE = 'apexos-web-v2';
 const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => Promise.all(SHELL.map((u) => fetch(u, { cache: 'no-store' }).then((r) => (r.ok ? c.put(u, r) : null)))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', (e) => {
@@ -18,12 +23,20 @@ self.addEventListener('activate', (e) => {
 
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
-  // Never intercept the live agent surface — let API + WS hit the network directly.
-  if (url.pathname.startsWith('/api') || url.pathname.startsWith('/ws')) return;
+  // Never intercept the live agent or bridge surfaces — let API + WS hit network directly.
+  if (
+    url.pathname.startsWith('/api') ||
+    url.pathname.startsWith('/ws') ||
+    url.pathname.startsWith('/terminal-ws') ||
+    url.pathname.startsWith('/sensor-bridge') ||
+    url.pathname.startsWith('/mesh-bridge')
+  ) {
+    return;
+  }
   if (e.request.method !== 'GET') return;
 
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-store' })
       .then((res) => {
         if (res && res.ok) {
           const copy = res.clone();

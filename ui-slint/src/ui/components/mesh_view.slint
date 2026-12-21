@@ -25,7 +25,7 @@ export component MeshView {
     // INBOX: per-peer a2a threads (event-driven, separate from the HTTP roster).
     in property <[InboxThread]> threads;
     in property <int> unread;            // total unread across threads (header pill)
-    callback open-thread(int);           // peer thread SessionId → restore it
+    callback open-thread(string);        // peer thread 64-bit SessionId → restore it
 
     // Token-capture / pairing dialog state. pending-node != "" ⇒ ADD dialog open.
     in-out property <string> pending-node;

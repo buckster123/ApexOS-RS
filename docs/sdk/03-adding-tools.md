@@ -490,4 +490,4 @@ entries, all functional).
 | `APEX_GPIO_RESERVED=none` | GPIO tool fns (`tools.rs`) | bypass reserved-pin checks (unsafe with sensor head) |
 | `PIPER_MODEL`/`NTFY_TOPIC`/`TELEGRAM_*` | `fn notify` (`tools.rs`) | enable optional notify surfaces |
 | `APEXOS_CAMERA_DEVICE`/`APEXOS_CAMERA_CMD` | `fn camera_capture` (`tools.rs`) | force a V4L2 node / fully override the capture command for `camera_capture` |
-| `APEXOS_UI_SNAPSHOT_URL` | `fn screenshot_mirror` (`tools.rs`) | loopback URL ui-slint serves its `take_snapshot` PNG on (default `http://127.0.0.1:8788/snapshot`) |
+| `APEXOS_UI_SNAPSHOT_URL` | `fn screenshot_mirror` (`tools.rs`) | loopback URL ui-slint serves its `take_snapshot` PNG on (default `http://127.0.0.1:8789/snapshot`) |
