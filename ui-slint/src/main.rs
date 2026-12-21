@@ -16,6 +16,7 @@ mod face_gl; // Phase-2 face — raw GL via the rendering notifier (default on G
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use slint::Model; // row_count / row_data / set_row_data on VecModel
+
 // Selective import (NOT a glob): apexos_protocol::Message would collide with
 // tokio_tungstenite's Message used below.
 use apexos_protocol::{Event, GoalState, SensorReading, WorkerState};

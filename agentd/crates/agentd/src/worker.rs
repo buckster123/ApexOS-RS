@@ -864,9 +864,11 @@ fn confine_artifacts(paths: &[String], workspace: &Path) -> Result<Vec<String>, 
             |_| false,
         ) {
             Ok(canon) => out.push(canon.to_string_lossy().into_owned()),
-            Err(_) => return Err(format!(
+            Err(_) => {
+                return Err(format!(
                 "artifact path '{p}' is outside the agent workspace — declare workspace paths only"
-            )),
+            ))
+            }
         }
     }
     Ok(out)
