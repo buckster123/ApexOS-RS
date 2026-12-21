@@ -1070,6 +1070,10 @@ async fn save_resume_state(proxy: &ToolProxy, reason: &str, commit: &str) {
 mod tests {
     use super::*;
 
+    /// Serialize tests that mutate process-global `AGENTD_*` env vars so parallel
+    /// test runners never race across `AGENTD_SELF_UPDATE_TARGET` or `AGENTD_UPDATE_DIR`.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn tail_keeps_the_end() {
         assert_eq!(tail("short", 100), "short");
@@ -1172,6 +1176,7 @@ mod tests {
 
     #[test]
     fn scrubbed_env_drops_secrets_and_forces_target() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("AGENTD_TOKEN", "secret-token");
         std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-x");
         std::env::set_var("OPENAI_API_KEY", "sk-x");
@@ -1194,6 +1199,7 @@ mod tests {
 
     #[test]
     fn isolated_target_refuses_live_repo_target() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let repo = Path::new("/var/lib/agentd/self-update/ApexOS-RS");
         std::env::remove_var("AGENTD_SELF_UPDATE_TARGET");
         let def = isolated_target_dir(repo);
@@ -1237,6 +1243,7 @@ mod tests {
 
     #[test]
     fn attest_rejects_hash_mismatch() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("apex-attest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1253,6 +1260,7 @@ mod tests {
 
     #[test]
     fn isolated_checkout_pins_sha_and_ignores_later_edits() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("apex-iso-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let repo = tmp.join("repo");
@@ -1321,6 +1329,7 @@ mod tests {
 
     #[test]
     fn repo_default_and_override() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_SELF_UPDATE_REPO");
         assert_eq!(
             self_update_repo(),
@@ -1333,6 +1342,7 @@ mod tests {
 
     #[test]
     fn cargo_bin_default_and_override() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_CARGO");
         assert_eq!(cargo_bin(), "cargo");
         std::env::set_var("AGENTD_CARGO", "/opt/rust/bin/cargo");
@@ -1344,6 +1354,7 @@ mod tests {
 
     #[test]
     fn cargo_target_dir_opt() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_SELF_UPDATE_TARGET");
         assert_eq!(cargo_target_dir(), None);
         std::env::set_var(
@@ -1395,6 +1406,7 @@ mod tests {
 
     #[test]
     fn review_enabled_default_and_optout() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_SELF_UPDATE_REVIEW");
         assert!(review_enabled());
         std::env::set_var("AGENTD_SELF_UPDATE_REVIEW", "0");
