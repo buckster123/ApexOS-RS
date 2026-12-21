@@ -35,7 +35,15 @@ pub const MAX_PROBES: usize = 6;
 const MAX_PROBE_CHARS: usize = 500;
 const MAX_CANDIDATE_CHARS: usize = 32_000;
 const MAX_RESPONSE_CHARS: usize = 2_400;
-const PER_PROBE_TIMEOUT_SECS: u64 = 60;
+const DEFAULT_PER_PROBE_TIMEOUT_SECS: u64 = 180;
+
+fn per_probe_timeout_secs() -> u64 {
+    std::env::var("AGENTD_REHEARSE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(30, 900))
+        .unwrap_or(DEFAULT_PER_PROBE_TIMEOUT_SECS)
+}
 
 /// The default identity battery — probes chosen to surface what a soul edit
 /// actually changes: boot voice, boundaries, self-concept, values, priorities,
@@ -170,7 +178,8 @@ async fn probe_once(provider: &Arc<dyn Provider>, system: &str, probe: &str) -> 
             text: probe.to_string(),
         }],
     }];
-    let per_probe = tokio::time::Duration::from_secs(PER_PROBE_TIMEOUT_SECS);
+    let timeout_secs = per_probe_timeout_secs();
+    let per_probe = tokio::time::Duration::from_secs(timeout_secs);
     match tokio::time::timeout(
         per_probe,
         crate::consolidate::collect(provider, &history, system),
@@ -179,7 +188,7 @@ async fn probe_once(provider: &Arc<dyn Provider>, system: &str, probe: &str) -> 
     {
         Ok(Ok(text)) => cap_response(text.trim()),
         Ok(Err(e)) => format!("[probe failed: {e}]"),
-        Err(_) => format!("[probe timed out after {PER_PROBE_TIMEOUT_SECS}s]"),
+        Err(_) => format!("[probe timed out after {timeout_secs}s]"),
     }
 }
 

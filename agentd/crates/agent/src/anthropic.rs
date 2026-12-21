@@ -95,6 +95,7 @@ impl Provider for AnthropicProvider {
 fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
         .build()
         .unwrap_or_default()
 }
@@ -229,7 +230,9 @@ fn apply_conversation_cache(messages: &mut [Value], control: &Value) {
 fn keep_block_for_anthropic(b: &ContentBlock) -> bool {
     match b {
         ContentBlock::Thinking { signature, .. } => {
-            !signature.is_empty() && !signature.starts_with(crate::oai::OAI_REASONING_SIG_PREFIX)
+            !signature.is_empty()
+                && !signature.starts_with(crate::oai::OAI_REASONING_SIG_PREFIX)
+                && !signature.starts_with(crate::gemini::GEMINI_REASONING_SIG_PREFIX)
         }
         _ => true,
     }
@@ -326,7 +329,11 @@ struct BlockState {
 fn sse_to_chunks(
     byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
 ) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
+    const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+    const STREAM_TOTAL_CEILING: std::time::Duration = std::time::Duration::from_secs(900);
+
     async_stream::try_stream! {
+        let started = std::time::Instant::now();
         let mut buf    = String::new();
         let mut carry: Vec<u8> = Vec::new(); // partial multi-byte chars between chunks
         let mut blocks: HashMap<usize, BlockState> = HashMap::new();
@@ -337,8 +344,23 @@ fn sse_to_chunks(
 
         tokio::pin!(byte_stream);
 
-        while let Some(chunk) = byte_stream.next().await {
+        loop {
             if stop { break; }
+            if started.elapsed() > STREAM_TOTAL_CEILING {
+                Err(anyhow::anyhow!(
+                    "Anthropic SSE stream exceeded {}s total ceiling",
+                    STREAM_TOTAL_CEILING.as_secs()
+                ))?;
+            }
+            let next_item = tokio::time::timeout(STREAM_IDLE_TIMEOUT, byte_stream.next())
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "Anthropic SSE stream idle for >{}s",
+                        STREAM_IDLE_TIMEOUT.as_secs()
+                    )
+                })?;
+            let Some(chunk) = next_item else { break; };
             let bytes: bytes::Bytes = chunk.map_err(anyhow::Error::from)?;
             carry.extend_from_slice(&bytes);
             match std::str::from_utf8(&carry) {
@@ -354,8 +376,8 @@ fn sse_to_chunks(
                 let line = buf[..pos].trim_end_matches('\r').to_owned();
                 buf.drain(..=pos);
 
-                let data = match line.strip_prefix("data: ") {
-                    Some(d) => d.to_owned(),
+                let data = match line.strip_prefix("data:") {
+                    Some(d) => d.trim_start().to_owned(),
                     None    => continue,
                 };
 
@@ -365,6 +387,11 @@ fn sse_to_chunks(
                 };
 
                 match val["type"].as_str().unwrap_or("") {
+                    "error" => {
+                        let detail = val.get("error").unwrap_or(&val);
+                        Err(anyhow::anyhow!("Anthropic stream error: {detail}"))?;
+                    }
+
                     // Prompt-cache telemetry: the usage block rides on message_start.
                     // Log read/write/uncached so cache hits are visible in the journal
                     // (`journalctl -u agentd`) — read climbing across turns = caching
@@ -473,6 +500,18 @@ fn sse_to_chunks(
                     }
 
                     _ => {}
+                }
+            }
+        }
+        // Flush an unterminated trailing error frame before yielding Done (`H-01`).
+        if !stop && !buf.trim().is_empty() {
+            let line = buf.trim_end_matches('\r');
+            if let Some(d) = line.strip_prefix("data:").map(str::trim_start) {
+                if let Ok(val) = serde_json::from_str::<Value>(d) {
+                    if val["type"].as_str() == Some("error") || val.get("error").is_some() {
+                        let detail = val.get("error").unwrap_or(&val);
+                        Err(anyhow::anyhow!("Anthropic stream error: {detail}"))?;
+                    }
                 }
             }
         }
@@ -882,6 +921,13 @@ mod tests {
                         ),
                     },
                     ContentBlock::Thinking {
+                        thinking: "gemini native thought".into(),
+                        signature: format!(
+                            "{}{{\"text_signature\":\"SIG\"}}",
+                            crate::gemini::GEMINI_REASONING_SIG_PREFIX
+                        ),
+                    },
+                    ContentBlock::Thinking {
                         thinking: "unsigned local thought".into(),
                         signature: String::new(),
                     },
@@ -909,6 +955,19 @@ mod tests {
         assert_eq!(blocks[0]["signature"], "CLAUDE_SIG_OK");
         assert_eq!(blocks[1]["type"], "text");
         assert_eq!(blocks[1]["text"], "hello");
+    }
+
+    #[tokio::test]
+    async fn surfaces_midstream_and_unterminated_error_frames_h01() {
+        let payload: bytes::Bytes =
+            r#"data:{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+                .into();
+        let sse = futures_util::stream::once(async move { Ok::<_, reqwest::Error>(payload) });
+        let results: Vec<anyhow::Result<Chunk>> = sse_to_chunks(sse).collect().await;
+        assert!(
+            results.iter().any(|r| r.is_err()),
+            "expected SSE error frame without space or newline to propagate"
+        );
     }
 
     #[tokio::test]

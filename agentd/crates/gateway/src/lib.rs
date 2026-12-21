@@ -1510,9 +1510,13 @@ async fn status_handler(State(state): State<GatewayState>) -> impl IntoResponse 
     }))
 }
 
-/// Secret-file path for one OAI key-ring slot.
+/// Secret-file path for one key-ring slot.
 fn oai_slot_key_path(slot: &str) -> String {
     match slot {
+        "gemini" => std::env::var("AGENTD_GEMINI_KEY_FILE")
+            .unwrap_or_else(|_| "/var/lib/agentd/.gemini_api_key".into()),
+        "apexrouter" => std::env::var("AGENTD_APEXROUTER_KEY_FILE")
+            .unwrap_or_else(|_| "/var/lib/agentd/.apexrouter_api_key".into()),
         "openrouter" => std::env::var("AGENTD_OPENROUTER_KEY_FILE")
             .unwrap_or_else(|_| "/var/lib/agentd/.openrouter_api_key".into()),
         "xai" => std::env::var("AGENTD_XAI_KEY_FILE")
@@ -1626,9 +1630,12 @@ async fn get_keys_handler(State(state): State<GatewayState>) -> impl IntoRespons
     let backend = state.backend.read().await.clone();
     Json(serde_json::json!({
         "anthropic_set": !state.api_key.read().await.is_empty(),
-        // Back-compat: "oai_set" = active backend's OAI-compat slot is non-empty.
+        "gemini_set":    ring.slot_set("gemini"),
+        // Back-compat: "oai_set" = active backend's key-ring slot is non-empty.
         "oai_set":       ring.backend_key_set(&backend),
         "keys_set": {
+            "gemini":     ring.slot_set("gemini"),
+            "apexrouter": ring.slot_set("apexrouter"),
             "oai":        ring.slot_set("oai"),
             "openrouter": ring.slot_set("openrouter"),
             "xai":        ring.slot_set("xai"),
@@ -1655,8 +1662,8 @@ async fn set_keys_handler(
             }
         }
     }
-    // Per-slot cloud keys — openrouter / xai / oai never overwrite each other.
-    for slot in ["oai", "openrouter", "xai"] {
+    // Per-slot provider keys — gemini / apexrouter / openrouter / xai / oai coexist cleanly.
+    for slot in ["gemini", "apexrouter", "oai", "openrouter", "xai"] {
         if let Some(key) = body[slot].as_str() {
             let key = key.trim().to_string();
             if key.is_empty() {
@@ -1717,12 +1724,52 @@ fn anthropic_fallback_models() -> serde_json::Value {
     ])
 }
 
+/// Parse Google Gemini `GET /v1beta/models` list shape (`models[].{name, displayName, supportedGenerationMethods}`)
+/// into `{id, name}` rows, stripping the `"models/"` wire prefix and filtering to `generateContent`-capable models.
+fn parse_gemini_models(v: &serde_json::Value) -> Vec<serde_json::Value> {
+    v["models"]
+        .as_array()
+        .map(|models| {
+            models
+                .iter()
+                .filter(|m| {
+                    m["supportedGenerationMethods"]
+                        .as_array()
+                        .map(|methods| {
+                            methods
+                                .iter()
+                                .any(|s| s.as_str() == Some("generateContent"))
+                        })
+                        .unwrap_or(true)
+                })
+                .filter_map(|m| {
+                    let raw = m["name"].as_str()?;
+                    let id = raw.trim_start_matches("models/");
+                    if id.is_empty() || id.contains("embedding") || id.contains("aqa") {
+                        return None;
+                    }
+                    let name = m["displayName"].as_str().unwrap_or(id);
+                    Some(serde_json::json!({ "id": id, "name": name }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn gemini_fallback_models() -> serde_json::Value {
+    serde_json::json!([
+        { "id": "gemini-3.1-pro-preview",  "name": "Gemini 3.1 Pro Preview" },
+        { "id": "gemini-3-flash-preview",  "name": "Gemini 3 Flash Preview" },
+        { "id": "gemini-2.5-pro",          "name": "Gemini 2.5 Pro"         },
+        { "id": "gemini-2.5-flash",        "name": "Gemini 2.5 Flash"       },
+        { "id": "gemini-2.5-flash-lite",   "name": "Gemini 2.5 Flash-Lite"  },
+    ])
+}
+
 /// Returns available models for the active backend.
-/// For Anthropic: live discovery via `GET api.anthropic.com/v1/models` (auth-only —
-/// no tokens billed; the same free call install.sh uses to verify keys), so the
-/// picker reflects exactly what this key can see: new launches AND any legacy-model
-/// access privileges the org holds. Static current-family fallback when offline or
-/// key-less. For OAI backends: proxies to {base_url}/models.
+/// - `gemini`: live discovery via `GET generativelanguage.googleapis.com/v1beta/models` (`x-goog-api-key`).
+/// - `anthropic`: live discovery via `GET api.anthropic.com/v1/models`.
+/// - OAI-compatible (`apexrouter`, `openrouter`, `xai`, `ollama`, `vllm`, `oai`): proxies `{base_url}/models`.
 async fn get_models_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let current = state.model.read().await.clone();
     let backend = state.backend.read().await.clone();
@@ -1737,6 +1784,41 @@ async fn get_models_handler(State(state): State<GatewayState>) -> impl IntoRespo
             .build()
             .unwrap_or_default()
     });
+
+    if backend == "gemini" {
+        let api_key = state.oai_keys.read().await.for_backend("gemini").to_owned();
+        if !api_key.is_empty() {
+            let base = std::env::var("AGENTD_GEMINI_BASE_URL")
+                .ok()
+                .filter(|u| !u.trim().is_empty())
+                .unwrap_or_else(|| "https://generativelanguage.googleapis.com/v1beta".into());
+            let url = format!("{}/models?pageSize=200", base.trim_end_matches('/'));
+            if let Ok(resp) = client
+                .get(&url)
+                .header("x-goog-api-key", api_key)
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(body) = resp.json::<serde_json::Value>().await {
+                        let models = parse_gemini_models(&body);
+                        if !models.is_empty() {
+                            return Json(serde_json::json!({
+                                "backend": backend,
+                                "current": current,
+                                "models":  models,
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+        return Json(serde_json::json!({
+            "backend": backend,
+            "current": current,
+            "models":  gemini_fallback_models(),
+        }));
+    }
 
     if backend == "anthropic" {
         let api_key = state.api_key.read().await.clone();
@@ -1791,7 +1873,10 @@ async fn get_models_handler(State(state): State<GatewayState>) -> impl IntoRespo
                     .unwrap_or(&vec![])
                     .iter()
                     .filter_map(|m| m["id"].as_str())
-                    .map(|id| serde_json::json!({ "id": id, "name": id }))
+                    .map(|raw_id| {
+                        let id = raw_id.strip_prefix("models/").unwrap_or(raw_id);
+                        serde_json::json!({ "id": id, "name": id })
+                    })
                     .collect();
                 return Json(serde_json::json!({
                     "backend": backend,
@@ -1849,15 +1934,25 @@ async fn thermal_frame_handler() -> impl IntoResponse {
 async fn get_backend_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let backend = state.backend.read().await.clone();
     let ring = state.oai_keys.read().await;
+    let anthropic_set = !state.api_key.read().await.is_empty();
+    let active_key_set = match backend.as_str() {
+        "anthropic" => anthropic_set,
+        "ollama" | "apexrouter" => true,
+        _ => ring.backend_key_set(&backend),
+    };
     Json(serde_json::json!({
         "backend":      backend.clone(),
         "oai_base_url": state.oai_base_url.read().await.clone(),
         "model":        state.model.read().await.clone(),
         "backends":     backend_config::KNOWN_BACKENDS,
-        "anthropic_key_set": !state.api_key.read().await.is_empty(),
-        // Active backend's OAI-compat slot (Settings "key set" indicator).
+        "anthropic_key_set": anthropic_set,
+        "gemini_key_set":    ring.slot_set("gemini"),
+        "active_key_set":    active_key_set,
+        // Active backend's ring slot (Settings "key set" indicator).
         "oai_key_set":       ring.backend_key_set(&backend),
         "keys_set": {
+            "gemini":     ring.slot_set("gemini"),
+            "apexrouter": ring.slot_set("apexrouter"),
             "oai":        ring.slot_set("oai"),
             "openrouter": ring.slot_set("openrouter"),
             "xai":        ring.slot_set("xai"),
@@ -1932,11 +2027,14 @@ async fn set_backend_handler(
         .as_str()
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty());
-    // Named cloud OAI backends have exactly one canonical endpoint — switching
-    // without an explicit URL must not leave the arc at ollama's localhost default.
+    // Named endpoints (`apexrouter`, `openrouter`, `xai`, `ollama`) reset `oai_base_url`
+    // to their canonical URL whenever no explicit override was supplied (`L-05`), so
+    // switching back to `ollama` never stays stranded on `api.x.ai` or `openrouter.ai`.
     let url = match (&explicit_url, backend.as_str()) {
         (Some(u), _) => Some(u.clone()),
-        (None, "openrouter" | "xai") => Some(backend_config::default_url_for(&backend).to_string()),
+        (None, "apexrouter" | "openrouter" | "xai" | "ollama") => {
+            Some(backend_config::default_url_for(&backend).to_string())
+        }
         (None, _) => None,
     };
 
@@ -2124,19 +2222,31 @@ async fn set_session_rag_handler(
     }))
 }
 
-/// Approximate Anthropic input/output price in $ per million tokens, by model family.
-/// Pricing drifts — this is a labelled estimate for the tokenomics readout, not billing.
-fn anthropic_pricing(model: &str) -> (f64, f64) {
+/// Approximate multi-provider input/output price in $ per million tokens, by backend
+/// and model family (`M-05`). Pricing drifts — this is a labelled estimate for the
+/// tokenomics readout, not billing. Local inference (`ollama` / `vllm`) reports $0.
+fn model_pricing(backend: &str, model: &str) -> (f64, f64) {
+    if matches!(backend, "ollama" | "vllm") {
+        return (0.0, 0.0);
+    }
     let m = model.to_ascii_lowercase();
-    if m.contains("haiku") {
+    if m.contains("gemini-2.5-flash-lite") {
+        (0.10, 0.40)
+    } else if m.contains("gemini-2.5-flash") || m.contains("gemini-3-flash") {
+        (0.30, 2.50)
+    } else if m.contains("gemini-2.5-pro") || m.contains("gemini-3") {
+        (1.25, 10.0)
+    } else if m.contains("grok-4") || m.contains("grok-3") {
+        (3.0, 15.0)
+    } else if m.contains("haiku") {
         (1.0, 5.0)
     } else if m.contains("sonnet") {
         (3.0, 15.0)
     } else if m.contains("fable") || m.contains("mythos") {
         (10.0, 50.0)
     } else {
-        (5.0, 25.0)
-    } // opus-tier default
+        (3.0, 15.0)
+    }
 }
 
 /// Cumulative token + cache accounting since daemon boot, plus the "cache bank"
@@ -2144,8 +2254,9 @@ fn anthropic_pricing(model: &str) -> (f64, f64) {
 /// $ figures are an estimate at the *current* model's price (usage may span models).
 async fn get_usage_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let u = apexos_agent::usage::snapshot();
+    let backend = state.backend.read().await.clone();
     let model = state.model.read().await.clone();
-    let (in_price, out_price) = anthropic_pricing(&model);
+    let (in_price, out_price) = model_pricing(&backend, &model);
     let m = 1_000_000.0_f64;
 
     // Anthropic input billing tiers: full × input, 1.25× × cache-creation, 0.1× × cache-read.

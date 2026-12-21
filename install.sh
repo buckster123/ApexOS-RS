@@ -18,8 +18,11 @@
 #   ...or force the TUI even when piped:  ... | sudo bash -s -- --tui
 #
 # Boot/USB provisioning file (apexos.env / apexos.conf), any of these lines:
+#   GEMINI_API_KEY=AIza...
 #   ANTHROPIC_API_KEY=sk-ant-...   (or just a bare sk-ant-... on its own line)
-#   OPENROUTER_API_KEY=...
+#   OPENROUTER_API_KEY=...         XAI_API_KEY=...         OAI_API_KEY=...
+#   AGENTD_BACKEND=gemini|apexrouter|anthropic|openrouter|xai|ollama|vllm|oai
+#   AGENTD_MODEL=...               AGENTD_OAI_BASE_URL=...
 #
 # API-key handling: a key is discovered from (in precedence) --api-key, a boot/USB
 # apexos.env, an exported $ANTHROPIC_API_KEY (best-effort — sudo resets env), or
@@ -52,7 +55,12 @@
 #   --astro                 Install ApexAstro-RS astronomical discovery workbench (opt-in)
 #   --no-voice              Skip whisper + piper wake-word
 #   --api-key=KEY           Set ANTHROPIC_API_KEY non-interactively
+#   --gemini-key=KEY        Set GEMINI_API_KEY non-interactively
 #   --openrouter-key=KEY    Set OPENROUTER_API_KEY
+#   --xai-key=KEY           Set XAI_API_KEY
+#   --openai-key=KEY        Set OAI_API_KEY
+#   --backend=NAME          Seed AGENTD_BACKEND (gemini|apexrouter|anthropic|openrouter|xai|ollama|vllm|oai)
+#   --ollama-host=URL       Seed AGENTD_OAI_BASE_URL (e.g. http://192.168.0.42:11434/v1)
 #   --tier=TIER             nano | micro | standard | pro (default: auto-detect)
 #   --mode=MODE             kiosk | headless | desktop (default: auto)
 #   --ui-as-root            Kiosk DRM fallback: run apexos-rs-ui as root (SA-13)
@@ -204,7 +212,16 @@ finalize_key_check() {
 _parse_key_file() {
   local f="$1"
   FOUND_ANTHROPIC=$(_envval "$f" ANTHROPIC_API_KEY)
+  FOUND_GEMINI=$(_envval "$f" GEMINI_API_KEY)
+  [[ -z "$FOUND_GEMINI" ]] && FOUND_GEMINI=$(_envval "$f" GOOGLE_API_KEY)
   FOUND_OPENROUTER=$(_envval "$f" OPENROUTER_API_KEY)
+  FOUND_XAI=$(_envval "$f" XAI_API_KEY)
+  FOUND_OAI=$(_envval "$f" OAI_API_KEY)
+  [[ -z "$FOUND_OAI" ]] && FOUND_OAI=$(_envval "$f" OPENAI_API_KEY)
+  FOUND_BACKEND=$(_envval "$f" AGENTD_BACKEND)
+  FOUND_MODEL=$(_envval "$f" AGENTD_MODEL)
+  FOUND_OAI_URL=$(_envval "$f" AGENTD_OAI_BASE_URL)
+  [[ -z "$FOUND_OAI_URL" ]] && FOUND_OAI_URL=$(_envval "$f" OLLAMA_HOST)
   if [[ -z "$FOUND_ANTHROPIC" ]]; then
     FOUND_ANTHROPIC=$(grep -aoE 'sk-ant-[A-Za-z0-9_-]+' "$f" 2>/dev/null | head -1 || true)
   fi
@@ -219,13 +236,14 @@ _parse_key_file() {
   FOUND_SONUS=$(_envval "$f" APEXOS_SONUS)
   FOUND_ADITUS=$(_envval "$f" APEXOS_ADITUS)
   FOUND_ASTRO=$(_envval "$f" APEXOS_ASTRO)
-  [[ -n "${FOUND_ANTHROPIC}${FOUND_OPENROUTER}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}${FOUND_ASTRO}" ]]
+  [[ -n "${FOUND_ANTHROPIC}${FOUND_GEMINI}${FOUND_OPENROUTER}${FOUND_XAI}${FOUND_OAI}${FOUND_BACKEND}${FOUND_MODEL}${FOUND_OAI_URL}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}${FOUND_ASTRO}" ]]
 }
 
 # Scan mounted media + the SD boot partition, then probe UNmounted removable
 # partitions (fresh Pi OS Lite doesn't auto-mount USB). Sets FOUND_* on success.
 find_key_file() {
-  FOUND_ANTHROPIC=""; FOUND_OPENROUTER=""; FOUND_KEY_SRC=""
+  FOUND_ANTHROPIC=""; FOUND_GEMINI=""; FOUND_OPENROUTER=""; FOUND_XAI=""; FOUND_OAI=""
+  FOUND_BACKEND=""; FOUND_MODEL=""; FOUND_OAI_URL=""; FOUND_KEY_SRC=""
   local dir name f
 
   # 1) Already-mounted removable media + the FAT boot partition (mounts on any PC).
@@ -378,7 +396,8 @@ ADITUS_ENV=/etc/aditus/env
 # ApexAstro-RS (astronomical discovery workbench, sibling repo) defaults OFF —
 # opt-in: --astro / --apex-astro / TUI add-on / APEXOS_ASTRO=1.
 NO_ASTRO=true; ASTRO_INSTALLED=false
-API_KEY=""; OPENROUTER_KEY=""; API_KEY_SRC=""
+API_KEY=""; GEMINI_KEY=""; OPENROUTER_KEY=""; XAI_KEY=""; OPENAI_KEY=""
+SEED_BACKEND=""; SEED_MODEL=""; OLLAMA_HOST_URL=""; API_KEY_SRC=""
 TIER="auto"; MODE="auto"; REPO_DIR=""
 IS_DESKTOP=false   # MODE==desktop → build the UI but launch a winit window, not the kiosk service
 
@@ -411,8 +430,13 @@ for arg in "$@"; do
     --no-astro|--no-apex-astro) NO_ASTRO=true; ASTRO_CLI=true ;;
     --no-voice)            NO_VOICE=true;  NO_VOICE_CLI=true ;;
     --voice)               NO_VOICE=false; NO_VOICE_CLI=true ;;
-    --api-key=*)           API_KEY="${arg#*=}"; API_KEY_SRC="--api-key flag" ;;
+    --api-key=*|--anthropic-key=*) API_KEY="${arg#*=}"; API_KEY_SRC="--api-key flag" ;;
+    --gemini-key=*)        GEMINI_KEY="${arg#*=}" ;;
     --openrouter-key=*)    OPENROUTER_KEY="${arg#*=}" ;;
+    --xai-key=*)           XAI_KEY="${arg#*=}" ;;
+    --openai-key=*|--oai-key=*) OPENAI_KEY="${arg#*=}" ;;
+    --backend=*)           SEED_BACKEND="${arg#*=}" ;;
+    --ollama-host=*)       OLLAMA_HOST_URL="${arg#*=}" ;;
     --tier=*)              TIER="${arg#*=}"; TIER_CLI=true ;;
     --mode=*)              MODE="${arg#*=}"; MODE_CLI=true ;;
     --repo-dir=*)          REPO_DIR="${arg#*=}" ;;
@@ -710,57 +734,89 @@ if [[ -z "$API_KEY" && -n "${ANTHROPIC_API_KEY:-}" ]]; then
   API_KEY="$ANTHROPIC_API_KEY"; API_KEY_SRC="environment (\$ANTHROPIC_API_KEY)"
   info "Found ANTHROPIC_API_KEY in the environment."
 fi
+[[ -z "$GEMINI_KEY"     && -n "${GEMINI_API_KEY:-}"     ]] && GEMINI_KEY="$GEMINI_API_KEY"
+[[ -z "$GEMINI_KEY"     && -n "${GOOGLE_API_KEY:-}"     ]] && GEMINI_KEY="$GOOGLE_API_KEY"
+[[ -z "$OPENROUTER_KEY" && -n "${OPENROUTER_API_KEY:-}" ]] && OPENROUTER_KEY="$OPENROUTER_API_KEY"
+[[ -z "$XAI_KEY"        && -n "${XAI_API_KEY:-}"        ]] && XAI_KEY="$XAI_API_KEY"
+[[ -z "$OPENAI_KEY"     && -n "${OAI_API_KEY:-}"        ]] && OPENAI_KEY="$OAI_API_KEY"
+[[ -z "$OPENAI_KEY"     && -n "${OPENAI_API_KEY:-}"     ]] && OPENAI_KEY="$OPENAI_API_KEY"
+[[ -z "$SEED_BACKEND"   && -n "${AGENTD_BACKEND:-}"     ]] && SEED_BACKEND="$AGENTD_BACKEND"
+[[ -z "$SEED_MODEL"     && -n "${AGENTD_MODEL:-}"       ]] && SEED_MODEL="$AGENTD_MODEL"
+[[ -z "$OLLAMA_HOST_URL" && -n "${AGENTD_OAI_BASE_URL:-}" ]] && OLLAMA_HOST_URL="$AGENTD_OAI_BASE_URL"
+[[ -z "$OLLAMA_HOST_URL" && -n "${OLLAMA_HOST:-}"       ]] && OLLAMA_HOST_URL="$OLLAMA_HOST"
 
 # A key from --api-key / the environment / a boot file is surfaced + live-verified
 # here; a rejected one is cleared (interactive) so the picker below re-prompts.
 finalize_key_check
 
-if [[ -z "$API_KEY" ]]; then
+if [[ -z "$API_KEY" && -z "$GEMINI_KEY" && -z "$OPENROUTER_KEY" && -z "$XAI_KEY" && -z "$OPENAI_KEY" ]]; then
   info "Looking for a key file (apexos.env) on USB / SD-boot media …"
   if find_key_file; then
-    API_KEY="$FOUND_ANTHROPIC"; API_KEY_SRC="boot/USB: ${FOUND_KEY_SRC}"
+    [[ -z "$API_KEY" && -n "$FOUND_ANTHROPIC" ]] && { API_KEY="$FOUND_ANTHROPIC"; API_KEY_SRC="boot/USB: ${FOUND_KEY_SRC}"; }
+    [[ -z "$GEMINI_KEY"     && -n "$FOUND_GEMINI"     ]] && GEMINI_KEY="$FOUND_GEMINI"
     [[ -z "$OPENROUTER_KEY" && -n "$FOUND_OPENROUTER" ]] && OPENROUTER_KEY="$FOUND_OPENROUTER"
-    ok "Loaded API key from ${FOUND_KEY_SRC}"
-    finalize_key_check   # surface (masked) + live-verify; clears it if rejected
+    [[ -z "$XAI_KEY"        && -n "$FOUND_XAI"        ]] && XAI_KEY="$FOUND_XAI"
+    [[ -z "$OPENAI_KEY"     && -n "$FOUND_OAI"        ]] && OPENAI_KEY="$FOUND_OAI"
+    [[ -z "$SEED_BACKEND"   && -n "$FOUND_BACKEND"    ]] && SEED_BACKEND="$FOUND_BACKEND"
+    [[ -z "$SEED_MODEL"     && -n "$FOUND_MODEL"      ]] && SEED_MODEL="$FOUND_MODEL"
+    [[ -z "$OLLAMA_HOST_URL" && -n "$FOUND_OAI_URL"   ]] && OLLAMA_HOST_URL="$FOUND_OAI_URL"
+    ok "Loaded provisioning settings from ${FOUND_KEY_SRC}"
+    finalize_key_check   # surface (masked) + live-verify Anthropic key if present
   else
     info "No key file found on removable media."
   fi
 fi
 
-# Still no key and we can ask interactively → scan-again / type / skip / abort.
-if [[ -z "$API_KEY" ]] && ! $YES; then
+# Still no provider key or explicit local backend and we can ask interactively.
+if [[ -z "$API_KEY" && -z "$GEMINI_KEY" && -z "$OPENROUTER_KEY" && -z "$XAI_KEY" && -z "$OPENAI_KEY" && -z "$SEED_BACKEND" ]] && ! $YES; then
   while true; do
-    KEYCHOICE=$(tui_menu "Anthropic API Key" \
-"Anthropic keys are ~100 characters — no fun to type here.
+    KEYCHOICE=$(tui_menu "Inference Provider & API Key" \
+"Choose how this ApexOS-RS node connects to an LLM brain.
 
 Easiest path (no typing):
-  1. On any PC/phone, make a text file named  apexos.env
-  2. Put one line in it:  ANTHROPIC_API_KEY=sk-ant-...
-  3. Save it to a USB stick, OR straight onto the SD card's
-     boot partition (it shows up as a normal drive on any PC).
-  4. Plug into the Pi and choose 'Scan again'." \
-      "scan"  "Scan USB / SD-boot for apexos.env again" \
-      "type"  "Type the key by hand" \
-      "skip"  "Skip — add it later in /etc/agentd/env" \
-      "abort" "Abort the install")
+  1. On any PC/phone, create a text file named  apexos.env
+  2. Add GEMINI_API_KEY=..., ANTHROPIC_API_KEY=..., OPENROUTER_API_KEY=...,
+     XAI_API_KEY=..., or AGENTD_BACKEND=ollama|apexrouter
+  3. Save to a USB stick or the SD card's boot partition and choose 'Scan again'." \
+      "scan"       "Scan USB / SD-boot for apexos.env again" \
+      "gemini"     "Enter Google Gemini API Key (native v1beta)" \
+      "anthropic"  "Enter Anthropic API Key (sk-ant-...)" \
+      "openrouter" "Enter OpenRouter API Key" \
+      "local"      "Use local Ollama / ApexRouter (no cloud key needed)" \
+      "skip"       "Skip — configure later in :8787 Settings or /etc/agentd/env" \
+      "abort"      "Abort the install")
     case "$KEYCHOICE" in
       scan)
         if find_key_file; then
-          API_KEY="$FOUND_ANTHROPIC"; API_KEY_SRC="boot/USB: ${FOUND_KEY_SRC}"
+          [[ -n "$FOUND_ANTHROPIC" ]] && { API_KEY="$FOUND_ANTHROPIC"; API_KEY_SRC="boot/USB: ${FOUND_KEY_SRC}"; }
+          [[ -z "$GEMINI_KEY"     && -n "$FOUND_GEMINI"     ]] && GEMINI_KEY="$FOUND_GEMINI"
           [[ -z "$OPENROUTER_KEY" && -n "$FOUND_OPENROUTER" ]] && OPENROUTER_KEY="$FOUND_OPENROUTER"
-          # Verify before accepting — a rejected key is cleared, so we re-loop.
-          finalize_key_check; [[ -n "$API_KEY" ]] && break
+          [[ -z "$XAI_KEY"        && -n "$FOUND_XAI"        ]] && XAI_KEY="$FOUND_XAI"
+          [[ -z "$OPENAI_KEY"     && -n "$FOUND_OAI"        ]] && OPENAI_KEY="$FOUND_OAI"
+          [[ -z "$SEED_BACKEND"   && -n "$FOUND_BACKEND"    ]] && SEED_BACKEND="$FOUND_BACKEND"
+          finalize_key_check
+          [[ -n "${API_KEY}${GEMINI_KEY}${OPENROUTER_KEY}${XAI_KEY}${OPENAI_KEY}${SEED_BACKEND}" ]] && break
         else
           tui_msg "Nothing found" \
             "Still no apexos.env on any USB or SD-boot partition.\n\nCheck the filename and that the device is plugged in,\nthen try again."
         fi ;;
-      type)
+      gemini)
+        GEMINI_KEY=$(tui_input "Google Gemini API Key" \
+          "Paste or type your GEMINI_API_KEY (AIza...):" "password") || true
+        [[ -n "$GEMINI_KEY" ]] && { SEED_BACKEND="gemini"; break; } ;;
+      anthropic)
         API_KEY=$(tui_input "Anthropic API Key" \
           "Paste or type your key (sk-ant-...):" "password") || true
         API_KEY_SRC="typed by hand"
         finalize_key_check; [[ -n "$API_KEY" ]] && break ;;
+      openrouter)
+        OPENROUTER_KEY=$(tui_input "OpenRouter API Key" \
+          "Paste or type your OpenRouter key:" "password") || true
+        [[ -n "$OPENROUTER_KEY" ]] && { SEED_BACKEND="openrouter"; break; } ;;
+      local)
+        SEED_BACKEND="ollama"; break ;;
       skip)  break ;;
-      abort) die "Install aborted — no API key provided." ;;
+      abort) die "Install aborted — no provider configured." ;;
       *)     break ;;
     esac
   done
@@ -787,10 +843,15 @@ if ! $YES; then
   ! $NO_ASTRO       && ADDONS_LIST+="  ✓ apex-astro    (autonomous astronomical discovery workbench)\n"
   ! $NO_SENSOR      && ADDONS_LIST+="  ✓ sensor-head   (BME688 + MLX90640)\n"
   ! $NO_VOICE       && ADDONS_LIST+="  ✓ voice         (whisper transcription)\n"
-  [[ -n "$API_KEY" ]]        && KEY_STATUS="Anthropic key: set" \
-                             || KEY_STATUS="Anthropic key: NOT SET (add later)"
-  [[ -n "$OPENROUTER_KEY" ]] && KEY_STATUS+="\n  OpenRouter key: set" \
-                             || KEY_STATUS+="\n  OpenRouter key: not set"
+  KEY_STATUS=""
+  [[ -n "$GEMINI_KEY" ]]     && KEY_STATUS+="Gemini key: set\n  "
+  [[ -n "$API_KEY" ]]        && KEY_STATUS+="Anthropic key: set\n  "
+  [[ -n "$OPENROUTER_KEY" ]] && KEY_STATUS+="OpenRouter key: set\n  "
+  [[ -n "$XAI_KEY" ]]        && KEY_STATUS+="xAI key: set\n  "
+  [[ -n "$OPENAI_KEY" ]]     && KEY_STATUS+="OpenAI/OAI key: set\n  "
+  [[ -n "$SEED_BACKEND" ]]   && KEY_STATUS+="Backend: ${SEED_BACKEND}\n  "
+  [[ -z "$KEY_STATUS" ]]     && KEY_STATUS="No cloud key set (configure later or use local Ollama/ApexRouter)"
+  KEY_STATUS="${KEY_STATUS%$'\n  '}"
 
   CONFIRM_MSG="Ready to install ApexOS-RS:
 
@@ -2460,18 +2521,51 @@ if $IMAGINARIUM_INSTALLED; then
 fi
 
 write_env_key "ANTHROPIC_API_KEY"  "$API_KEY"
+write_env_key "GEMINI_API_KEY"     "$GEMINI_KEY"
 write_env_key "OPENROUTER_API_KEY" "$OPENROUTER_KEY"
+write_env_key "XAI_API_KEY"        "$XAI_KEY"
+write_env_key "OAI_API_KEY"        "$OPENAI_KEY"
 
-# No new key resolved this run → either an existing env key is being PRESERVED
-# (surface + verify it, so a stale one doesn't ride along silently) or there's none.
+if [[ -n "$OLLAMA_HOST_URL" ]]; then
+  case "$OLLAMA_HOST_URL" in
+    http://*|https://*) _oai_seed="$OLLAMA_HOST_URL" ;;
+    *)                  _oai_seed="http://${OLLAMA_HOST_URL}" ;;
+  esac
+  [[ "$_oai_seed" == */v1 ]] || _oai_seed="${_oai_seed%/}/v1"
+  write_env_key "AGENTD_OAI_BASE_URL" "$_oai_seed"
+fi
+[[ -n "$SEED_MODEL" ]] && write_env_key "AGENTD_MODEL" "$SEED_MODEL"
+
+# Auto-seed AGENTD_BACKEND when not explicitly set and a non-Anthropic provider
+# key was supplied without an Anthropic key (`H-26b`).
+if [[ -n "$SEED_BACKEND" ]]; then
+  write_env_key "AGENTD_BACKEND" "$SEED_BACKEND"
+elif ! grep -q "^AGENTD_BACKEND=" "$ENV_FILE" 2>/dev/null; then
+  _have_ant=$(_envval "$ENV_FILE" ANTHROPIC_API_KEY)
+  _have_gem=$(_envval "$ENV_FILE" GEMINI_API_KEY)
+  _have_or=$(_envval "$ENV_FILE" OPENROUTER_API_KEY)
+  _have_xai=$(_envval "$ENV_FILE" XAI_API_KEY)
+  _have_oai=$(_envval "$ENV_FILE" OAI_API_KEY)
+  if [[ -z "$_have_ant" ]]; then
+    if   [[ -n "$_have_gem" ]]; then write_env_key "AGENTD_BACKEND" "gemini"
+    elif [[ -n "$_have_or"  ]]; then write_env_key "AGENTD_BACKEND" "openrouter"
+    elif [[ -n "$_have_xai" ]]; then write_env_key "AGENTD_BACKEND" "xai"
+    elif [[ -n "$_have_oai" ]]; then write_env_key "AGENTD_BACKEND" "oai"
+    elif [[ -n "$OLLAMA_HOST_URL" ]]; then write_env_key "AGENTD_BACKEND" "ollama"
+    fi
+  fi
+fi
+
+# Surface preserved Anthropic key validity if present; never warn about missing
+# Anthropic keys on Gemini/OpenRouter/xAI/Ollama/ApexRouter nodes (`H-26b`).
 if [[ -z "$API_KEY" ]]; then
   _existing=$(_envval "$ENV_FILE" ANTHROPIC_API_KEY)
   if [[ -n "$_existing" ]]; then
     info "Keeping the existing Anthropic key in ${ENV_FILE}: $(mask_key "$_existing")"
     [[ "$(check_anthropic_key "$_existing")" == invalid ]] && \
       warn "…but Anthropic REJECTED that existing key (invalid/revoked). Update ANTHROPIC_API_KEY in ${ENV_FILE}."
-  else
-    warn "No Anthropic API key set. Add ANTHROPIC_API_KEY to $ENV_FILE before starting."
+  elif [[ -z "$(_envval "$ENV_FILE" GEMINI_API_KEY)$(_envval "$ENV_FILE" OPENROUTER_API_KEY)$(_envval "$ENV_FILE" XAI_API_KEY)$(_envval "$ENV_FILE" OAI_API_KEY)$(_envval "$ENV_FILE" AGENTD_BACKEND)" ]]; then
+    warn "No inference key or local backend configured yet. Configure via :8787 Settings or $ENV_FILE."
   fi
 fi
 
@@ -2815,9 +2909,20 @@ $IS_DESKTOP && { [[ -x /usr/local/bin/apexos-rs-ui ]] \
     || check "apexos-rs-ui (desktop)" "binary missing"; } || true
 
 API_CHECK=""
-grep -q "^ANTHROPIC_API_KEY=sk-" /etc/agentd/env 2>/dev/null \
-  && check "Anthropic API key" "pass" \
-  || { API_CHECK="not set"; check "Anthropic API key" "not set — add to $ENV_FILE"; }
+_cfg_backend=$(_envval "$ENV_FILE" AGENTD_BACKEND)
+if [[ -n "$(_envval "$ENV_FILE" GEMINI_API_KEY)" \
+   || -n "$(_envval "$ENV_FILE" ANTHROPIC_API_KEY)" \
+   || -n "$(_envval "$ENV_FILE" OPENROUTER_API_KEY)" \
+   || -n "$(_envval "$ENV_FILE" XAI_API_KEY)" \
+   || -n "$(_envval "$ENV_FILE" OAI_API_KEY)" \
+   || "$_cfg_backend" == "ollama" \
+   || "$_cfg_backend" == "apexrouter" \
+   || "$_cfg_backend" == "vllm" ]]; then
+  check "Inference substrate (${_cfg_backend:-configured})" "pass"
+else
+  API_CHECK="not set"
+  check "Inference API key / backend" "not set — configure in :8787 Settings or $ENV_FILE"
+fi
 
 # ── Done ───────────────────────────────────────────────────────────────────────
 echo ""
@@ -2828,7 +2933,7 @@ echo -e "  ${DIM}Agent UI:         http://$(hostname -I | awk '{print $1}'):8787
 ! $NO_CEREBRO_API && echo -e "  ${DIM}Cerebro dash:     http://localhost:8765${NC}" || true
 ! $NO_UI          && echo -e "  ${DIM}Display:          KMS/DRM on /dev/tty7 (1920×1080)${NC}" || true
 [[ -n "$API_CHECK" ]] && \
-  echo -e "  ${YELLOW}  ⚠  Set API key:  echo 'ANTHROPIC_API_KEY=sk-...' >> $ENV_FILE${NC}" || true
+  echo -e "  ${YELLOW}  ⚠  Set key in :8787 Settings or echo 'GEMINI_API_KEY=...' >> $ENV_FILE${NC}" || true
 if $IMAGINARIUM_INSTALLED && ! $IMAGINARIUM_ACTIVE; then
   echo -e "  ${YELLOW}  🖼  Imaginarium: add XAI_API_KEY to $IMAG_ENV, then re-run apexos-update${NC}"
 fi

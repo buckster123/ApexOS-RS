@@ -15,16 +15,25 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct BackendConfig {
     #[serde(default)]
-    pub backend: String, // anthropic | openrouter | xai | ollama | vllm | oai
+    pub backend: String, // gemini | apexrouter | anthropic | openrouter | xai | ollama | vllm | oai
     #[serde(default)]
     pub model: String,
     #[serde(default)]
     pub oai_base_url: String,
 }
 
-/// The closed set POST /api/backend accepts. Anything else is a typo that would
-/// silently fall through RoutingProvider's `_ => anthropic` arm — reject it instead.
-pub const KNOWN_BACKENDS: &[&str] = &["anthropic", "openrouter", "xai", "ollama", "vllm", "oai"];
+/// The closed set POST /api/backend accepts. Anything else is a typo and is rejected
+/// explicitly rather than falling through to a different provider.
+pub const KNOWN_BACKENDS: &[&str] = &[
+    "gemini",
+    "apexrouter",
+    "anthropic",
+    "openrouter",
+    "xai",
+    "ollama",
+    "vllm",
+    "oai",
+];
 
 pub fn backend_valid(s: &str) -> bool {
     KNOWN_BACKENDS.contains(&s)
@@ -33,6 +42,7 @@ pub fn backend_valid(s: &str) -> bool {
 /// Per-backend default model (single source — agentd boot uses this too).
 pub fn default_model_for(backend: &str) -> &'static str {
     match backend {
+        "gemini" | "apexrouter" => "gemini-2.5-flash",
         "ollama" | "vllm" => "qwen3:27b",
         "openrouter" => "qwen/qwen3-70b-a3b",
         "xai" => "grok-4.5",
@@ -40,28 +50,49 @@ pub fn default_model_for(backend: &str) -> &'static str {
     }
 }
 
-/// Per-backend default OAI base URL. openrouter and xai each have one canonical
-/// endpoint; every local backend defaults to ollama's port (vllm/oai operators set theirs).
+/// Per-backend default base URL. `apexrouter`, `openrouter`, and `xai` each have one
+/// canonical endpoint; local OAI backends default to ollama's port (`11434`).
 pub fn default_url_for(backend: &str) -> &'static str {
     match backend {
+        "apexrouter" => "http://127.0.0.1:8888/v1",
         "openrouter" => "https://openrouter.ai/api/v1",
         "xai" => "https://api.x.ai/v1",
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta",
         _ => "http://localhost:11434/v1",
     }
 }
 
 /// True when `model` clearly belongs to a different provider family than `backend`.
-/// Used on backend switch so a stranded `claude-*` id never hits api.x.ai (and vice versa).
+/// Used on backend switch so a stranded `claude-*` id never hits `gemini` / `api.x.ai`
+/// (and vice versa). `apexrouter` proxies multiple model families, so any non-empty id
+/// is accepted there.
 pub fn model_family_mismatch(backend: &str, model: &str) -> bool {
-    let m = model.trim();
+    let m = model.trim().trim_start_matches("models/");
     if m.is_empty() {
         return true;
     }
     let m = m.to_ascii_lowercase();
     match backend {
-        "anthropic" => m.starts_with("grok-") || m.contains('/'), // openrouter-style slug
-        "xai" => m.starts_with("claude-") || m.contains('/'),
-        "openrouter" => m.starts_with("claude-") || m.starts_with("grok-"),
+        "gemini" => {
+            m.starts_with("claude-") || m.starts_with("grok-") || m.contains('/') || m.contains(':')
+        }
+        "apexrouter" => false,
+        "anthropic" => {
+            m.starts_with("gemini-")
+                || m.starts_with("gemma-")
+                || m.starts_with("grok-")
+                || m.contains('/')
+                || m.contains(':')
+        }
+        "xai" => {
+            m.starts_with("claude-")
+                || m.starts_with("gemini-")
+                || m.contains('/')
+                || m.contains(':')
+        }
+        "openrouter" => {
+            m.starts_with("claude-") || m.starts_with("grok-") || m.starts_with("gemini-")
+        }
         "ollama" | "vllm" | "oai" => m.starts_with("claude-"),
         _ => false,
     }
@@ -219,7 +250,25 @@ mod tests {
         assert!(model_family_mismatch("xai", "qwen/qwen3-70b"));
         assert!(!model_family_mismatch("xai", "grok-4.5"));
         assert!(model_family_mismatch("anthropic", "grok-4.5"));
+        assert!(model_family_mismatch("anthropic", "gemini-2.5-pro"));
         assert!(!model_family_mismatch("anthropic", "claude-opus-4-8"));
+        assert!(model_family_mismatch("gemini", "claude-sonnet-4-6"));
+        assert!(model_family_mismatch("gemini", "qwen3:27b"));
+        assert!(!model_family_mismatch("gemini", "gemini-3-flash-preview"));
+        assert!(!model_family_mismatch("apexrouter", "claude-sonnet-4-6"));
+        assert!(!model_family_mismatch("apexrouter", "gemini-2.5-pro"));
         assert!(model_family_mismatch("xai", ""));
+    }
+
+    #[test]
+    fn fresh_node_gemini_and_apexrouter_defaults() {
+        let g = resolve_boot("gemini", "", "", None);
+        assert_eq!(g.backend, "gemini");
+        assert_eq!(g.model, "gemini-2.5-flash");
+
+        let ar = resolve_boot("apexrouter", "", "", None);
+        assert_eq!(ar.backend, "apexrouter");
+        assert_eq!(ar.model, "gemini-2.5-flash");
+        assert_eq!(ar.oai_base_url, "http://127.0.0.1:8888/v1");
     }
 }

@@ -104,14 +104,36 @@ fn load_key_slot(env_var: &str, default_file: &str, file_env: &str) -> String {
     String::new()
 }
 
-/// Independent slots — openrouter / xai / generic oai coexist (no first-wins chain).
+/// Independent slots — gemini / apexrouter / openrouter / xai / generic oai coexist.
 fn load_oai_key_ring() -> apexos_agent::OaiKeyRing {
+    let mut gemini = load_key_slot(
+        "GEMINI_API_KEY",
+        "/var/lib/agentd/.gemini_api_key",
+        "AGENTD_GEMINI_KEY_FILE",
+    );
+    if gemini.is_empty() {
+        if let Ok(g) = std::env::var("GOOGLE_API_KEY") {
+            let g = g.trim().to_string();
+            if !g.is_empty() {
+                gemini = g;
+            }
+        }
+    }
+    let mut oai = load_key_slot(
+        "OAI_API_KEY",
+        "/var/lib/agentd/.oai_api_key",
+        "AGENTD_OAI_KEY_FILE",
+    );
+    if oai.is_empty() {
+        if let Ok(k) = std::env::var("OPENAI_API_KEY") {
+            let k = k.trim().to_string();
+            if !k.is_empty() {
+                oai = k;
+            }
+        }
+    }
     apexos_agent::OaiKeyRing {
-        oai: load_key_slot(
-            "OAI_API_KEY",
-            "/var/lib/agentd/.oai_api_key",
-            "AGENTD_OAI_KEY_FILE",
-        ),
+        oai,
         openrouter: load_key_slot(
             "OPENROUTER_API_KEY",
             "/var/lib/agentd/.openrouter_api_key",
@@ -121,6 +143,12 @@ fn load_oai_key_ring() -> apexos_agent::OaiKeyRing {
             "XAI_API_KEY",
             "/var/lib/agentd/.xai_api_key",
             "AGENTD_XAI_KEY_FILE",
+        ),
+        gemini,
+        apexrouter: load_key_slot(
+            "APEXROUTER_API_KEY",
+            "/var/lib/agentd/.apexrouter_api_key",
+            "AGENTD_APEXROUTER_KEY_FILE",
         ),
     }
 }
@@ -139,13 +167,19 @@ async fn main() -> anyhow::Result<()> {
 
     // Shared API key + model — readable/writable from both the turn engine and browser UI
     let api_key_str = load_api_key();
-    if api_key_str.is_empty() {
-        eprintln!("[agentd] ANTHROPIC_API_KEY not set — enter via browser UI at :8787");
-    }
-    let api_key_arc = Arc::new(RwLock::new(api_key_str));
+    let api_key_arc = Arc::new(RwLock::new(api_key_str.clone()));
     let oai_keys = load_oai_key_ring();
     {
         let mut parts = Vec::new();
+        if !api_key_str.is_empty() {
+            parts.push("anthropic");
+        }
+        if oai_keys.slot_set("gemini") {
+            parts.push("gemini");
+        }
+        if oai_keys.slot_set("apexrouter") {
+            parts.push("apexrouter");
+        }
         if oai_keys.slot_set("oai") {
             parts.push("oai");
         }
@@ -156,9 +190,11 @@ async fn main() -> anyhow::Result<()> {
             parts.push("xai");
         }
         if parts.is_empty() {
-            eprintln!("[agentd] no OAI-compat keys (OAI/OPENROUTER/XAI) — set via Settings or env");
+            eprintln!(
+                "[agentd] no cloud API keys configured — use local inference (apexrouter/ollama) or enter keys at :8787"
+            );
         } else {
-            eprintln!("[agentd] OAI key slots set: {}", parts.join(", "));
+            eprintln!("[agentd] provider key slots set: {}", parts.join(", "));
         }
     }
     let oai_keys_arc = Arc::new(RwLock::new(oai_keys));
@@ -1197,6 +1233,7 @@ async fn main() -> anyhow::Result<()> {
         handle.clone(),
         Arc::clone(&mesh_liveness),
         mesh_link_watch,
+        Arc::clone(&backend_arc),
     );
 
     // Event log
@@ -3371,11 +3408,24 @@ async fn gather_tools(tool_reg: &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>) 
 /// all read it), and the agent is told plainly (edge notice, session 0,
 /// APEXNET_NOTIFY_AGENT gates). Connectivity truth is an environmental
 /// fact — the agent should never have to infer it from tool failures.
+fn default_wan_probe_for_backend(backend: &str) -> &'static str {
+    match backend {
+        "gemini" => "generativelanguage.googleapis.com:443",
+        "openrouter" => "openrouter.ai:443",
+        "xai" => "api.x.ai:443",
+        "anthropic" => "api.anthropic.com:443",
+        // Local substrates (`apexrouter`, `ollama`, `vllm`, custom `oai`) check
+        // vendor-neutral WAN reachability for web/cloud MCP tools (`L-02`).
+        _ => "1.1.1.1:443",
+    }
+}
+
 fn spawn_connectivity_watch(
     peers: Arc<RwLock<PeerRegistry>>,
     bus: apexos_core::BusHandle,
     liveness: apexos_gateway::LivenessMap,
     mesh_link: apexos_gateway::mesh_link::MeshLink,
+    backend_arc: Arc<RwLock<String>>,
 ) {
     use apexos_core::connectivity::{self, ConnectivityState};
 
@@ -3389,10 +3439,9 @@ fn spawn_connectivity_watch(
         .and_then(|s| s.parse::<u32>().ok())
         .unwrap_or(3)
         .max(1);
-    let probe_target = std::env::var("APEXNET_WAN_PROBE")
+    let explicit_probe = std::env::var("APEXNET_WAN_PROBE")
         .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "api.anthropic.com:443".to_string());
+        .filter(|s| !s.trim().is_empty());
     let notify = std::env::var("APEXNET_NOTIFY_AGENT")
         .map(|v| {
             let v = v.to_lowercase();
@@ -3404,6 +3453,14 @@ fn spawn_connectivity_watch(
         let mut latch = connectivity::Latch::new(ConnectivityState::Full, threshold);
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(check_secs)).await;
+
+            let probe_target: String = match &explicit_probe {
+                Some(p) => p.clone(),
+                None => {
+                    let b = backend_arc.read().await;
+                    default_wan_probe_for_backend(&b).to_string()
+                }
+            };
 
             // WAN: one TCP connect, 4 s bound. Reachability of the port is the
             // signal — no request is made, nothing is sent.
@@ -4479,7 +4536,25 @@ fn convene_council_spec() -> ToolSpec {
                     "type": "array",
                     "description": "Agents to convene. Use a string for native agents (e.g. \"AZOTH\") \
                                     or an object {id, persona, backend?, model?, color?} for custom agents.",
-                    "items": {}
+                    "items": {
+                        "anyOf": [
+                            {
+                                "type": "string",
+                                "description": "Native council persona ID (AZOTH, VAJRA, ELYSIAN, KETHER)."
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "id":      { "type": "string", "description": "Agent display ID." },
+                                    "persona": { "type": "string", "description": "System persona prompt." },
+                                    "backend": { "type": "string", "description": "Optional backend (gemini, apexrouter, anthropic, openrouter, xai, ollama, vllm, oai)." },
+                                    "model":   { "type": "string", "description": "Optional model ID override." },
+                                    "color":   { "type": "string", "description": "Optional hex color (#rrggbb)." }
+                                },
+                                "required": ["id"]
+                            }
+                        ]
+                    }
                 },
                 "max_rounds": {
                     "type": "integer",
