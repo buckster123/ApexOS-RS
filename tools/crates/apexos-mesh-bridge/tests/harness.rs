@@ -346,7 +346,7 @@ async fn pty_pair_end_to_end_with_garbage_injection() {
 /// firmware tells "authenticated" from "someone on the wire".)
 #[test]
 fn provision_frames_match_what_the_firmware_expects() {
-    use apexos_mesh_proto::{seal, Payload, PlainPacket, Psk, BROADCAST, WIRE_VERSION};
+    use apexos_mesh_proto::{Payload, PlainPacket, Psk, BROADCAST, WIRE_VERSION};
 
     let psk = [0x5Au8; 32];
     let packet = PlainPacket {
@@ -375,22 +375,25 @@ fn provision_frames_match_what_the_firmware_expects() {
     );
     assert_eq!(decoded.payload, packet.payload);
 
-    // Rotation: sealed under the current key. It must open under that key...
-    // First sealed provision still uses ctr=1; later ones increment a
-    // persisted file (`take_provision_ctr`) so the AEAD nonce never repeats.
-    let sealed = seal(&Psk(psk), MeshClass::Critical, 1, 1, &packet).unwrap();
+    // Rotation (`C-13`): domain-separated `seal_provision` under the current key
+    // with a 96-bit OS CSPRNG nonce so provisioning never shares `(key, nonce)`
+    // with radio node 1's `(sender=1, ctr=1)` heartbeat.
+    let nonce = [0xA5u8; 12];
+    let sealed = apexos_mesh_proto::seal_provision(&Psk(psk), &nonce, 1, 1, &packet).unwrap();
     let mut deframer = Deframer::new();
     let got = deframer.push(&encode_frame(&sealed).unwrap());
     assert_eq!(got.len(), 1);
     assert_eq!(
-        apexos_mesh_proto::open(&Psk(psk), &got[0]).unwrap().payload,
+        apexos_mesh_proto::open_provision(&Psk(psk), &got[0])
+            .unwrap()
+            .payload,
         packet.payload
     );
-    // ...and must NOT open under a different one.
-    assert!(apexos_mesh_proto::open(&Psk([0x11; 32]), &got[0]).is_err());
-    // ...and must not masquerade as an unsealed frame: ciphertext that parsed
-    // cleanly as a PlainPacket would let an unauthenticated sender look
-    // authenticated to the firmware's `decode_inbound`.
+    // Domain-separated: must NOT open as an ordinary over-the-air radio frame!
+    assert!(apexos_mesh_proto::open(&Psk(psk), &got[0]).is_err());
+    // ...and must NOT open under a different PSK.
+    assert!(apexos_mesh_proto::open_provision(&Psk([0x11; 32]), &got[0]).is_err());
+    // ...and must not masquerade as an unsealed frame.
     let as_plain = postcard::take_from_bytes::<PlainPacket>(&got[0].ct);
     assert!(
         match as_plain {
@@ -399,4 +402,34 @@ fn provision_frames_match_what_the_firmware_expects() {
         },
         "sealed ct must not decode as an exact-fit plain packet"
     );
+}
+
+#[tokio::test]
+async fn full_inbound_queue_drops_frames_without_wedging_uart_h20() {
+    let (ours, mut peer) = tokio::io::duplex(64 * 1024);
+    let (tx, tx_rx) = mpsc::channel(16);
+    // Tiny capacity-2 inbound consumer that never drains (simulating `agentd` down).
+    let (inbound_tx, _inbound_rx) = mpsc::channel(2);
+    let stats = Arc::new(LinkStats::default());
+    let _h = tokio::spawn(run_link(ours, tx_rx, inbound_tx, stats.clone()));
+
+    for ctr in 1..=10 {
+        peer.write_all(&encode_frame(&frame(ctr)).unwrap())
+            .await
+            .unwrap();
+    }
+    // TX from cortex/bridge must still cross immediately without deadlocking!
+    tx.send(frame(99)).await.unwrap();
+    let mut deframer = Deframer::new();
+    let mut buf = [0u8; 4096];
+    let n = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::io::AsyncReadExt::read(&mut peer, &mut buf),
+    )
+    .await
+    .expect("run_link wedged on full inbound queue")
+    .unwrap();
+    let tx_got = deframer.push(&buf[..n]);
+    assert_eq!(tx_got[0].ctr, 99);
+    assert!(stats.offline_drops.load(Ordering::Relaxed) >= 8);
 }

@@ -1274,7 +1274,7 @@ async fn handle_mesh_bridge(socket: WebSocket, state: GatewayState) {
         let Message::Binary(bytes) = msg else {
             continue;
         };
-        let Ok(frame) = apexos_mesh_proto::decode_datagram(&bytes) else {
+        let Ok(frame) = apexos_mesh_proto::decode_ws_frame(&bytes) else {
             state.mesh_link.note_decode_fail();
             continue;
         };

@@ -107,6 +107,69 @@ pub fn open(psk: &Psk, frame: &MeshFrame) -> Result<PlainPacket, Error> {
     Ok(packet)
 }
 
+/// Domain-separation context for wired `--sealed` brainstem provisioning (`C-13`)
+/// so sealed `Payload::Provision` frames never share a key or `(sender, ctr)` nonce
+/// space with over-the-air BLE/LoRa radio packets.
+pub const PROVISION_KEY_CONTEXT: &str = "apexos-mesh-proto v1 provision";
+
+/// Derive the 32-byte domain-separated provisioning AEAD key from the colony PSK.
+pub fn derive_provision_psk(psk: &Psk) -> Psk {
+    Psk(blake3::derive_key(PROVISION_KEY_CONTEXT, &psk.0))
+}
+
+/// Seal a `Payload::Provision` packet for `--sealed` wired rotation (`C-13`):
+/// uses `blake3::derive_key("apexos-mesh-proto v1 provision", &psk)` + a detached
+/// 96-bit OS CSPRNG `nonce` prepended inside `frame.ct` (`nonce(12) ++ ct_and_tag`),
+/// bound to `header_aad(WIRE_VERSION, Critical, sender, ctr)`.
+pub fn seal_provision(
+    psk: &Psk,
+    nonce: &[u8; 12],
+    sender: u16,
+    ctr: u64,
+    packet: &PlainPacket,
+) -> Result<MeshFrame, Error> {
+    if ctr == 0 {
+        return Err(Error::ZeroCounter);
+    }
+    let plain = postcard::to_allocvec(packet).map_err(|_| Error::Postcard)?;
+    let prov_psk = derive_provision_psk(psk);
+    let aad = header_aad(WIRE_VERSION, MeshClass::Critical, sender, ctr);
+    let sealed = seal_blob(&prov_psk, nonce, &aad, &plain)?;
+    let mut ct = Vec::with_capacity(12 + sealed.len());
+    ct.extend_from_slice(nonce);
+    ct.extend_from_slice(&sealed);
+    Ok(MeshFrame {
+        ver: WIRE_VERSION,
+        class: MeshClass::Critical,
+        sender,
+        ctr,
+        ct,
+    })
+}
+
+/// Open a domain-separated `--sealed` provisioning frame produced by [`seal_provision`].
+pub fn open_provision(psk: &Psk, frame: &MeshFrame) -> Result<PlainPacket, Error> {
+    if frame.ver != WIRE_VERSION || frame.class != MeshClass::Critical {
+        return Err(Error::Crypto);
+    }
+    if frame.ctr == 0 {
+        return Err(Error::ZeroCounter);
+    }
+    if frame.ct.len() < 12 + 16 {
+        return Err(Error::Crypto);
+    }
+    let nonce: [u8; 12] = frame.ct[..12].try_into().map_err(|_| Error::Crypto)?;
+    let prov_psk = derive_provision_psk(psk);
+    let aad = header_aad(frame.ver, frame.class, frame.sender, frame.ctr);
+    let plain = open_blob(&prov_psk, &nonce, &aad, &frame.ct[12..])?;
+    let (packet, rest) =
+        postcard::take_from_bytes::<PlainPacket>(&plain).map_err(|_| Error::Postcard)?;
+    if !rest.is_empty() {
+        return Err(Error::Postcard);
+    }
+    Ok(packet)
+}
+
 /// Generic detached-nonce AEAD under the colony PSK — for courier artifacts
 /// at rest (charter §7: the stick's `manifest.json`/`receipts.json`), where
 /// the `(sender, ctr)` wire-nonce discipline doesn't apply. The caller
@@ -313,7 +376,15 @@ pub fn reserve_from_stored(stored: Result<Option<u64>, ()>, step: u64) -> Result
     match stored {
         Err(()) => Err(()),
         Ok(None) => Ok((0, step)),
-        Ok(Some(v)) => Ok((v, v.saturating_add(step))),
+        Ok(Some(u64::MAX)) => Err(()),
+        Ok(Some(v)) => {
+            let next = v.saturating_add(step);
+            if next <= v {
+                Err(())
+            } else {
+                Ok((v, next))
+            }
+        }
     }
 }
 

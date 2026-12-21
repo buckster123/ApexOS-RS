@@ -37,6 +37,7 @@ pub struct LinkStats {
     pub decode_fail: AtomicU64,
     pub resyncs: AtomicU64,
     pub oversize_drops: AtomicU64,
+    pub offline_drops: AtomicU64,
     pub link_downs: AtomicU64,
 }
 
@@ -49,6 +50,7 @@ impl LinkStats {
             "decode_fail": self.decode_fail.load(Ordering::Relaxed),
             "resyncs": self.resyncs.load(Ordering::Relaxed),
             "oversize_drops": self.oversize_drops.load(Ordering::Relaxed),
+            "offline_drops": self.offline_drops.load(Ordering::Relaxed),
             "link_downs": self.link_downs.load(Ordering::Relaxed),
         })
     }
@@ -116,8 +118,16 @@ where
                         stats.absorb_deframer_delta(&deframer.stats.clone(), &mut last_dstats);
                         for frame in frames {
                             stats.rx_frames.fetch_add(1, Ordering::Relaxed);
-                            if inbound.send(frame).await.is_err() {
-                                return LinkExit::Closed;
+                            // Never block UART RX when `agentd` is restarting or offline (`H-20`):
+                            // a full inbound queue drops the frame rather than wedging the link.
+                            match inbound.try_send(frame) {
+                                Ok(()) => {}
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    stats.offline_drops.fetch_add(1, Ordering::Relaxed);
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    return LinkExit::Closed;
+                                }
                             }
                         }
                     }
@@ -156,9 +166,31 @@ pub fn backoff_ms(attempt: u32) -> u64 {
     250u64.saturating_mul(1u64 << attempt.min(5)).min(5_000)
 }
 
-/// Persist-and-increment the sealed-provision AEAD counter (SA-1).
-/// Missing file → 1. A write failure refuses so we never reseal `(1, 1)`.
+/// Persist-and-increment the sealed-provision AEAD counter (SA-1 / `C-13`).
+/// Holds an exclusive `flock` on `<path>.lock` and `sync_all`s both the temp
+/// file and parent directory before returning so concurrent runs or power cuts
+/// never reuse a counter. Missing file → 1.
 pub fn take_provision_ctr(path: &std::path::Path) -> std::io::Result<u64> {
+    use std::io::Write;
+    use std::os::unix::io::AsRawFd;
+
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    let lock_path = path.with_extension("ctr.lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    // SAFETY: `lock_file` is a live open FD for the duration of this scope, and
+    // closing `lock_file` on return releases the advisory lock automatically.
+    let rc = unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+
     let prev = match std::fs::read_to_string(path) {
         Ok(s) => {
             let parsed = s
@@ -172,8 +204,22 @@ pub fn take_provision_ctr(path: &std::path::Path) -> std::io::Result<u64> {
     };
     let next = apexos_mesh_proto::next_provision_ctr(prev);
     let tmp = path.with_extension("ctr.tmp");
-    std::fs::write(&tmp, format!("{next}\n"))?;
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)?;
+        writeln!(f, "{next}")?;
+        f.sync_all()?;
+    }
     std::fs::rename(&tmp, path)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    drop(lock_file);
     Ok(next)
 }
 

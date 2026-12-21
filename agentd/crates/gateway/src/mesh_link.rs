@@ -52,9 +52,10 @@ pub struct BrainstemView {
     pub seen: bool,
 }
 
-/// A2A body ceiling. The brainstem refuses anything over 256 B queued, and
-/// postcard + packet headers eat a few of those; stay well inside one adv.
-pub const GOSSIP_MAX_TEXT: usize = 180;
+/// A2A body ceiling (`C-14`): a queued `PlainPacket` (`<= 190` B) expands by
+/// ~15 B `MeshFrame` header + 16 B Poly1305 tag when resealed on the brainstem,
+/// staying strictly within the 223 B unfragmented BLE extended advertisement ceiling.
+pub const GOSSIP_MAX_TEXT: usize = 160;
 /// Don't fill flash: a handful of store-and-forward messages, not a dump.
 pub const GOSSIP_QUEUE_CAP: u16 = 8;
 const GOSSIP_RATE_MAX: usize = 4;
@@ -304,7 +305,7 @@ impl MeshLink {
     /// Push a frame toward every connected bridge. Returns false when no
     /// bridge is subscribed (the send must not be treated as accepted).
     pub fn push_frame(&self, frame: &MeshFrame) -> bool {
-        let Ok(bytes) = apexos_mesh_proto::encode_datagram(frame) else {
+        let Ok(bytes) = apexos_mesh_proto::encode_ws_frame(frame) else {
             return false;
         };
         self.outbound.send(bytes).is_ok()
@@ -416,11 +417,10 @@ impl MeshTransport for BleGossipTransport {
     }
 
     fn mtu(&self) -> usize {
-        // One extended advertisement, less the ApexNET AD header — mirrors
-        // `firmware/brainstem/src/radio.rs`. Kept conservative: the router
-        // must refuse an oversized frame here rather than let the brainstem
-        // discover it cannot transmit.
-        248
+        // Unsealed `MeshFrame` MTU leaving `agentd` for BLE gossip (`C-14`):
+        // leaves headroom for the +16 B Poly1305 tag + varint expansion added
+        // when the brainstem reseals queued packets into ≤ 223 B BLE frames.
+        196
     }
 
     fn latency_class(&self) -> LatencyClass {
@@ -444,7 +444,9 @@ impl MeshTransport for BleGossipTransport {
             }
         }
         let bytes = apexos_mesh_proto::encode_datagram(frame)
-            .map_err(|_| SendError::Failed("frame does not fit a datagram".into()))?;
+            .ok()
+            .filter(|b| b.len() <= self.mtu())
+            .ok_or_else(|| SendError::Failed("frame exceeds BLE gossip MTU".into()))?;
         let len = bytes.len();
         // `send` fails only when nobody is subscribed — i.e. no bridge is
         // connected, which is precisely "lane unavailable" rather than a
@@ -584,7 +586,7 @@ mod tests {
         link.link_up();
         // The router checks `mtu()` before offering the lane; this asserts
         // the number the router will be checking against.
-        assert_eq!(t.mtu(), 248);
+        assert_eq!(t.mtu(), 196);
     }
 
     #[test]

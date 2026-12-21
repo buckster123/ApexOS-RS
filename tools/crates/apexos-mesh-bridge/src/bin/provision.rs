@@ -44,7 +44,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use apexos_mesh_proto::{
-    encode_frame, seal, Deframer, MeshClass, Payload, PlainPacket, Psk, BROADCAST, WIRE_VERSION,
+    encode_frame, seal_provision, Deframer, MeshClass, Payload, PlainPacket, Psk, BROADCAST,
+    WIRE_VERSION,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_serial::SerialPortBuilderExt;
@@ -119,6 +120,9 @@ fn parse_args() -> Result<Args, String> {
     }
 
     if let Some(dest) = queue_to {
+        if dest == 0 || dest == BROADCAST {
+            return Err("--queue-to must be a unicast node id in 1..=65534".into());
+        }
         if text.is_empty() {
             return Err("--queue-to needs --text".into());
         }
@@ -148,6 +152,9 @@ fn parse_args() -> Result<Args, String> {
         // 0 is the firmware's "un-commissioned" marker; handing it out as a
         // real id would make a named board indistinguishable from a virgin one.
         return Err("--node-id 0 is reserved for un-commissioned boards".into());
+    }
+    if node_id == BROADCAST {
+        return Err("--node-id 65535 (0xFFFF) is reserved for BROADCAST".into());
     }
     Ok(Args {
         port: port.ok_or_else(|| format!("--port is required\n{}", usage()))?,
@@ -212,6 +219,13 @@ async fn queue_message(args: &Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if ct.len() > 190 {
+        eprintln!(
+            "encoded message ({} B) exceeds 190 B BLE outbox ceiling — shorten --text",
+            ct.len()
+        );
+        return ExitCode::FAILURE;
+    }
     let frame = apexos_mesh_proto::MeshFrame {
         ver: WIRE_VERSION,
         class: MeshClass::Gossip,
@@ -260,14 +274,18 @@ where
             return None;
         }
         let read = match tokio::time::timeout(remaining, stream.read(&mut buf)).await {
-            Ok(Ok(0)) | Err(_) => continue,
+            Ok(Ok(0)) => return None, // UART EOF — device vanished (`M-18`)
+            Err(_) => continue,
             Ok(Ok(n)) => n,
             Ok(Err(_)) => return None,
         };
         for got in deframer.push(&buf[..read]) {
-            let Ok((packet, _)) = postcard::take_from_bytes::<PlainPacket>(&got.ct) else {
+            let Ok((packet, rest)) = postcard::take_from_bytes::<PlainPacket>(&got.ct) else {
                 continue;
             };
+            if !rest.is_empty() {
+                continue;
+            }
             if let Payload::BrainstemStatus { node_id, .. } = packet.payload {
                 return Some(node_id);
             }
@@ -298,7 +316,11 @@ async fn report_status(args: &Args) -> ExitCode {
             return ExitCode::FAILURE;
         }
         let read = match tokio::time::timeout(remaining, stream.read(&mut buf)).await {
-            Ok(Ok(0)) | Err(_) => continue,
+            Ok(Ok(0)) => {
+                eprintln!("UART EOF on {} (device disconnected)", args.port);
+                return ExitCode::FAILURE;
+            }
+            Err(_) => continue,
             Ok(Ok(n)) => n,
             Ok(Err(e)) => {
                 eprintln!("reading {}: {e}", args.port);
@@ -306,9 +328,12 @@ async fn report_status(args: &Args) -> ExitCode {
             }
         };
         for got in deframer.push(&buf[..read]) {
-            let Ok((packet, _)) = postcard::take_from_bytes::<PlainPacket>(&got.ct) else {
+            let Ok((packet, rest)) = postcard::take_from_bytes::<PlainPacket>(&got.ct) else {
                 continue;
             };
+            if !rest.is_empty() {
+                continue;
+            }
             if let Payload::BrainstemStatus {
                 node_id,
                 queued,
@@ -366,8 +391,7 @@ async fn main() -> ExitCode {
     };
 
     // Unsealed for first touch; sealed proves key custody to a board that is
-    // already commissioned. The AEAD nonce is (CORTEX_SENDER, ctr) — a
-    // fixed ctr=1 under the colony key is nonce reuse (SA-1).
+    // already commissioned using domain-separated `seal_provision` (`C-13`).
     let frame = if args.sealed {
         let ctr_path = std::env::var("APEXNET_PROVISION_CTR_FILE")
             .map(std::path::PathBuf::from)
@@ -379,7 +403,14 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        match seal(&Psk(psk), MeshClass::Critical, CORTEX_SENDER, ctr, &packet) {
+        let mut nonce = [0u8; 12];
+        let rc =
+            unsafe { libc::getrandom(nonce.as_mut_ptr() as *mut libc::c_void, nonce.len(), 0) };
+        if rc != nonce.len() as isize {
+            eprintln!("OS CSPRNG getrandom failed while sealing provision");
+            return ExitCode::FAILURE;
+        }
+        match seal_provision(&Psk(psk), &nonce, CORTEX_SENDER, ctr, &packet) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("sealing provision failed: {e}");
@@ -477,7 +508,11 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
         let read = match tokio::time::timeout(remaining, stream.read(&mut buf)).await {
-            Ok(Ok(0)) | Err(_) => continue,
+            Ok(Ok(0)) => {
+                eprintln!("UART EOF on {} while awaiting confirmation", args.port);
+                return ExitCode::FAILURE;
+            }
+            Err(_) => continue,
             Ok(Ok(n)) => n,
             Ok(Err(e)) => {
                 eprintln!("reading {}: {e}", args.port);
@@ -485,9 +520,12 @@ async fn main() -> ExitCode {
             }
         };
         for got in deframer.push(&buf[..read]) {
-            let Ok((packet, _)) = postcard::take_from_bytes::<PlainPacket>(&got.ct) else {
+            let Ok((packet, rest)) = postcard::take_from_bytes::<PlainPacket>(&got.ct) else {
                 continue;
             };
+            if !rest.is_empty() {
+                continue;
+            }
             // Edition 2021 here (the bridge crate) — no let-chains.
             if let Payload::BrainstemStatus {
                 node_id, ctr_hw, ..

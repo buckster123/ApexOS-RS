@@ -62,13 +62,14 @@ pub mod types;
 
 pub use chunk::{blob_root, chunk_blob, ChunkSet, Reassembler, DEFAULT_CHUNK_SIZE};
 pub use crypto::{
-    decode_replay_slot, encode_replay_slot, next_provision_ctr, open, open_blob,
-    reserve_from_stored, seal, seal_blob, Psk, ReplayAdmit, ReplayTable, ReplayWindow,
-    MAX_REPLAY_SENDERS, REPLAY_SLOT_BYTES,
+    decode_replay_slot, derive_provision_psk, encode_replay_slot, next_provision_ctr, open,
+    open_blob, open_provision, reserve_from_stored, seal, seal_blob, seal_provision, Psk,
+    ReplayAdmit, ReplayTable, ReplayWindow, MAX_REPLAY_SENDERS, PROVISION_KEY_CONTEXT,
+    REPLAY_SLOT_BYTES,
 };
 pub use frame::{
-    decode_datagram, decode_frame, encode_datagram, encode_frame, Deframer, DeframerStats,
-    MAX_DATAGRAM_FRAME,
+    decode_datagram, decode_frame, decode_ws_frame, encode_datagram, encode_frame, encode_ws_frame,
+    unframed_len, Deframer, DeframerStats, MAX_BLE_GOSSIP_FRAME, MAX_DATAGRAM_FRAME,
 };
 pub use inbox::{
     decide_radio_inbound, decode_inbox_slot, encode_inbox_slot, InboxRefuse, InboxSlot, InboxTable,
