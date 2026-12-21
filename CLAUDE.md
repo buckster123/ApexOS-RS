@@ -38,13 +38,13 @@ A **pure-Rust distro** — one Cargo workspace, one `cargo build --release --wor
 
 ```
 agentd/crates/       # agent daemon (core · gateway · plugins · agent · store · agentd)
-cerebro/crates/      # cognitive memory (cerebro lib · cerebro-mcp · cerebro-api · cerebro-cli)
+../CerebroCortex-RS/ # mandatory sibling cognitive memory (cerebro · cerebro-mcp · cerebro-api · cerebro-cli)
 tools/crates/        # system tool plugins (apexos-tools · apex-sensor-bridge · apexos-mesh-bridge)
                      #   + workspace-EXCLUDED sidecars: apex-tts (Kokoro), apex-stt (Whisper)
 apexos-protocol/     # shared wire types (no_std-capable; external consumer: ApexOS-RV)
 apexos-mesh-proto/   # ApexNET radio/UART wire contract (no_std+alloc; framing, crypto, chunker)
 firmware/brainstem/  # ESP32 brainstem firmware — workspace-EXCLUDED (Xtensa, `esp` toolchain)
-ui-slint/            # Slint native UI (the unique contribution of this repo)
+ui-slint/            # Slint native UI (optional D8 boundary — excluded from default-members)
 web/                 # -RS-owned browser/PWA frontend (headless nodes' human surface)
 config/              # default plugins.toml, policy.toml, soul.md, parts inventory
 deploy/              # systemd units, avahi, udev/USB helpers, fonts

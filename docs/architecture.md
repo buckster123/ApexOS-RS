@@ -17,9 +17,10 @@ WebSocket — and that contract still holds: `ui-slint` connects to the same
 `ws://localhost:8787/ws` a browser does, consuming the same `Event` JSON and sending the
 same intent frames (`user_prompt`/`user_approval`/`user_cancel`). **What changed is the perimeter.** This repo is no longer a renderer
 *against* an external agentd — it *is* the daemon too. The Chromium kiosk is gone; the
-agentd that the UI talks to lives in this workspace (`agentd/crates/`), as does the
-cognitive memory it depends on (`cerebro/crates/`) and the tool plugins it spawns
-(`tools/crates/`).
+agentd that the UI talks to lives in this workspace (`agentd/crates/`), the system tool
+plugins it spawns live in `tools/crates/`, and the cognitive memory substrate it depends
+on lives out-of-process in the mandatory standalone sibling repo `../CerebroCortex-RS`
+(`D4`, provisioned automatically by `install.sh`).
 
 ```
 ┌─────────────────────────── ApexOS-RS workspace ─────────────────────────────┐
@@ -75,7 +76,7 @@ bridge, the ESP32 brainstem firmware, agentd's mesh router — charter
 | `apexos-store` | lib | `run_log_writer` — subscribes to the broadcast bus and appends every `Event` as date-rolling JSONL. |
 | `agentd` | **bin** | The daemon. Manual multi-thread tokio runtime (never `#[tokio::main]`). Wires `Bus::new`/`run` + gateway + supervisor + turn engine + scheduler + council; loads soul (`AGENTD_SOUL` or `config/soul.md`) and keys. `spawn_agent_router` is the central dispatcher (consumes broadcast `Event`s, owns abort handles / session children / depths, routes `UserPrompt`→`root_turn` — hydrating a parked worker session from its JSONL via `load_one`/`repair_history` on send — handles `SpawnAgent`/`AgentMessage`/`UserCancel`/sensor-alert→prompt, and evicts a parked worker's history from RAM). `spawn_evolution_applier` consumes `EvolutionProposed`, snapshots undo state, applies via `apply_evolution` (writes `soul.md`/`policy.toml`/`plugins.toml`, hot-reloads policy/agent), and journals undo into Cerebro episodes; the pure evolution core (kind/invert, the undo codec, the TOML edits) lives in `evolution.rs`. The **consolidate/rehearse worker seam**: `consolidate.rs` (session → Cerebro distillation) and `rehearse.rs` (`soul_rehearse` — tool-less probes of a candidate soul) run as agentd-side workers that own the provider + `ToolProxy`; the gateway/supervisor forward requests over dedicated mpscs and await the reply (never the lag-droppable broadcast bus). The **Fabrica worker tier** lives here too (docs/fabrica.md): `worker.rs` (the worker driver — `task_fanout` fans a batch into dedicated persisted `WORKER_SESSION_BASE` sessions driven through the same turn gate by emitting `UserPrompt`, the goal driver's pattern; tier-aware admission cap `AGENTD_WORKER_CAP`, park/revive, `worker_report`, terminal-worker evidence files `<log_dir>/agents/<id>.json` + Cerebro episodes, and the W2 mesh arm), `mandala.rs` (Mandala Mode's pure core — cells/forms/budgets; the on-disk tree at `<log_dir>/worktrees/<mandala>/<addr>.json` is the only authoritative structure), `review.rs` (the pure review procedure — residency posture × six-observable word → exactly one single-line remediation, scheduled at golden offsets with Fibonacci backoff), and `remote.rs` (the W2 pure core — `RemoteWorker` mirror rows in `remote_workers.json`, never in `workers.json`; a tolerant string-state wire so colony skew can't break supervision). `scheduler.rs` (cron + the wakeup family, polls every 60s; a wakeup fires into the session that scheduled it), `council_handler.rs`, `session_store.rs` (per-session history JSONL — every non-spawn session, incl. worker sessions), `goal.rs` (the autonomous goal driver — consumes `TaskBatchDone` for its AwaitingBatch posture), `self_update.rs` + `health.rs` (the self-update loop + health contract, incl. the `mandala_coherent` dual-tree probe — worker ledger vs mandala trees), `sensor_config.rs` (alert-profile persistence), `pac_lint.rs` (the pure PAC-2 Dense lint gate on `UpdateSystemPrompt` payloads), and `dream_digest.rs` (post-dream mesh push) round it out. |
 
-### `cerebro/crates/` — cognitive memory
+### `../CerebroCortex-RS/crates/` — cognitive memory (standalone sibling repo, `D4`)
 
 | Crate | Kind | Role |
 |-------|------|------|

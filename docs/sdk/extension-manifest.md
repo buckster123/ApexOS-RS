@@ -47,7 +47,7 @@ tool family landed); where this disagrees with `CLAUDE.md`, this is correct.
 
 | To add… | Edit | Schema / signature | Gate / notes |
 |---|---|---|---|
-| **A new memory tool** | `cerebro/crates/cerebro-mcp/src/tools.rs` + `cerebro/crates/cerebro-mcp/src/dispatch.rs` | `tools.rs`: add name to the `TOOL_NAMES` const + `"name" => json!({name,description,inputSchema})` arm in `tool_schema()`. `dispatch.rs`: add `"name" => { let scope = agent_scope(args); /* call brain.* */ Ok(json!(...)) }` in `route()`. Sig: `async fn route(name:&str, args:&Value, brain:Arc<CerebroCortex>) -> anyhow::Result<Value>`. | Both halves required (schema-only = visible no-op; route-only = invisible). New verb defaults to Ask under `suggest` unless added to `policy.toml`; allow-list **read-only** verbs only. Confined by the systemd sandbox (DB under `/var/lib/agentd/cerebro`). |
+| **A new memory tool** | `../CerebroCortex-RS/crates/cerebro-mcp/src/tools.rs` + `../CerebroCortex-RS/crates/cerebro-mcp/src/dispatch/` | `tools.rs`: add name to the `TOOL_NAMES` const + `"name" => json!({name,description,inputSchema})` arm in `tool_schema()`. `dispatch/`: add `"name" => { let scope = agent_scope(args); /* call brain.* */ Ok(json!(...)) }` in `route()`. Sig: `async fn route(name:&str, args:&Value, brain:Arc<CerebroCortex>) -> anyhow::Result<Value>`. | Lives in sibling repo `../CerebroCortex-RS` (`D4`). Both halves required (schema-only = visible no-op; route-only = invisible). New verb defaults to Ask under `suggest` unless added to `policy.toml`; allow-list **read-only** verbs only. Confined by the systemd sandbox (DB under `/var/lib/agentd/cerebro`). |
 
 ### UI — new desktop app/view (guide 05)
 
@@ -244,7 +244,7 @@ unread. Conventions: FORGE→`"FORGE"`, APEX→`"APEX"` — but agentd **system-
 `agent_id` on every cerebro call (`AGENTD_AGENT_ID`, default `APEX`), so the
 model-supplied value never lands.
 
-**Stubs: none.** `TOOL_NAMES` (`cerebro/crates/cerebro-mcp/src/tools.rs`) has
+**Stubs: none.** `TOOL_NAMES` (`../CerebroCortex-RS/crates/cerebro-mcp/src/tools.rs`) has
 67 entries, all functional — `ingest_file` (the last deferred stub) landed with
 the ingestion port; the dispatch fallthrough now answers only unadvertised
 names with "tool not implemented". **`describe_image`, `search_vision` (CLIP

@@ -22,11 +22,6 @@ members = [
     "agentd/crates/agent",
     "agentd/crates/store",
     "agentd/crates/agentd",
-    # ── Cognitive memory (CerebroCortex-RS) ──────────────────────────────────
-    "cerebro/crates/cerebro",
-    "cerebro/crates/cerebro-mcp",
-    "cerebro/crates/cerebro-api",
-    "cerebro/crates/cerebro-cli",
     # ── System tool plugins ───────────────────────────────────────────────────
     "tools/crates/apexos-tools",
     "tools/crates/apex-sensor-bridge",
@@ -44,18 +39,13 @@ default-members = [
     "agentd/crates/agent",
     "agentd/crates/store",
     "agentd/crates/agentd",
-    "cerebro/crates/cerebro",
-    "cerebro/crates/cerebro-mcp",
-    "cerebro/crates/cerebro-api",
-    "cerebro/crates/cerebro-cli",
     "tools/crates/apexos-tools",
     "tools/crates/apex-sensor-bridge",
 ]
-# apex-tts (Kokoro TTS) + apex-stt (Whisper STT) are their OWN workspaces — apex-tts
-# pins a different `ort` rc than cerebro's fastembed (must resolve independently), and
-# both keep heavy ML/C++ builds off the main workspace. Built separately by install.sh.
-# apex-tts/apex-stt pin their own ort/C++ deps; firmware/ cross-compiles for
-# Xtensa on the `esp` toolchain — all three keep their own Cargo.lock.
+# CerebroCortex-RS lives in its standalone sibling repo (../CerebroCortex-RS — D4).
+# apex-tts (Kokoro TTS) + apex-stt (Whisper STT) are their OWN workspaces so ONNX
+# (`ort`) and heavy C++ ML builds stay off the main workspace. firmware/brainstem
+# cross-compiles for Xtensa on the `esp` toolchain — all three keep their own Cargo.lock.
 exclude = ["tools/crates/apex-tts", "tools/crates/apex-stt", "firmware/brainstem"]
 resolver = "2"
 
@@ -77,17 +67,11 @@ tower-http    = { version = "0.6", features = ["catch-panic"] }
 async-stream = "0.3"
 # Storage
 rusqlite      = { version = "0.31", features = ["bundled", "blob"] }
-sqlite-vec    = "0.1"
-petgraph      = "0.6"
-# Embeddings (ONNX, no GPU required)
-fastembed     = "4"
 # CLI
 clap          = { version = "4", features = ["derive", "env"] }
 # Vision (decode/downscale/re-encode — the image-into-context shim)
 image         = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 base64        = "0.22"
-# PDF text extraction (ingest_file)
-lopdf         = "0.44"
 # Utils
 subtle           = "2"
 sha2             = "0.10"
@@ -95,14 +79,11 @@ percent-encoding = "2"
 uuid          = { version = "1", features = ["v4", "serde"] }
 chrono        = { version = "0.4", features = ["serde"] }
 rand          = "0.8"
-dirs-next     = "2"
-notify        = "6"
 # Logging
 tracing             = "0.1"
 tracing-subscriber  = { version = "0.3", features = ["env-filter"] }
-# Testing / Benchmarks
+# Testing
 tempfile  = "3"
-criterion = { version = "0.5", features = ["html_reports"] }
 
 [profile.release]
 opt-level = 3

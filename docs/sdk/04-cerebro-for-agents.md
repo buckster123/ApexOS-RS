@@ -13,6 +13,12 @@
 > are covered. Read alongside [symbiosis.md](../symbiosis.md) (the cognitive loop) and
 > [architecture.md](../architecture.md) (where Cerebro sits in the daemon).
 
+> **Note (`D4` Sibling Cutover):** CerebroCortex now lives exclusively in the standalone
+> sibling repository [`../CerebroCortex-RS`](https://github.com/buckster123/CerebroCortex-RS)
+> (`crates/{cerebro,cerebro-mcp,cerebro-api,cerebro-cli}`, provisioned automatically by `install.sh`).
+> Any `cerebro/crates/…` paths below correspond to `../CerebroCortex-RS/crates/…` (`dispatch.rs` is
+> split into `crates/cerebro-mcp/src/dispatch/*.rs`).
+
 ---
 
 ## Concepts

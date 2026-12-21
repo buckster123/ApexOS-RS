@@ -1017,7 +1017,10 @@ install -d -o agentd -g apexos-workspace -m 2770 /var/lib/agentd/workspace/notes
 # Self-update: the watchdog consumes ONLY /var/lib/agentd/update/agentd.staged
 # (hard-coded). request.json must never carry a staged path.
 # 751 = tools uids can traverse to workspace without listing .api_key (750 → CHDIR 200).
+# /var/lib/agentd/cerebro is 0700 agentd:agentd so sibling tool uids cannot read cerebro.db (D4).
 chmod 751 /var/lib/agentd
+chmod 0700 /var/lib/agentd/cerebro
+[[ -d /var/lib/agentd/cerebro/models ]] && chmod 0700 /var/lib/agentd/cerebro/models || true
 ok "User and directories ready"
 
 # ── polkit power rule ──────────────────────────────────────────────────────────
@@ -1130,27 +1133,28 @@ fi
 BUILD_LOG=$(mktemp /tmp/apexos-cargo-build.XXXXXX.log)
 info "Build log → $BUILD_LOG"
 
+set +e
 sudo -u "$BUILD_USER" env "${BUILD_ENV[@]}" "$CARGO" build $BUILD_ARGS 2>&1 \
   | tee "$BUILD_LOG" \
-  | grep --line-buffered -E "(^Compiling (agentd|cerebro|apexos|ui-slint|apex)|Finished|^error)" \
-  || true
+  | grep --line-buffered -E "(^Compiling (agentd|apexos|ui-slint|apex)|Finished|^error)"
+BUILD_RC=${PIPESTATUS[0]}
+set -e
 
-if grep -q "^error" "$BUILD_LOG"; then
-  grep "^error" "$BUILD_LOG" | head -5
+if (( BUILD_RC != 0 )) || grep -q "^error" "$BUILD_LOG"; then
+  grep "^error" "$BUILD_LOG" | head -5 || true
   if grep -q "signal: 9" "$BUILD_LOG"; then
     warn "rustc was OOM-killed (signal 9) despite the low-RAM guard — the temporary build"
     warn "swap likely failed to allocate (check free disk on /var/tmp), or other load is"
     warn "competing for RAM (stop agentd and re-run)."
   fi
-  die "Build failed — see $BUILD_LOG for full output"
+  die "Build failed (exit $BUILD_RC) — see $BUILD_LOG for full output"
 fi
 
-ok "Build complete"
-remove_build_swap
+ok "Workspace build complete"
 cp "$BUILD_LOG" "$LOG.build" 2>/dev/null || true
 
 # ── Install binaries ───────────────────────────────────────────────────────────
-hdr "Installing binaries"
+hdr "Installing workspace binaries"
 
 BIN_DIR="$REPO_DIR/target/release"
 
@@ -1162,9 +1166,6 @@ install_bin() {
 }
 
 install_bin agentd
-install_bin cerebro-mcp
-install_bin cerebro-api
-install_bin cerebro
 install_bin apexos-tools
 install_bin apex-sensor-bridge
 install_bin apexos-mesh-bridge
@@ -1172,6 +1173,85 @@ install_bin apexos-mesh-bridge
 if [[ -x "$BIN_DIR/apexos-brainstem-provision" ]]; then
   install_bin apexos-brainstem-provision
 fi
+
+# ── CerebroCortex-RS (mandatory cognitive memory substrate — D4, D5) ─────────
+# Unbundled into its standalone sibling repo (github.com/buckster123/CerebroCortex-RS).
+# Nano (512 MB) builds `--no-default-features` (lean ~23 MB FTS5-only, zero ONNX/ort);
+# Micro+ builds default `embeddings` (`bge-small-en-v1.5` cosine ANN + Micro-JEPA + Layer-5).
+# Mandatory core component: any clone/build/install failure aborts loudly via `die`.
+hdr "CerebroCortex-RS (cognitive memory substrate)"
+CEREBRO_DIR="$(dirname "$REPO_DIR")/CerebroCortex-RS"
+CEREBRO_FEATURES=()
+if [[ "$TIER" == "nano" ]]; then
+  CEREBRO_FEATURES=(--no-default-features)
+fi
+CEREBRO_PKGS=(-p cerebro-mcp -p cerebro-cli)
+! $NO_CEREBRO_API && CEREBRO_PKGS+=(-p cerebro-api)
+
+cerebro_provision() {
+  ensure_bootstrap_deps
+  if [[ -d "$CEREBRO_DIR/.git" ]]; then
+    [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$CEREBRO_DIR"
+    info "Updating CerebroCortex-RS clone at $CEREBRO_DIR …"
+    local GIT_CC=(git -C "$CEREBRO_DIR")
+    [[ "$BUILD_USER" != "root" ]] && GIT_CC=(sudo -u "$BUILD_USER" git -C "$CEREBRO_DIR")
+    "${GIT_CC[@]}" checkout -- Cargo.lock 2>/dev/null || true
+    "${GIT_CC[@]}" pull --ff-only || warn "CerebroCortex-RS git pull --ff-only skipped — building existing checkout"
+  else
+    info "Cloning CerebroCortex-RS …"
+    git clone --depth=1 https://github.com/buckster123/CerebroCortex-RS "$CEREBRO_DIR" \
+      || die "Failed to clone CerebroCortex-RS into $CEREBRO_DIR"
+    [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$CEREBRO_DIR"
+  fi
+
+  local CC_BUILD_ENV=("${BUILD_ENV[@]}")
+  if [[ ${#CC_BUILD_ENV[@]} -eq 0 && "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]]; then
+    local cc_jobs=2
+    [[ "$RAM_KB" -lt 4718592 ]] && cc_jobs=1
+    warn "Low-RAM node ($((RAM_KB / 1024)) MB) — capping CerebroCortex-RS build (-j$cc_jobs, opt-level 2, LTO off)"
+    CC_BUILD_ENV=(
+      CARGO_BUILD_JOBS="$cc_jobs"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+      CARGO_PROFILE_RELEASE_LTO=off
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    )
+    ensure_build_swap 4194304
+  fi
+
+  local cc_log
+  cc_log=$(mktemp /tmp/apexos-cerebro-build.XXXXXX.log)
+  info "Building CerebroCortex-RS (${CEREBRO_PKGS[*]}${CEREBRO_FEATURES:+ ${CEREBRO_FEATURES[*]}}) → $cc_log"
+  set +e
+  sudo -u "$BUILD_USER" env "${CC_BUILD_ENV[@]}" "$CARGO" build --release \
+    "${CEREBRO_PKGS[@]}" "${CEREBRO_FEATURES[@]}" --locked \
+    --manifest-path "$CEREBRO_DIR/Cargo.toml" 2>&1 \
+    | tee "$cc_log" \
+    | grep --line-buffered -E "(^[[:space:]]*Compiling cerebro|Finished|^error)"
+  local cc_rc=${PIPESTATUS[0]}
+  set -e
+  if (( cc_rc != 0 )) || grep -q "^error" "$cc_log"; then
+    grep -E "(^error|signal: 9)" "$cc_log" | head -10 || true
+    die "CerebroCortex-RS build failed (exit $cc_rc) — see $cc_log"
+  fi
+
+  local cc_bin="$CEREBRO_DIR/target/release"
+  local b
+  local required_bins=(cerebro-mcp cerebro)
+  ! $NO_CEREBRO_API && required_bins+=(cerebro-api)
+  for b in "${required_bins[@]}"; do
+    [[ -x "$cc_bin/$b" ]] || die "$b missing from $cc_bin after CerebroCortex-RS build"
+    install -m 755 "$cc_bin/$b" "/usr/local/bin/$b"
+    ok "$b → /usr/local/bin/$b ($(du -sh "$cc_bin/$b" | cut -f1))"
+  done
+  install -d -o agentd -g agentd -m 0700 /var/lib/agentd/cerebro
+  chmod 0700 /var/lib/agentd/cerebro
+  if [[ "$TIER" != "nano" ]]; then
+    install -d -o agentd -g agentd -m 0700 /var/lib/agentd/cerebro/models
+    chmod 0700 /var/lib/agentd/cerebro/models
+  fi
+}
+cerebro_provision
+remove_build_swap
 
 if ! $NO_UI; then
   install_bin ui-slint
@@ -1769,15 +1849,62 @@ esac
 # agentd self-evolution can register_mcp_server into the live plugins.toml at
 # runtime — re-installing the template every update would silently drop those
 # entries. Same seed-if-absent contract as policy.toml / soul.md / peers.toml below.
-# Tradeoff: a NEW built-in plugin shipped in a future release won't reach an already-
-# deployed node until the operator merges it in (acceptable — inert until plugin
-# self-evolution ships; revisit with a name-keyed merge then).
+# C-17a: ALWAYS stamp `CEREBRO_EMBED_MODEL = "$EMBED_MODEL"` even when `""` (Nano)
+# because CerebroCortex-RS Config::from_env() defaults an UNSET CEREBRO_EMBED_MODEL
+# to "BAAI/bge-small-en-v1.5"!
 if [[ ! -f /etc/agentd/plugins.toml ]]; then
   install -m 644 "$REPO_DIR/config/plugins.toml" /etc/agentd/plugins.toml
-  if [[ -n "$EMBED_MODEL" ]]; then
-    sed -i "/FASTEMBED_CACHE_DIR/a CEREBRO_EMBED_MODEL = \"$EMBED_MODEL\"" /etc/agentd/plugins.toml
-  fi
+  sed -i "/FASTEMBED_CACHE_DIR/a CEREBRO_EMBED_MODEL = \"$EMBED_MODEL\"" /etc/agentd/plugins.toml
 fi
+
+ensure_cerebro_embed_model() {
+  local f=/etc/agentd/plugins.toml
+  [[ -f "$f" ]] || return 0
+  local out
+  out=$(python3 - "$f" "$EMBED_MODEL" <<'PY'
+import pathlib, re, sys
+path = pathlib.Path(sys.argv[1])
+embed_model = sys.argv[2]
+text = path.read_text()
+parts = re.split(r"(?=^\[\[plugin\]\])", text, flags=re.M)
+out, changed = [], False
+for block in parts:
+    if not re.search(r'^id\s*=\s*"cerebro"\s*$', block, re.M):
+        out.append(block)
+        continue
+    if re.search(r"^CEREBRO_EMBED_MODEL\s*=", block, re.M):
+        out.append(block)
+        continue
+    if re.search(r"^FASTEMBED_CACHE_DIR\s*=.*$", block, re.M):
+        new = re.sub(
+            r"^(FASTEMBED_CACHE_DIR\s*=.*\n)",
+            r"\1" + f'CEREBRO_EMBED_MODEL = "{embed_model}"\n',
+            block,
+            count=1,
+            flags=re.M,
+        )
+    elif re.search(r"^\[plugin\.env\]\s*$", block, re.M):
+        new = re.sub(
+            r"^(\[plugin\.env\]\s*\n)",
+            r"\1" + f'CEREBRO_EMBED_MODEL = "{embed_model}"\n',
+            block,
+            count=1,
+            flags=re.M,
+        )
+    else:
+        new = block.rstrip() + f'\n[plugin.env]\nCEREBRO_EMBED_MODEL = "{embed_model}"\n'
+    changed = True
+    out.append(new)
+if changed:
+    path.write_text("".join(out))
+    print("changed")
+PY
+)
+  if [[ "$out" == *changed* ]]; then
+    ok "plugins.toml pinned CEREBRO_EMBED_MODEL=\"$EMBED_MODEL\" (D5 / C-17a)"
+  fi
+}
+ensure_cerebro_embed_model
 
 # Finding 11 net/no-net split: pin the shell worker to --class=fs and register
 # the net sibling. Idempotent. Live nodes seed-if-absent'd the old empty-args
@@ -2234,7 +2361,23 @@ write_env_key() {
   mv "$tmp" "$ENV_FILE"
 }
 
-# Generate gateway token once — never overwrite an existing one
+write_env_key_allow_empty() {
+  local key="$1" val="$2"
+  local tmp; tmp=$(mktemp "${ENV_FILE}.XXXXXX")
+  chmod 600 "$tmp"; chown root:root "$tmp"
+  grep -v "^${key}=" "$ENV_FILE" 2>/dev/null > "$tmp" || true
+  echo "${key}=${val}" >> "$tmp"
+  mv "$tmp" "$ENV_FILE"
+}
+
+# C-17a: cerebro-api.service & cerebro CLI load /etc/agentd/env (not plugins.toml).
+# Seed CEREBRO_EMBED_MODEL explicitly — including empty "" on Nano — so Config::from_env()
+# never silently falls back to "BAAI/bge-small-en-v1.5" on a 512 MB Nano board.
+if ! grep -q "^CEREBRO_EMBED_MODEL=" "$ENV_FILE" 2>/dev/null; then
+  write_env_key_allow_empty "CEREBRO_EMBED_MODEL" "$EMBED_MODEL"
+  ok "CEREBRO_EMBED_MODEL=${EMBED_MODEL:-<empty: FTS5-only>} seeded in $ENV_FILE"
+fi
+  # Generate gateway token once — never overwrite an existing one
 if ! grep -q "^AGENTD_TOKEN=" "$ENV_FILE" 2>/dev/null; then
   # openssl/xxd aren't guaranteed on a minimal image; od is coreutils (always present).
   _tok=$(openssl rand -hex 32 2>/dev/null || true)
@@ -2538,24 +2681,30 @@ chmod 755 /usr/local/bin/apexos-update
 ok "apexos-update installed — run 'apexos-update' anytime to pull + rebuild"
 
 # ── fastembed pre-warm ─────────────────────────────────────────────────────────
-if [[ "$TIER" != "nano" ]]; then
+if [[ "$TIER" != "nano" && -n "$EMBED_MODEL" ]]; then
   hdr "Embedding model pre-warm"
   info "Downloading $EMBED_MODEL (~128 MB first run) …"
 
   CEREBRO_ENV=(
     CEREBRO_DATA_DIR=/var/lib/agentd/cerebro
     FASTEMBED_CACHE_DIR=/var/lib/agentd/cerebro/models
+    CEREBRO_EMBED_MODEL="$EMBED_MODEL"
     RUST_LOG=warn
   )
-  [[ -n "$EMBED_MODEL" ]] && CEREBRO_ENV+=(CEREBRO_EMBED_MODEL="$EMBED_MODEL")
 
-  printf '%s\n%s\n' \
-    '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"prewarm","version":"0.1"}}}' \
-    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall","arguments":{"query":"install prewarm embedding model warmup"}}}' \
-  | sudo -u agentd env "${CEREBRO_ENV[@]}" /usr/local/bin/cerebro-mcp 2>/dev/null \
-  | grep -q '"result"' \
-    && ok "Embedding model cached" \
-    || warn "Pre-warm incomplete — model downloads on first agentd start"
+  PREWARM_OUT=$(
+    printf '%s\n%s\n' \
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"prewarm","version":"0.1"}}}' \
+      '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"recall","arguments":{"query":"install prewarm embedding model warmup"}}}' \
+    | sudo -u agentd env "${CEREBRO_ENV[@]}" /usr/local/bin/cerebro-mcp 2>/dev/null || true
+  )
+  if echo "$PREWARM_OUT" | grep -q '"result"' \
+     && ! echo "$PREWARM_OUT" | grep -q '"isError":true' \
+     && find /var/lib/agentd/cerebro/models -name '*.onnx' -print -quit 2>/dev/null | grep -q .; then
+    ok "Embedding model cached (.onnx verified in /var/lib/agentd/cerebro/models)"
+  else
+    warn "Pre-warm incomplete or fell back to FTS5 (no .onnx in /var/lib/agentd/cerebro/models) — model will retry download on next start"
+  fi
 fi
 
 # ── Start services ─────────────────────────────────────────────────────────────

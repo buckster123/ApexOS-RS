@@ -46,7 +46,7 @@
 - [plugins/src/policy.rs](../../agentd/crates/plugins/src/policy.rs): `check()` (:106) — yolo → exact key → `prefix.*` wildcard → unknown defaults to Ask; `workspace` rule canonicalizes every path-typed arg the supervisor feeds it (`path`/`output_path`/`dest`/…) inside `AGENTD_WORKSPACE`.
 - [agentd/src/main.rs](../../agentd/crates/agentd/src/main.rs): Agent router, evolution applier (apply_evolution / compute_undo), virtual-tool specs, backend hot-swap, mesh discovery loop.
 - [tools/crates/apexos-tools/src/tools.rs](../../tools/crates/apexos-tools/src/tools.rs): `list()` / `call()` / `tool_ok` / `tool_error` — the edit points for a new system tool (51 tools today; verify against `list()`).
-- [cerebro-mcp/src/dispatch.rs](../../cerebro/crates/cerebro-mcp/src/dispatch.rs): `route()` + `agent_scope()` — where a memory verb's behaviour lives.
+- [../CerebroCortex-RS/crates/cerebro-mcp/src/dispatch/](https://github.com/buckster123/CerebroCortex-RS/tree/main/crates/cerebro-mcp/src/dispatch): `route()` + `agent_scope()` — where a memory verb's behaviour lives (unbundled sibling repo `D4`).
 - [config/policy.toml](../../config/policy.toml): The default approval policy (`mode` + `[rules]`) written to `/etc/agentd/policy.toml` at install.
 - [config/plugins.toml](../../config/plugins.toml): The default `[[plugin]]` stanzas (cmd/args/restart/env).
 - [CLAUDE.md](../../CLAUDE.md): Project blueprint — locked decisions, build order, deploy workflow (gotchas now live in `docs/gotchas.md`, the protocol contract in `docs/agentd-protocol.md`). Maintained continuously — on conflict with these guides, CLAUDE.md/gotchas win.
