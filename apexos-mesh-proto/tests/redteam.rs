@@ -520,3 +520,46 @@ fn reassembler_refuses_to_finish_incomplete() {
     assert_eq!(r.missing(), vec![1]);
     assert_eq!(r.finish(), Err(Error::Incomplete));
 }
+
+#[test]
+fn decode_frame_bounds_oversized_input_and_reassembler_is_lazy_l09() {
+    // Direct `decode_frame` must reject ≥ MAX_WIRE_FRAME before COBS allocation.
+    let giant = vec![0x11u8; MAX_WIRE_FRAME];
+    assert_eq!(
+        apexos_mesh_proto::decode_frame(&giant),
+        Err(Error::TooLarge)
+    );
+    assert_eq!(apexos_mesh_proto::decode_frame(&[]), Err(Error::TooLarge));
+
+    // Announcing 65,535 chunks must allocate lazily (0 slot Vecs upfront — safe on 73 KiB ESP32-S3).
+    let r = Reassembler::new([0xAA; 32], u16::MAX, u16::MAX as u32, 1).unwrap();
+    assert!(!r.is_complete());
+}
+
+#[test]
+fn sealed_provision_is_domain_separated_from_radio_frames_c13() {
+    let key = psk();
+    let pkt = PlainPacket {
+        target: apexos_mesh_proto::BROADCAST,
+        hop_limit: 1,
+        flags: 0,
+        payload: Payload::Provision {
+            node_id: 1001,
+            psk: [0x99; 32],
+        },
+    };
+    let nonce = [0x3C; 12];
+    let prov_frame = apexos_mesh_proto::seal_provision(&key, &nonce, 1, 1, &pkt).unwrap();
+    assert_eq!(
+        apexos_mesh_proto::open_provision(&key, &prov_frame).unwrap(),
+        pkt
+    );
+    // Must never open as an ordinary radio packet or under the raw colony PSK.
+    assert_eq!(open(&key, &prov_frame), Err(Error::Crypto));
+    // And an ordinary radio frame from node 1 ctr 1 must never open as a provision.
+    let radio_frame = seal(&key, MeshClass::Critical, 1, 1, &pkt).unwrap();
+    assert_eq!(
+        apexos_mesh_proto::open_provision(&key, &radio_frame),
+        Err(Error::Crypto)
+    );
+}

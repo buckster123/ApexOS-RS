@@ -248,8 +248,11 @@ impl Router {
     }
 
     /// Inbound dedup. Call this before acting on any received frame,
-    /// whichever lane it came off.
+    /// whichever lane it came off. `ctr == 0` is never a legal wire counter (`M-18`).
     pub fn accept_inbound(&mut self, frame: &MeshFrame) -> bool {
+        if frame.ctr == 0 {
+            return false;
+        }
         self.seen.accept(frame.sender, frame.ctr)
     }
 
@@ -278,14 +281,17 @@ impl Router {
                 .map(|t| vec![t.id()])
                 .unwrap_or_default(),
             // Never dribble bulk down a narrow lane: it would occupy the
-            // radio for hours and still not arrive. Wait for a fat window,
-            // or let the caller queue it.
-            MeshClass::Bulk => usable
-                .iter()
-                .filter(|t| t.id().is_bulk_capable())
-                .map(|t| t.id())
-                .take(1)
-                .collect(),
+            // radio for hours and still not arrive. Prefer an Up bulk lane
+            // over a Flaky one (`M-18`).
+            MeshClass::Bulk => {
+                let bulk: Vec<&&std::sync::Arc<dyn MeshTransport>> =
+                    usable.iter().filter(|t| t.id().is_bulk_capable()).collect();
+                bulk.iter()
+                    .find(|t| t.health() == TransportHealth::Up)
+                    .or_else(|| bulk.first())
+                    .map(|t| vec![t.id()])
+                    .unwrap_or_default()
+            }
         }
     }
 
@@ -293,32 +299,32 @@ impl Router {
     /// `class` and `frame` without performing IO, so [`crate::mesh_lanes::send`]
     /// can release the process-global `HUB` lock before awaiting network sends (`L-02`).
     pub fn plan_send(&self, class: MeshClass, frame: &MeshFrame) -> SendPlan {
-        let frame_len = match apexos_mesh_proto::encode_datagram(frame) {
-            Ok(b) => b.len(),
-            Err(apexos_mesh_proto::Error::TooLarge) => frame
-                .ct
-                .len()
-                .saturating_add(24)
-                .max(apexos_mesh_proto::MAX_DATAGRAM_FRAME + 1),
-            Err(_) => usize::MAX,
-        };
+        let frame_len = apexos_mesh_proto::unframed_len(frame).unwrap_or(usize::MAX);
         let lanes = self.route(class, frame_len);
         let primary: Vec<std::sync::Arc<dyn MeshTransport>> = lanes
             .iter()
             .filter_map(|id| self.transports.iter().find(|t| t.id() == *id).cloned())
             .collect();
-        let fallbacks: Vec<std::sync::Arc<dyn MeshTransport>> =
-            if matches!(class, MeshClass::Gossip | MeshClass::Digest) {
-                self.transports
-                    .iter()
-                    .filter(|t| {
-                        !lanes.contains(&t.id()) && t.health().usable() && frame_len <= t.mtu()
-                    })
-                    .cloned()
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        let fallbacks: Vec<std::sync::Arc<dyn MeshTransport>> = match class {
+            MeshClass::Gossip | MeshClass::Digest => self
+                .transports
+                .iter()
+                .filter(|t| !lanes.contains(&t.id()) && t.health().usable() && frame_len <= t.mtu())
+                .cloned()
+                .collect(),
+            MeshClass::Bulk => self
+                .transports
+                .iter()
+                .filter(|t| {
+                    !lanes.contains(&t.id())
+                        && t.id().is_bulk_capable()
+                        && t.health().usable()
+                        && frame_len <= t.mtu()
+                })
+                .cloned()
+                .collect(),
+            MeshClass::Critical => Vec::new(),
+        };
         (primary, fallbacks)
     }
 

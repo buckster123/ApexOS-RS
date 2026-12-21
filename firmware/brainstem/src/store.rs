@@ -78,10 +78,14 @@ const KEY_INBOX_BASE: u8 = 48;
 /// sequential-storage header — replay slots are 18 B and still fit.
 const BUF_LEN: usize = 384;
 
-/// Ceiling on one queued message. A radio frame cannot exceed one extended
-/// advertisement anyway, so anything larger could never be delivered on this
-/// tier and is refused at the door rather than stored forever.
-pub const MAX_QUEUED_MESSAGE: usize = 256;
+/// Ceiling on one newly queued message (`C-14`): a `PlainPacket` up to 190 B
+/// expands by ~15 B `MeshFrame` header + 16 B Poly1305 tag (`<= 221` B) when
+/// sealed at drain time, strictly fitting [`apexos_mesh_proto::MAX_BLE_GOSSIP_FRAME`] (223 B).
+pub const MAX_QUEUED_MESSAGE: usize = 190;
+
+/// Scratch read buffer for flash queue peek/pop: kept at 256 B so any legacy
+/// oversized entries stored before `C-14` can still be read and retired cleanly.
+pub const OUTBOX_READ_BUF_LEN: usize = 256;
 
 /// What the board knows about itself at boot.
 #[derive(Clone, Copy, Default)]
@@ -99,7 +103,6 @@ impl Identity {
         self.node_id.is_some() && self.psk.is_some()
     }
 }
-
 
 /// Bridges the blocking flash to `sequential-storage`'s async traits, through
 /// a mutable borrow.
@@ -157,7 +160,7 @@ pub struct Store<S: BlockingMultiwrite> {
     /// Scratch for queue operations. A field rather than a local because
     /// `Store` lives in a static, while a local would be duplicated into the
     /// future of every task that awaits an outbox call.
-    qbuf: [u8; MAX_QUEUED_MESSAGE],
+    qbuf: [u8; OUTBOX_READ_BUF_LEN],
 }
 
 impl<S: BlockingMultiwrite> Store<S> {
@@ -165,16 +168,14 @@ impl<S: BlockingMultiwrite> Store<S> {
         Self {
             flash,
             buf: [0u8; BUF_LEN],
-            qbuf: [0u8; MAX_QUEUED_MESSAGE],
+            qbuf: [0u8; OUTBOX_READ_BUF_LEN],
         }
     }
 
-
-    /// Read identity from flash. A read failure is reported as "not
-    /// commissioned" rather than a panic: a board with an unreadable store
-    /// must still boot and still beat — it just cannot talk on the radio,
-    /// which is exactly the honest degradation the charter asks for.
-    pub async fn identity(&mut self) -> Identity {
+    /// Read identity from flash (`H-20` fail-closed): returns `Err(())` on flash
+    /// read failure or corrupt key length so `main` locks out unauthenticated
+    /// TOFU `Provision` rather than treating a damaged flash sector as a virgin board.
+    pub async fn identity(&mut self) -> Result<Identity, ()> {
         // Destructured so the flash and the scratch buffer are disjoint
         // borrows; `&mut self` as a whole cannot lend both at once.
         let Self { flash, buf, .. } = self;
@@ -186,15 +187,16 @@ impl<S: BlockingMultiwrite> Store<S> {
         let node_id = map
             .fetch_item::<u16>(buf, &KEY_NODE_ID)
             .await
-            .ok()
-            .flatten();
-        let psk = map
+            .map_err(|_| ())?;
+        let psk = match map
             .fetch_item::<&[u8]>(buf, &KEY_PSK)
             .await
-            .ok()
-            .flatten()
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
-        Identity { node_id, psk }
+            .map_err(|_| ())?
+        {
+            None => None,
+            Some(bytes) => Some(<[u8; 32]>::try_from(bytes).map_err(|_| ())?),
+        };
+        Ok(Identity { node_id, psk })
     }
 
     /// Commission (or rotate). Caller enforces the acceptance rule — this is
@@ -233,8 +235,7 @@ impl<S: BlockingMultiwrite> Store<S> {
             .fetch_item::<u64>(buf, &KEY_CTR_HW)
             .await
             .map_err(|_| ());
-        let (previous, next) =
-            apexos_mesh_proto::reserve_from_stored(fetched, CTR_RESERVATION)?;
+        let (previous, next) = apexos_mesh_proto::reserve_from_stored(fetched, CTR_RESERVATION)?;
         map.store_item(buf, &KEY_CTR_HW, &next)
             .await
             .map_err(|_| ())?;
@@ -259,7 +260,7 @@ impl<S: BlockingMultiwrite> Store<S> {
     /// Load persisted replay windows. Missing keys → empty table.
     /// A torn record fails closed (caller must not accept radio frames).
     pub async fn load_replay(&mut self) -> Result<apexos_mesh_proto::ReplayTable, ()> {
-        use apexos_mesh_proto::{ReplayTable, MAX_REPLAY_SENDERS, REPLAY_SLOT_BYTES};
+        use apexos_mesh_proto::{MAX_REPLAY_SENDERS, REPLAY_SLOT_BYTES, ReplayTable};
         let Self { flash, buf, .. } = self;
         let mut map = MapStorage::new(
             FlashRef(flash),

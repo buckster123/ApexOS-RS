@@ -31,7 +31,7 @@
 //!    one makes the controller drop the command silently, which desynchronises
 //!    every later command/response pair.
 
-use apexos_mesh_proto::{decode_datagram, encode_datagram, MeshFrame};
+use apexos_mesh_proto::{MeshFrame, decode_datagram, encode_datagram};
 use esp_radio::ble::controller::BleConnector;
 
 /// Company identifier used in the manufacturer-specific AD structure.
@@ -44,8 +44,8 @@ const MAGIC: [u8; 2] = *b"AX";
 /// `type(1) + company(2) + magic(2)` — what the frame costs before its own
 /// first byte.
 const AD_OVERHEAD: usize = 5;
-/// Largest frame that fits one extended advertisement.
-pub const MAX_GOSSIP_FRAME: usize = 254 - AD_OVERHEAD - 1;
+/// Largest frame that fits one unfragmented HCI LE Extended Advertising report (`C-14`).
+pub const MAX_GOSSIP_FRAME: usize = apexos_mesh_proto::MAX_BLE_GOSSIP_FRAME;
 
 /// Advertising and scanning both at 100 ms, in the spec's 0.625 ms units.
 /// (`bt-hci` 0.8.1 gets this wrong by 16x; we encode it ourselves.)
@@ -157,21 +157,24 @@ impl<'d> Radio<'d> {
             return Err(RadioError::TooLarge);
         }
 
-        // Derived lengths, never hand-counted (law 5).
+        // Derived lengths, never hand-counted (law 5) and checked via try_from (`C-14`).
         let ad_len = 1 + COMPANY_ID.len() + MAGIC.len() + body.len(); // type + content
         let adv_data_len = 1 + ad_len; // the AD structure on air
         let param_len = 4 + adv_data_len; // handle + op + frag + len + data
+        let param_len_u8 = u8::try_from(param_len).map_err(|_| RadioError::TooLarge)?;
+        let adv_data_len_u8 = u8::try_from(adv_data_len).map_err(|_| RadioError::TooLarge)?;
+        let ad_len_u8 = u8::try_from(ad_len).map_err(|_| RadioError::TooLarge)?;
 
         let mut cmd = [0u8; 4 + 4 + 1 + AD_OVERHEAD + MAX_GOSSIP_FRAME];
         cmd[0] = 0x01;
         cmd[1] = 0x37;
         cmd[2] = 0x20;
-        cmd[3] = param_len as u8;
+        cmd[3] = param_len_u8;
         cmd[4] = 0x00; // adv handle
         cmd[5] = 0x03; // operation: complete
         cmd[6] = 0x01; // no fragmentation
-        cmd[7] = adv_data_len as u8;
-        cmd[8] = ad_len as u8;
+        cmd[7] = adv_data_len_u8;
+        cmd[8] = ad_len_u8;
         cmd[9] = 0xFF; // manufacturer specific
         cmd[10..12].copy_from_slice(&COMPANY_ID);
         cmd[12..14].copy_from_slice(&MAGIC);
@@ -205,6 +208,11 @@ impl<'d> Radio<'d> {
     /// Send a command and wait for its completion, skipping the asynchronous
     /// events that interleave with it once scanning is live (law 4).
     async fn command(&mut self, cmd: &[u8]) -> Result<(), RadioError> {
+        if cmd.len() < 3 {
+            return Err(RadioError::Command);
+        }
+        let op_lo = cmd[1];
+        let op_hi = cmd[2];
         // Reuses the one owned buffer: a second scratch array here would
         // duplicate ~260 B inside every future that awaits a command.
         if self.ble.write(cmd).is_err() {
@@ -222,15 +230,26 @@ impl<'d> Radio<'d> {
                 Ok(Ok(n)) if n > 0 => n,
                 _ => return Err(RadioError::Command),
             };
-            // 0x0E Command Complete, 0x0F Command Status.
-            if n >= 7 && self.buf[0] == 0x04 && self.buf[1] == 0x0E {
+            // 0x0E Command Complete (`L-08`: verify matching Command_Opcode at bytes 4..6).
+            if n >= 7
+                && self.buf[0] == 0x04
+                && self.buf[1] == 0x0E
+                && self.buf[4] == op_lo
+                && self.buf[5] == op_hi
+            {
                 return if self.buf[6] == 0x00 {
                     Ok(())
                 } else {
                     Err(RadioError::Command)
                 };
             }
-            if n >= 4 && self.buf[0] == 0x04 && self.buf[1] == 0x0F {
+            // 0x0F Command Status (`L-08`: verify matching Command_Opcode at bytes 5..7).
+            if n >= 7
+                && self.buf[0] == 0x04
+                && self.buf[1] == 0x0F
+                && self.buf[5] == op_lo
+                && self.buf[6] == op_hi
+            {
                 return if self.buf[3] == 0x00 {
                     Ok(())
                 } else {
@@ -242,7 +261,8 @@ impl<'d> Radio<'d> {
     }
 }
 
-/// Pull an ApexNET frame out of an HCI LE Extended Advertising Report.
+/// Pull an ApexNET frame out of an HCI LE Extended Advertising Report (`L-08`:
+/// walks all `num_reports` reports in a multi-report `0x0D` subevent).
 ///
 /// Split out as a free function so it is readable in isolation: this is the
 /// one place hostile bytes from the air become a typed frame, and every
@@ -253,43 +273,46 @@ fn parse_ext_adv_report(pkt: &[u8]) -> Option<Heard> {
     // tx_power(1) rssi(1) periodic_interval(2) direct_addr_type(1)
     // direct_addr(6) data_len(1) data(N)
     const HEADER: usize = 5;
-    // evt_type(2) addr_type(1) addr(6) pri_phy(1) sec_phy(1) sid(1)
-    // tx_power(1) rssi(1) periodic_interval(2) direct_addr_type(1)
-    // direct_addr(6) = 23 bytes before data_len. Counted against a real
-    // captured report, not from the spec prose — an off-by-one here reads the
-    // AD type byte as a length and the whole walk collapses silently.
     const FIXED: usize = 23;
     if pkt.len() < HEADER + FIXED + 1 || pkt[0] != 0x04 || pkt[1] != 0x3E || pkt[3] != 0x0D {
         return None;
     }
-    let rssi_dbm = pkt[HEADER + 13] as i8; // offset 13 within the report
-    let data_len = pkt[HEADER + FIXED] as usize;
-    let data_start = HEADER + FIXED + 1;
-    let data = pkt.get(data_start..data_start + data_len)?;
-
-    // Walk AD structures; ours is manufacturer-specific with our company id
-    // and magic. Bounds come from the packet, so a truncated or lying length
-    // ends the walk instead of reading past it.
-    let mut i = 0usize;
-    while i < data.len() {
-        let len = data[i] as usize;
-        if len == 0 || i + 1 + len > data.len() {
+    let num_reports = pkt[4] as usize;
+    let mut offset = HEADER;
+    for _ in 0..num_reports {
+        if offset + FIXED + 1 > pkt.len() {
             break;
         }
-        let ad_type = data[i + 1];
-        let body = &data[i + 2..i + 1 + len];
-        if ad_type == 0xFF
-            && body.len() > COMPANY_ID.len() + MAGIC.len()
-            && body[..2] == COMPANY_ID
-            && body[2..4] == MAGIC
-        {
-            // Decode failures are silent by design: the air is hostile, and a
-            // malformed frame is not an event worth spending a log line on.
-            if let Ok(frame) = decode_datagram(&body[4..]) {
-                return Some(Heard { frame, rssi_dbm });
+        let rssi_dbm = pkt[offset + 13] as i8;
+        let data_len = pkt[offset + FIXED] as usize;
+        let data_start = offset + FIXED + 1;
+        let Some(data) = pkt.get(data_start..data_start + data_len) else {
+            break;
+        };
+        offset = data_start + data_len;
+
+        // Walk AD structures; ours is manufacturer-specific with our company id
+        // and magic. Bounds come from the packet, so a truncated or lying length
+        // ends the walk instead of reading past it.
+        let mut i = 0usize;
+        while i < data.len() {
+            let len = data[i] as usize;
+            if len == 0 || i + 1 + len > data.len() {
+                break;
             }
+            let ad_type = data[i + 1];
+            let body = &data[i + 2..i + 1 + len];
+            if ad_type == 0xFF
+                && body.len() > COMPANY_ID.len() + MAGIC.len()
+                && body[..2] == COMPANY_ID
+                && body[2..4] == MAGIC
+            {
+                if let Ok(frame) = decode_datagram(&body[4..]) {
+                    return Some(Heard { frame, rssi_dbm });
+                }
+            }
+            i += 1 + len;
         }
-        i += 1 + len;
     }
     None
 }

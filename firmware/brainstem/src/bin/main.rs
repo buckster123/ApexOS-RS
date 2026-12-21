@@ -62,23 +62,23 @@
 #![deny(clippy::large_stack_frames)]
 
 use embassy_executor::Spawner;
-use embassy_futures::select::{select, Either};
+use embassy_futures::select::{Either, select};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Instant, Timer};
 use esp_backtrace as _;
 use esp_bootloader_esp_idf::partitions::{self, PARTITION_TABLE_MAX_LEN};
+use esp_hal::Async;
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
 use esp_hal::usb_serial_jtag::{UsbSerialJtag, UsbSerialJtagRx, UsbSerialJtagTx};
-use esp_hal::Async;
 use esp_storage::FlashStorage;
 use static_cell::StaticCell;
 
 use apexos_mesh_proto::{
-    decide_radio_inbound, encode_frame, Deframer, InboxTable, MeshClass, MeshFrame, Payload,
-    PlainPacket, RadioInbound, BROADCAST, DEFAULT_HOP_LIMIT, FLAG_ACK_REQUESTED, WIRE_VERSION,
+    BROADCAST, DEFAULT_HOP_LIMIT, Deframer, FLAG_ACK_REQUESTED, InboxTable, MeshClass, MeshFrame,
+    Payload, PlainPacket, RadioInbound, WIRE_VERSION, decide_radio_inbound, encode_frame,
 };
 use brainstem::{counter, neighbors::Neighbors, radio::Radio, store};
 
@@ -107,12 +107,18 @@ const CTR_LOW_WATER: u64 = 128;
 /// on its own, so this only sets how fresh `uptime_s` is.
 const RADIO_BEAT_MS: u64 = 2_000;
 
-/// Shared across tasks: last inbound frame time and this board's id.
+/// Shared across tasks: last inbound frame time, this board's id, and whether
+/// a boot flash read error locked out unsealed TOFU provisioning (`H-20`).
 /// Single-core executor, so plain atomics are enough; `AtomicU64` is
 /// available on Xtensa via `portable-atomic`'s critical-section support.
-use portable_atomic::{AtomicU16, AtomicU64, AtomicU8, Ordering};
+use portable_atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU64, Ordering};
 static LAST_INBOUND_MS: AtomicU64 = AtomicU64::new(0);
 static NODE_ID: AtomicU16 = AtomicU16::new(UNPROVISIONED_NODE_ID);
+static COMMISSION_LOCKED: AtomicBool = AtomicBool::new(false);
+/// Minimum air-time (`450 ms` ≥ 4 × `100 ms` BLE adv intervals) an outbound
+/// `Payload::Ack` holds before `Heartbeat` or outbox drain may replace the
+/// advertising payload (`H-20`).
+const ACK_AIR_HOLD_MS: u64 = 450;
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
@@ -172,8 +178,10 @@ fn enqueue_up(sender: u16, ctr: u64, ct: alloc::vec::Vec<u8>) {
 /// The persistent store, shared by the tasks that write it (provisioning and
 /// counter reservation). Both are rare, so a single mutex is cheaper than a
 /// dedicated owner task.
-type StoreMutex =
-    Mutex<CriticalSectionRawMutex, store::Store<partitions::FlashRegion<'static, FlashStorage<'static>>>>;
+type StoreMutex = Mutex<
+    CriticalSectionRawMutex,
+    store::Store<partitions::FlashRegion<'static, FlashStorage<'static>>>,
+>;
 
 /// Identity is read by the radio (to seal) and written by the wired link (on
 /// provisioning), so it outgrew being a task-local.
@@ -200,13 +208,26 @@ static STORE: StaticCell<StoreMutex> = StaticCell::new();
 #[embassy_executor::task]
 async fn tx_task(mut tx: UsbSerialJtagTx<'static, Async>) {
     use embedded_io_async::Write;
+    let mut needs_resync = false;
     loop {
         let frame = TX_QUEUE.receive().await;
         if let Ok(wire) = encode_frame(&frame) {
+            if needs_resync {
+                if embassy_time::with_timeout(Duration::from_millis(50), tx.write_all(&[0x00]))
+                    .await
+                    == Ok(Ok(()))
+                {
+                    needs_resync = false;
+                }
+            }
             // A blocked/absent host must never wedge the brainstem: bounded
-            // writes, and a timeout just drops this frame.
-            let _ =
+            // writes, and a mid-frame timeout emits a trailing `0x00` COBS
+            // delimiter before the next frame so the host deframer resyncs (`L-10`).
+            let wrote =
                 embassy_time::with_timeout(Duration::from_millis(500), tx.write_all(&wire)).await;
+            if wrote != Ok(Ok(())) {
+                needs_resync = true;
+            }
             let _ = embassy_time::with_timeout(Duration::from_millis(200), tx.flush()).await;
         }
     }
@@ -257,10 +278,14 @@ enum Inbound {
 /// parsed it. Unsealed decoding demands an exact fit (no trailing bytes) so
 /// ciphertext cannot masquerade as a plain packet.
 fn decode_inbound(frame: &MeshFrame, psk: Option<&[u8; 32]>) -> Option<Inbound> {
-    if let Some(key) = psk
-        && let Ok(packet) = apexos_mesh_proto::open(&apexos_mesh_proto::Psk(*key), frame)
-    {
-        return Some(Inbound::Sealed(packet));
+    if let Some(key) = psk {
+        let p = apexos_mesh_proto::Psk(*key);
+        if let Ok(packet) = apexos_mesh_proto::open_provision(&p, frame) {
+            return Some(Inbound::Sealed(packet));
+        }
+        if let Ok(packet) = apexos_mesh_proto::open(&p, frame) {
+            return Some(Inbound::Sealed(packet));
+        }
     }
     let (packet, rest) = postcard::take_from_bytes::<PlainPacket>(&frame.ct).ok()?;
     if !rest.is_empty() {
@@ -300,13 +325,15 @@ async fn inbound_task(
             };
 
             if let Payload::Provision { node_id, psk } = &packet.payload {
-                // The acceptance rule, in one line: an un-commissioned board
-                // trusts the wire; a commissioned one trusts only the key.
-                let allowed = if current.is_commissioned() {
-                    sealed
-                } else {
-                    true
-                };
+                // Reject reserved ids (`0` unprovisioned, `BROADCAST` 0xFFFF — `C-13`),
+                // and fail closed on unsealed TOFU if boot flash read errored (`H-20`).
+                let valid_id = *node_id != UNPROVISIONED_NODE_ID && *node_id != BROADCAST;
+                let allowed = valid_id
+                    && if current.is_commissioned() || COMMISSION_LOCKED.load(Ordering::Relaxed) {
+                        sealed
+                    } else {
+                        true
+                    };
                 if allowed {
                     let mut guard = store.lock().await;
                     if guard.commission(*node_id, psk).await.is_ok() {
@@ -314,11 +341,9 @@ async fn inbound_task(
                         ident.node_id = Some(*node_id);
                         ident.psk = Some(*psk);
                         NODE_ID.store(*node_id, Ordering::Relaxed);
+                        COMMISSION_LOCKED.store(false, Ordering::Relaxed);
                     }
                 }
-                // Provisioning is acknowledged like any other frame below —
-                // the cortex learns it landed from the following status
-                // frame, which now carries the new node id.
             }
 
             // The cortex accepted a radio pair. Tell the radio task so it
@@ -435,46 +460,24 @@ async fn radio_task(
             Err(()) => (apexos_mesh_proto::ReplayTable::new(), true),
         }
     };
-    let mut inbox = {
+    let (mut inbox, inbox_blocked) = {
         let mut guard = store.lock().await;
-        guard.load_inbox().await.unwrap_or_else(|_| InboxTable::new())
+        match guard.load_inbox().await {
+            Ok(t) => (t, false),
+            Err(()) => (InboxTable::new(), true),
+        }
     };
     let mut replay_dirty = false;
     let mut inbox_dirty = false;
     let mut next_beat = Instant::now();
-    // The counter the head-of-queue message was last sent under; an Ack must
-    // match it to retire that message.
-    let mut pending_ctr: Option<u64> = None;
+    // Cached sealed frame for the current head-of-outbox packet (`M-17`):
+    // re-advertising the exact same sealed `MeshFrame` across 4s retries burns
+    // ONE counter per message (never flooding the receiver's 8-slot InboxTable)
+    // and guarantees any delayed Ack for that counter retires the head cleanly.
+    let mut cached_outbox: Option<MeshFrame> = None;
     let mut next_drain = Instant::now();
 
     loop {
-        // Cortex accepted a held pair — now (and only now) ACK on the air.
-        while let Ok((of_sender, of_ctr)) = HOST_ACCEPT.try_receive() {
-            let _ = inbox.take(of_sender, of_ctr);
-            inbox_dirty = true;
-            let ident = *identity.lock().await;
-            if let (Some(node_id), Some(psk)) = (ident.node_id, ident.psk)
-                && let Some(ctr) = counter::try_next()
-                && let Ok(ack) = apexos_mesh_proto::seal(
-                    &apexos_mesh_proto::Psk(psk),
-                    MeshClass::Gossip,
-                    node_id,
-                    ctr,
-                    &PlainPacket {
-                        target: of_sender,
-                        hop_limit: 1,
-                        flags: 0,
-                        payload: Payload::Ack {
-                            of_sender,
-                            of_ctr,
-                        },
-                    },
-                )
-            {
-                let _ = radio.advertise(&ack).await;
-            }
-        }
-
         // Advertising is a standing state, so the timer only decides how often
         // we refresh the payload; between refreshes we are listening.
         let now = Instant::now();
@@ -500,8 +503,6 @@ async fn radio_task(
                         },
                     },
                 };
-                // A counter we cannot mint is a frame we must not send: the
-                // counter IS the nonce (see brainstem::counter).
                 if let Some(ctr) = counter::try_next()
                     && let Ok(frame) = apexos_mesh_proto::seal(
                         &apexos_mesh_proto::Psk(psk),
@@ -537,61 +538,144 @@ async fn radio_task(
             }
         }
 
-        // Drain the outbox when its target is actually on the air. Sending
-        // into the void would burn counters and prove nothing.
+        // Drain the outbox when its target is actually on the air (`C-14`, `M-17`).
         if QUEUE_DEPTH.load(Ordering::Relaxed) > 0 && Instant::now() >= next_drain {
             let ident = *identity.lock().await;
             if let (Some(node_id), Some(psk)) = (ident.node_id, ident.psk) {
-                let mut msg = [0u8; store::MAX_QUEUED_MESSAGE];
+                let mut msg = [0u8; store::OUTBOX_READ_BUF_LEN];
                 let head = {
                     let mut guard = store.lock().await;
                     guard.outbox_peek(&mut msg).await
                 };
-                if let Some(len) = head
-                    && let Ok((packet, _)) =
-                        postcard::take_from_bytes::<PlainPacket>(&msg[..len])
-                    && neighbors.is_alive(packet.target, now_ms())
-                    && let Some(ctr) = counter::try_next()
-                    && let Ok(frame) = apexos_mesh_proto::seal(
-                        &apexos_mesh_proto::Psk(psk),
-                        MeshClass::Gossip,
-                        node_id,
-                        ctr,
-                        &packet,
-                    )
-                {
-                    if radio.advertise(&frame).await.is_ok() {
-                        pending_ctr = Some(ctr);
+                if let Some(len) = head {
+                    match postcard::take_from_bytes::<PlainPacket>(&msg[..len]) {
+                        Ok((packet, rest))
+                            if rest.is_empty()
+                                && packet.target != UNPROVISIONED_NODE_ID
+                                && packet.target != BROADCAST =>
+                        {
+                            if neighbors.is_alive(packet.target, now_ms()) {
+                                if cached_outbox.as_ref().is_none_or(|f| f.sender != node_id) {
+                                    if let Some(ctr) = counter::try_next() {
+                                        match apexos_mesh_proto::seal(
+                                            &apexos_mesh_proto::Psk(psk),
+                                            MeshClass::Gossip,
+                                            node_id,
+                                            ctr,
+                                            &packet,
+                                        ) {
+                                            Ok(frame) => cached_outbox = Some(frame),
+                                            Err(_) => {
+                                                let mut guard = store.lock().await;
+                                                if guard.outbox_pop().await {
+                                                    QUEUE_DEPTH.store(
+                                                        guard.outbox_len().await,
+                                                        Ordering::Relaxed,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Some(ref frame) = cached_outbox {
+                                    match radio.advertise(frame).await {
+                                        Ok(()) => {
+                                            next_drain = Instant::now()
+                                                + Duration::from_millis(OUTBOX_RETRY_MS);
+                                            next_beat =
+                                                Instant::now() + Duration::from_millis(1_500);
+                                        }
+                                        Err(brainstem::radio::RadioError::TooLarge) => {
+                                            // Poison oversized legacy entry (`C-14`): retire it
+                                            // rather than wedging the FIFO outbox forever.
+                                            cached_outbox = None;
+                                            let mut guard = store.lock().await;
+                                            if guard.outbox_pop().await {
+                                                QUEUE_DEPTH.store(
+                                                    guard.outbox_len().await,
+                                                    Ordering::Relaxed,
+                                                );
+                                            }
+                                        }
+                                        Err(brainstem::radio::RadioError::Command) => {
+                                            next_drain =
+                                                Instant::now() + Duration::from_millis(1_000);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            // Corrupt or non-unicast poison head (`C-14`): drop it cleanly.
+                            cached_outbox = None;
+                            let mut guard = store.lock().await;
+                            if guard.outbox_pop().await {
+                                QUEUE_DEPTH.store(guard.outbox_len().await, Ordering::Relaxed);
+                            }
+                        }
                     }
-                    // Hold it on the air long enough to be heard, then let the
-                    // heartbeat resume; re-send if no ack arrives.
-                    next_drain = Instant::now() + Duration::from_millis(OUTBOX_RETRY_MS);
-                    next_beat = Instant::now() + Duration::from_millis(1_500);
                 }
             }
         }
 
+        // Poll timer, radio RX, AND cortex `HOST_ACCEPT` together (`H-20`).
         match select(
-            Timer::at(next_beat.min(next_drain)),
+            select(Timer::at(next_beat.min(next_drain)), HOST_ACCEPT.receive()),
             radio.next_frame(),
         )
         .await
         {
-            Either::First(_) => {}
+            Either::First(Either::First(_)) => {}
+            Either::First(Either::Second((of_sender, of_ctr))) => {
+                // Cortex accepted a held pair — flush inbox/replay to flash BEFORE
+                // transmitting the air ACK, and hold the ACK for ≥450 ms (`H-20`).
+                let _ = inbox.take(of_sender, of_ctr);
+                {
+                    let mut guard = store.lock().await;
+                    if guard.save_inbox(&inbox).await.is_ok() {
+                        inbox_dirty = false;
+                    } else {
+                        inbox_dirty = true;
+                    }
+                    if replay_dirty && guard.save_replay(&replay).await.is_ok() {
+                        replay_dirty = false;
+                    }
+                }
+                let ident = *identity.lock().await;
+                if let (Some(node_id), Some(psk)) = (ident.node_id, ident.psk)
+                    && let Some(ctr) = counter::try_next()
+                    && let Ok(ack) = apexos_mesh_proto::seal(
+                        &apexos_mesh_proto::Psk(psk),
+                        MeshClass::Gossip,
+                        node_id,
+                        ctr,
+                        &PlainPacket {
+                            target: of_sender,
+                            hop_limit: 1,
+                            flags: 0,
+                            payload: Payload::Ack { of_sender, of_ctr },
+                        },
+                    )
+                {
+                    if radio.advertise(&ack).await.is_ok() {
+                        let hold = Instant::now() + Duration::from_millis(ACK_AIR_HOLD_MS);
+                        next_beat = next_beat.max(hold);
+                        next_drain = next_drain.max(hold);
+                    }
+                }
+            }
             Either::Second(Some(heard)) => {
                 let ident = *identity.lock().await;
-                let Some(psk) = ident.psk else { continue };
-                // Ignore our own broadcasts, and anything that does not open
-                // under the colony key — on the air, "unauthenticated" and
-                // "not ours" are the same answer: drop it.
-                if Some(heard.frame.sender) == ident.node_id {
+                let (Some(me), Some(psk)) = (ident.node_id, ident.psk) else {
+                    continue;
+                };
+                if heard.frame.sender == me
+                    || heard.frame.sender == UNPROVISIONED_NODE_ID
+                    || heard.frame.sender == BROADCAST
+                {
                     continue;
                 }
-                if apexos_mesh_proto::open(&apexos_mesh_proto::Psk(psk), &heard.frame).is_err() {
-                    continue;
-                }
-                // Replay check AFTER authentication: an unauthenticated frame
-                // must never be able to advance a peer's window.
+                // Single AEAD open (`C-12`), followed by payload-aware replay dispatch.
                 let Ok(packet) =
                     apexos_mesh_proto::open(&apexos_mesh_proto::Psk(psk), &heard.frame)
                 else {
@@ -600,32 +684,39 @@ async fn radio_task(
                 if replay_blocked {
                     continue;
                 }
-                match replay.accept(heard.frame.sender, heard.frame.ctr) {
-                    apexos_mesh_proto::ReplayAdmit::Fresh => {
-                        neighbors.heard(heard.frame.sender, heard.rssi_dbm, now_ms());
-                        replay_dirty = true;
-                    }
-                    _ => continue,
-                }
-                NEIGHBOR_COUNT.store(neighbors.alive(now_ms()) as u8, Ordering::Relaxed);
 
                 match &packet.payload {
-                    // Our queued message landed: it is safe to forget it.
-                    Payload::Ack { of_sender, of_ctr }
-                        if Some(*of_sender) == ident.node_id
-                            && Some(*of_ctr) == pending_ctr =>
-                    {
-                        let mut guard = store.lock().await;
-                        if guard.outbox_pop().await {
-                            QUEUE_DEPTH.store(guard.outbox_len().await, Ordering::Relaxed);
+                    // Never honour `Provision` over a radio tier (`C-12`).
+                    Payload::Provision { .. } => continue,
+
+                    // Isolate ALL `Payload::Ack` frames in their own arm (`C-12`) so
+                    // non-matching ACKs never enter `InboxTable` or trigger Ack-of-Ack storms.
+                    Payload::Ack { of_sender, of_ctr } => {
+                        if matches!(
+                            replay.accept(heard.frame.sender, heard.frame.ctr),
+                            apexos_mesh_proto::ReplayAdmit::Fresh
+                        ) {
+                            neighbors.heard(heard.frame.sender, heard.rssi_dbm, now_ms());
+                            replay_dirty = true;
+                            if *of_sender == me
+                                && cached_outbox.as_ref().is_some_and(|f| f.ctr == *of_ctr)
+                            {
+                                cached_outbox = None;
+                                let mut guard = store.lock().await;
+                                if guard.outbox_pop().await {
+                                    QUEUE_DEPTH.store(guard.outbox_len().await, Ordering::Relaxed);
+                                }
+                                next_drain = Instant::now();
+                            }
                         }
-                        pending_ctr = None;
-                        next_drain = Instant::now();
                     }
-                    // Addressed to us: hold it until the cortex durably
-                    // accepts, then ACK (SA-2). A try_send drop is no
-                    // longer an implicit delivery.
-                    _ if packet.target == ident.node_id.unwrap_or(UNPROVISIONED_NODE_ID) => {
+
+                    // Addressed to us (`C-12`, `H-20`): `decide_radio_inbound` performs the
+                    // SINGLE `replay.accept` only when `inbox` can hold the packet.
+                    _ if packet.target == me => {
+                        if inbox_blocked {
+                            continue;
+                        }
                         let Ok(ct) = postcard::to_allocvec(&packet) else {
                             continue;
                         };
@@ -637,17 +728,24 @@ async fn radio_task(
                             &ct,
                         ) {
                             RadioInbound::Deliver => {
-                                replay_dirty = true;
-                                inbox_dirty = true;
+                                neighbors.heard(heard.frame.sender, heard.rssi_dbm, now_ms());
+                                {
+                                    let mut guard = store.lock().await;
+                                    inbox_dirty = guard.save_inbox(&inbox).await.is_err();
+                                    replay_dirty = guard.save_replay(&replay).await.is_err();
+                                }
                                 enqueue_up(heard.frame.sender, heard.frame.ctr, ct);
                             }
-                            RadioInbound::WaitHost => {}
+                            RadioInbound::WaitHost => {
+                                neighbors.heard(heard.frame.sender, heard.rssi_dbm, now_ms());
+                            }
                             RadioInbound::ReAck => {
+                                neighbors.heard(heard.frame.sender, heard.rssi_dbm, now_ms());
                                 if let Some(ctr) = counter::try_next()
                                     && let Ok(ack) = apexos_mesh_proto::seal(
                                         &apexos_mesh_proto::Psk(psk),
                                         MeshClass::Gossip,
-                                        ident.node_id.unwrap_or(UNPROVISIONED_NODE_ID),
+                                        me,
                                         ctr,
                                         &PlainPacket {
                                             target: heard.frame.sender,
@@ -659,14 +757,28 @@ async fn radio_task(
                                             },
                                         },
                                     )
+                                    && radio.advertise(&ack).await.is_ok()
                                 {
-                                    let _ = radio.advertise(&ack).await;
+                                    let hold =
+                                        Instant::now() + Duration::from_millis(ACK_AIR_HOLD_MS);
+                                    next_beat = next_beat.max(hold);
+                                    next_drain = next_drain.max(hold);
                                 }
                             }
                             RadioInbound::Drop => {}
                         }
                     }
-                    _ => {}
+
+                    // Broadcast / ambient gossip (e.g. `Heartbeat`).
+                    _ => {
+                        if matches!(
+                            replay.accept(heard.frame.sender, heard.frame.ctr),
+                            apexos_mesh_proto::ReplayAdmit::Fresh
+                        ) {
+                            neighbors.heard(heard.frame.sender, heard.rssi_dbm, now_ms());
+                            replay_dirty = true;
+                        }
+                    }
                 }
             }
             Either::Second(None) => {
@@ -728,13 +840,22 @@ async fn main(spawner: Spawner) -> ! {
 
     // Boot-time counter discipline: resume ABOVE the previous ceiling, then
     // reserve a fresh block before a single frame goes out.
-    let identity_ref: &'static IdentityMutex = IDENTITY.init(Mutex::new(store::Identity::default()));
+    let identity_ref: &'static IdentityMutex =
+        IDENTITY.init(Mutex::new(store::Identity::default()));
     {
         let mut guard = store_ref.lock().await;
-        let identity = guard.identity().await;
-        *identity_ref.lock().await = identity;
-        if let Some(id) = identity.node_id {
-            NODE_ID.store(id, Ordering::Relaxed);
+        match guard.identity().await {
+            Ok(identity) => {
+                *identity_ref.lock().await = identity;
+                if let Some(id) = identity.node_id {
+                    NODE_ID.store(id, Ordering::Relaxed);
+                }
+            }
+            // Torn/unreadable flash (`H-20`): lock out unsealed TOFU Provision so a
+            // flash read failure never downgrades a commissioned board to virgin TOFU.
+            Err(()) => {
+                COMMISSION_LOCKED.store(true, Ordering::Relaxed);
+            }
         }
         match guard.reserve_counters().await {
             Ok((previous, ceiling)) => counter::init(previous, ceiling),

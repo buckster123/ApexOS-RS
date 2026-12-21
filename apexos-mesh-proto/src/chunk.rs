@@ -4,6 +4,7 @@
 //! memory reconciliation, code distribution, and (very slowly) a courier
 //! stick — a courier is a transport, not a special case.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::types::Payload;
@@ -75,15 +76,17 @@ impl ChunkSet {
 }
 
 /// Receiver-side reassembly for one announced blob. Every accepted chunk is
-/// length-checked against the announced geometry (allocation stays bounded by
-/// what actually arrives, never by what an attacker announces); the final
-/// blob must hash to the announced root or [`Error::RootMismatch`].
+/// length-checked against the announced geometry. Storage is lazy (`BTreeMap`,
+/// `L-09`) so an attacker announcing `n_chunks = 65_535` allocates **zero**
+/// slot memory up front (preventing a 786 KiB OOM on ESP32-S3's 73 KiB heap).
+/// The final blob must hash to the announced root or [`Error::RootMismatch`].
 #[derive(Debug, Clone)]
 pub struct Reassembler {
     root: [u8; 32],
+    n_chunks: u16,
     total_len: u32,
     chunk_len: u16,
-    slots: Vec<Option<Vec<u8>>>,
+    slots: BTreeMap<u16, Vec<u8>>,
 }
 
 impl Reassembler {
@@ -104,13 +107,12 @@ impl Reassembler {
         if expect_chunks != n_chunks as u64 {
             return Err(Error::ChunkSize);
         }
-        let mut slots = Vec::new();
-        slots.resize(n_chunks as usize, None);
         Ok(Self {
             root,
+            n_chunks,
             total_len,
             chunk_len,
-            slots,
+            slots: BTreeMap::new(),
         })
     }
 
@@ -133,8 +135,8 @@ impl Reassembler {
 
     /// Expected byte length of chunk `index` under the announced geometry.
     fn expected_len(&self, index: u16) -> usize {
-        let last = self.slots.len() - 1; // slots is never empty when called
-        if index as usize == last {
+        let last = self.n_chunks - 1; // n_chunks > 0 whenever called
+        if index == last {
             let full = (last as u64) * (self.chunk_len as u64);
             (self.total_len as u64 - full) as usize
         } else {
@@ -150,17 +152,17 @@ impl Reassembler {
         if *root != self.root {
             return Err(Error::RootMismatch);
         }
-        if index as usize >= self.slots.len() {
+        if index >= self.n_chunks {
             return Err(Error::ChunkIndex);
         }
         if data.len() != self.expected_len(index) {
             return Err(Error::ChunkSize);
         }
-        match &self.slots[index as usize] {
+        match self.slots.get(&index) {
             Some(held) if held.as_slice() == data => Ok(false),
             Some(_) => Err(Error::ChunkConflict),
             None => {
-                self.slots[index as usize] = Some(data.to_vec());
+                self.slots.insert(index, data.to_vec());
                 Ok(true)
             }
         }
@@ -168,16 +170,13 @@ impl Reassembler {
 
     /// Indexes still missing — the pull list.
     pub fn missing(&self) -> Vec<u16> {
-        self.slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.is_none())
-            .map(|(i, _)| i as u16)
+        (0..self.n_chunks)
+            .filter(|i| !self.slots.contains_key(i))
             .collect()
     }
 
     pub fn is_complete(&self) -> bool {
-        self.slots.iter().all(|s| s.is_some())
+        self.slots.len() == self.n_chunks as usize
     }
 
     /// Concatenate and verify against the announced root. Consumes the
@@ -187,8 +186,8 @@ impl Reassembler {
             return Err(Error::Incomplete);
         }
         let mut blob = Vec::with_capacity(self.total_len as usize);
-        for slot in &self.slots {
-            blob.extend_from_slice(slot.as_ref().expect("checked complete"));
+        for idx in 0..self.n_chunks {
+            blob.extend_from_slice(self.slots.get(&idx).expect("checked complete"));
         }
         if blob_root(&blob) != self.root {
             return Err(Error::RootMismatch);

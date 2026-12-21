@@ -133,9 +133,21 @@ async fn daemon(dev: String, baud: u32, stats_secs: u64) {
         let (tx_handle, tx_rx) = mpsc::channel::<apexos_mesh_proto::MeshFrame>(64);
         let mut from_cortex = to_radio.subscribe();
         let pump = tokio::spawn(async move {
-            while let Ok(frame) = from_cortex.recv().await {
-                if tx_handle.send(frame).await.is_err() {
-                    break;
+            loop {
+                match from_cortex.recv().await {
+                    Ok(frame) => {
+                        if tx_handle.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    // Never kill Cortex -> Radio TX on a transient burst lag (`H-20`).
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                        eprintln!(
+                            "[apexos-mesh-bridge] dropped {n} outbound cortex frames (lagged)"
+                        );
+                        continue;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
         });
@@ -209,10 +221,10 @@ async fn cortex_link(
                 let (mut sink, mut stream) = socket.split();
                 loop {
                     tokio::select! {
-                        // Radio → cortex.
+                        // Radio → cortex (`H-20`: bounded by MAX_WIRE_FRAME so >248 B bulk chunks pass).
                         frame = inbound.recv() => {
                             let Some(frame) = frame else { return };
-                            let Ok(bytes) = apexos_mesh_proto::encode_datagram(&frame) else { continue };
+                            let Ok(bytes) = apexos_mesh_proto::encode_ws_frame(&frame) else { continue };
                             if sink.send(Message::Binary(bytes.into())).await.is_err() {
                                 break;
                             }
@@ -221,7 +233,7 @@ async fn cortex_link(
                         msg = stream.next() => {
                             match msg {
                                 Some(Ok(Message::Binary(bytes))) => {
-                                    match apexos_mesh_proto::decode_datagram(&bytes) {
+                                    match apexos_mesh_proto::decode_ws_frame(&bytes) {
                                         // A closed broadcast means no link is
                                         // currently up; the frame is dropped,
                                         // which is what a down radio means.

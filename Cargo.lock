@@ -395,6 +395,7 @@ version = "0.1.0"
 dependencies = [
  "apexos-mesh-proto",
  "futures-util",
+ "libc",
  "postcard",
  "rand 0.8.6",
  "serde_json",

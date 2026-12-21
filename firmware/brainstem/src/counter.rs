@@ -39,7 +39,7 @@ pub fn raise_ceiling(new_ceiling: u64) {
 pub fn try_next() -> Option<u64> {
     loop {
         let n = NEXT.load(Ordering::SeqCst);
-        if n == 0 || n > CEILING.load(Ordering::SeqCst) {
+        if n == 0 || n > CEILING.load(Ordering::SeqCst) || n == u64::MAX {
             return None;
         }
         if NEXT
