@@ -437,10 +437,11 @@ impl Invariant {
     /// axis rides mechanically, so no level can paraphrase it. Byte-stable
     /// for a given mandala (cache-friendly across its cells).
     pub fn directive_block(&self) -> String {
+        let short_hash = self.hash.get(..12).unwrap_or(&self.hash);
         format!(
             "MANDALA INVARIANT [{}] — the root's exact contract; it never changes at any depth:\n\
              OBJECTIVE: {}\nDONE WHEN: {}\nVERIFY WITH: `{}` (run it through your normal tools before claiming done)",
-            &self.hash[..12], self.objective, self.done_when, self.verify
+            short_hash, self.objective, self.done_when, self.verify
         )
     }
 }
@@ -526,7 +527,7 @@ pub struct MandalaRecord {
     pub lattice: Lattice,
     pub budget: BudgetVec,
     pub invariant: Invariant,
-    #[serde(default)]
+    #[serde(default = "default_open")]
     pub state: String, // "open" | "parked" | "closed"
     /// The code regime hook (M1b): a workspace-confined repo path declared
     /// once at creation. When set, B-cell children receive the worktree

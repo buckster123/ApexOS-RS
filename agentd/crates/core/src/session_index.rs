@@ -108,15 +108,19 @@ impl SessionIndex {
         Ok(idx)
     }
 
-    /// Replace this session's rows from a JSONL file (boot catch-up).
+    /// Replace this session's rows from a JSONL (or `.jsonl.gz`) file (boot catch-up).
     /// Skips worker/spawn. Returns the number of rows written.
     pub fn catch_up_file(&self, session_id: u64, jsonl: &Path) -> Result<u32, String> {
         if is_worker_session(session_id) || is_spawn_session(session_id) {
             return Ok(0);
         }
-        let file =
-            std::fs::File::open(jsonl).map_err(|e| format!("catch-up {}: {e}", jsonl.display()))?;
-        let reader = std::io::BufReader::new(file);
+        let base = if jsonl.extension().and_then(|e| e.to_str()) == Some("gz") {
+            jsonl.with_extension("")
+        } else {
+            jsonl.to_path_buf()
+        };
+        let reader = crate::session_gzip::open_jsonl_or_gz(&base)
+            .map_err(|e| format!("catch-up {}: {e}", base.display()))?;
         let mut rows: Vec<(u32, &'static str, String)> = Vec::new();
         let mut index = 0u32;
         for line in reader.lines() {
@@ -163,20 +167,20 @@ impl SessionIndex {
             Ok(r) => r,
             Err(_) => return Ok(0),
         };
+        let mut seen = std::collections::HashSet::new();
         let mut n = 0u32;
         for entry in rd.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(id) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.parse().ok())
-            else {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            n += self.catch_up_file(id, &path)?;
+            let Some(id) = crate::session_gzip::session_id_from_filename(name) else {
+                continue;
+            };
+            if !seen.insert(id) {
+                continue;
+            }
+            n += self.catch_up_file(id, &dir.join(format!("{id}.jsonl")))?;
         }
         Ok(n)
     }

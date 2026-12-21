@@ -992,6 +992,48 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
                                         .unwrap_or_default()
                                 }
                             }
+                            Some(s)
+                                if !want_new
+                                    && !apexos_core::is_spawn_session(s.0)
+                                    && !apexos_core::is_worker_session(s.0) =>
+                            {
+                                let allowed = match &conn_auth {
+                                    None => true,
+                                    Some(a) => {
+                                        session_auth::session_visible_to(&sessions_dir, s.0, a)
+                                    }
+                                };
+                                if allowed {
+                                    let base = session_file(&sessions_dir, s.0);
+                                    let hydrated = tokio::task::spawn_blocking(move || {
+                                        apexos_core::session_gzip::read_jsonl_or_gz_to_string(&base)
+                                            .ok()
+                                    })
+                                    .await
+                                    .ok()
+                                    .flatten()
+                                    .map(|txt| {
+                                        let mut msgs: Vec<apexos_core::Message> = txt
+                                            .lines()
+                                            .filter_map(|l| serde_json::from_str(l).ok())
+                                            .collect();
+                                        let _ = apexos_core::history::repair_history(&mut msgs);
+                                        msgs
+                                    })
+                                    .filter(|m| !m.is_empty());
+                                    if let Some(msgs) = hydrated {
+                                        session_id = s.0;
+                                        lock.insert(s, msgs.clone());
+                                        msgs
+                                    } else {
+                                        vec![]
+                                    }
+                                } else {
+                                    lock.get(&SessionId(session_id))
+                                        .cloned()
+                                        .unwrap_or_default()
+                                }
+                            }
                             _ if want_new => {
                                 session_id = next_session_id.fetch_add(1, Ordering::SeqCst);
                                 lock.insert(SessionId(session_id), Vec::new());
@@ -3050,19 +3092,18 @@ async fn sessions_handler(
         Err(_) => return Json(serde_json::json!([])),
     };
 
+    let mut seen_ids = std::collections::HashSet::new();
     while let Ok(Some(entry)) = rd.next_entry().await {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(id) = apexos_core::session_gzip::session_id_from_filename(fname) else {
+            continue;
+        };
+        if !seen_ids.insert(id) {
             continue;
         }
-        let id: u64 = match path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .and_then(|s| s.parse().ok())
-        {
-            Some(n) => n,
-            None => continue,
-        };
         if !session_ok(&state.sessions_dir, id, &auth) {
             continue;
         }
@@ -3076,9 +3117,14 @@ async fn sessions_handler(
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let text = match fs::read_to_string(&path).await {
-            Ok(t) => t,
-            Err(_) => continue,
+        let base = session_file(&state.sessions_dir, id);
+        let text = match tokio::task::spawn_blocking(move || {
+            apexos_core::session_gzip::read_jsonl_or_gz_to_string(&base)
+        })
+        .await
+        {
+            Ok(Ok(t)) => t,
+            _ => continue,
         };
         let message_count = text.lines().filter(|l| !l.trim().is_empty()).count();
         if message_count == 0 {
@@ -3300,25 +3346,22 @@ pub fn render_session_markdown(id: u64, jsonl: &str) -> String {
     out
 }
 
-/// List every active (non-archived) session id under `sessions_dir`.
+/// List every active (non-archived) session id under `sessions_dir` (`.jsonl` and `.jsonl.gz`).
 async fn list_session_ids(sessions_dir: &std::path::Path) -> Vec<u64> {
     let mut ids = Vec::new();
     if let Ok(mut rd) = tokio::fs::read_dir(sessions_dir).await {
         while let Ok(Some(entry)) = rd.next_entry().await {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
-            }
-            if let Some(id) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .and_then(|s| s.parse().ok())
-            {
+            };
+            if let Some(id) = apexos_core::session_gzip::session_id_from_filename(name) {
                 ids.push(id);
             }
         }
     }
     ids.sort_unstable();
+    ids.dedup();
     ids
 }
 
@@ -3359,9 +3402,14 @@ async fn session_export_handler(
 
     let mut files = Vec::new();
     for id in ids {
-        let jsonl = match tokio::fs::read_to_string(session_file(&state.sessions_dir, id)).await {
-            Ok(t) => t,
-            Err(_) => continue,
+        let base = session_file(&state.sessions_dir, id);
+        let jsonl = match tokio::task::spawn_blocking(move || {
+            apexos_core::session_gzip::read_jsonl_or_gz_to_string(&base)
+        })
+        .await
+        {
+            Ok(Ok(t)) => t,
+            _ => continue,
         };
         let content = if format == "jsonl" {
             jsonl

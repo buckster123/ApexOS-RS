@@ -5,19 +5,29 @@ use tokio::sync::{broadcast, mpsc};
 /// slow command consumer backpressures `emit` instead of dropping a prompt.
 const COMMAND_CAP: usize = 1024;
 
-/// Events the router or supervisor must not lose (SA-6). Status/telemetry
-/// stays on the lossy broadcast; these ride a dedicated mpsc per subscriber.
+/// Events the router, supervisor, goal driver, or worker driver must not lose
+/// (`SA-6` / `H-06`). High-frequency streaming telemetry (`AgentText`,
+/// `AgentThinking`, `CouncilAgentDelta`, `SensorReading`) stays on the lossy
+/// broadcast; discrete commands and state transitions ride a dedicated `mpsc`
+/// per subscriber.
 pub fn is_command(e: &Event) -> bool {
     matches!(
         e,
         Event::UserPrompt { .. }
             | Event::UserCancel { .. }
             | Event::UserApproval { .. }
+            | Event::ApprovalPending { .. }
             | Event::ToolRequested { .. }
             | Event::ToolResult { .. }
             | Event::SpawnAgent { .. }
+            | Event::SubAgentStarted { .. }
             | Event::AgentMessage { .. }
             | Event::TurnComplete { .. }
+            | Event::WorkerStateChanged { .. }
+            | Event::TaskBatchDone { .. }
+            | Event::GoalStateChanged { .. }
+            | Event::CouncilComplete { .. }
+            | Event::Error { .. }
     )
 }
 
@@ -25,7 +35,6 @@ pub struct Bus {
     inbox: mpsc::Receiver<Event>,
     outbound: broadcast::Sender<Event>,
     command_sinks: Vec<mpsc::Sender<Event>>,
-    state: SystemState,
 }
 
 /// Cheap-to-clone handle other tasks use to send events to the bus.
@@ -43,8 +52,10 @@ impl BusHandle {
 impl Bus {
     /// Returns (Bus, handle-to-emit, broadcast-sender-to-subscribe).
     /// Call [`subscribe_commands`] on the Bus *before* [`run`] for any
-    /// consumer that must see prompts / tool calls.
-    pub fn new(state: SystemState) -> (Self, BusHandle, broadcast::Sender<Event>) {
+    /// consumer that must see prompts / tool calls / driver transitions.
+    /// `_initial` is retained for signature compatibility; `Bus` no longer
+    /// accumulates an unread in-memory `SystemState` mirror (`H-08`).
+    pub fn new(_initial: SystemState) -> (Self, BusHandle, broadcast::Sender<Event>) {
         let (tx, inbox) = mpsc::channel(1024);
         let (outbound, _) = broadcast::channel(1024);
         let handle = BusHandle { tx };
@@ -52,7 +63,6 @@ impl Bus {
             inbox,
             outbound: outbound.clone(),
             command_sinks: Vec::new(),
-            state,
         };
         (bus, handle, outbound)
     }
@@ -67,7 +77,6 @@ impl Bus {
 
     pub async fn run(mut self) {
         while let Some(event) = self.inbox.recv().await {
-            self.state.apply(&event);
             if is_command(&event) {
                 for sink in &self.command_sinks {
                     if sink.send(event.clone()).await.is_err() {
@@ -107,9 +116,18 @@ mod tests {
             },
             timestamp: 0,
         }));
-        assert!(!is_command(&Event::Error {
+        assert!(!is_command(&Event::AgentText {
+            session: SessionId(1),
+            delta: "hi".into(),
+        }));
+        assert!(is_command(&Event::Error {
             session: None,
             message: "x".into(),
+        }));
+        assert!(is_command(&Event::TaskBatchDone {
+            batch: 1,
+            parent: SessionId(0),
+            rows: vec![],
         }));
     }
 

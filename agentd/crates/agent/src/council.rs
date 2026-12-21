@@ -339,6 +339,10 @@ pub async fn run_council(
     let mut history: Vec<CouncilRound> = Vec::new();
     let mut pending_butt_in: Option<String> = None;
     let mut final_reason = "max_rounds".to_owned();
+    let max_rounds = max_rounds.clamp(1, 8);
+    // Bound concurrent per-round LLM requests so an 8-member council cannot
+    // overwhelm low-RAM boards or upstream rate limits (`M-03`).
+    let round_sem = Arc::new(tokio::sync::Semaphore::new(4));
 
     for round_num in 1..=max_rounds {
         // Drain any queued butt-in messages
@@ -385,9 +389,11 @@ pub async fn run_council(
             };
             let cid = council_id.clone();
             let bc = bcast.clone();
-            handles.push(tokio::spawn(run_agent(
-                cid, round_num, ca, provider, hist, bc,
-            )));
+            let sem = Arc::clone(&round_sem);
+            handles.push(tokio::spawn(async move {
+                let _permit = sem.acquire_owned().await;
+                run_agent(cid, round_num, ca, provider, hist, bc).await
+            }));
         }
 
         // Collect responses
