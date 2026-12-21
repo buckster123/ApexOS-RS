@@ -13,17 +13,17 @@ slint::include_modules!();
 
 mod face_gl; // Phase-2 face — raw GL via the rendering notifier (default on GL tiers)
 
-use slint::Model; // row_count / row_data / set_row_data on VecModel
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
+use slint::Model; // row_count / row_data / set_row_data on VecModel
 // Selective import (NOT a glob): apexos_protocol::Message would collide with
 // tokio_tungstenite's Message used below.
 use apexos_protocol::{Event, GoalState, SensorReading, WorkerState};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
@@ -161,18 +161,35 @@ thread_local! {
 
 // ── Identity boot wizard (3d) state + helpers ───────────────────────────────────
 #[derive(Clone, Default)]
-struct UserRow { id: String, name: String, has_pin: bool }
+struct UserRow {
+    id: String,
+    name: String,
+    has_pin: bool,
+}
 #[derive(Clone, Default)]
-struct AgentRow { id: String, name: String, owner: String }
+struct AgentRow {
+    id: String,
+    name: String,
+    owner: String,
+}
 #[derive(Default)]
-struct IdState { users: Vec<UserRow>, agents: Vec<AgentRow>, selected: String, pin: String,
+struct IdState {
+    users: Vec<UserRow>,
+    agents: Vec<AgentRow>,
+    selected: String,
+    pin: String,
     /// True when the wizard is acting as the LOGIN screen (no AGENTD_TOKEN in env →
     /// the desktop/PWA path): profiles come from /api/auth/profiles and a pick/OK
     /// mints a session token via /api/auth/login + re-execs. See agent-identity.md 3e.
     login: bool,
     /// True when this login is the first-boot owner-PIN claim (`/api/auth/setup`).
-    setup: bool }
-impl IdState { fn new() -> Self { Self::default() } }
+    setup: bool,
+}
+impl IdState {
+    fn new() -> Self {
+        Self::default()
+    }
+}
 
 /// Re-exec this binary with `AGENTD_TOKEN` set to the freshly-minted session token,
 /// so the normal (token-present) connection path runs unchanged — no boot refactor.
@@ -180,8 +197,7 @@ impl IdState { fn new() -> Self { Self::default() } }
 /// (every ApexOS-RS tier is Linux/Unix).
 fn reexec_with_token(token: &str) -> std::io::Error {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe()
-        .unwrap_or_else(|_| std::path::PathBuf::from("apexos-rs-ui"));
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("apexos-rs-ui"));
     std::process::Command::new(exe)
         .args(std::env::args().skip(1))
         .env("AGENTD_TOKEN", token)
@@ -190,16 +206,18 @@ fn reexec_with_token(token: &str) -> std::io::Error {
 
 /// First-boot claim: set the owner PIN from loopback, then login as owner.
 async fn do_setup_then_login(
-    client:  &reqwest::Client,
-    base:    &str,
-    pin:     String,
-    ui_w:    slint::Weak<AppWindow>,
+    client: &reqwest::Client,
+    base: &str,
+    pin: String,
+    ui_w: slint::Weak<AppWindow>,
 ) {
     let body = serde_json::json!({ "pin": pin });
-    let resp = client.post(format!("{base}/api/auth/setup"))
+    let resp = client
+        .post(format!("{base}/api/auth/setup"))
         .json(&body)
         .timeout(std::time::Duration::from_secs(10))
-        .send().await;
+        .send()
+        .await;
     match resp {
         Ok(r) => {
             let v = r.json::<Value>().await.unwrap_or(Value::Null);
@@ -207,7 +225,10 @@ async fn do_setup_then_login(
                 do_login(client, base, "owner".into(), pin, ui_w).await;
                 return;
             }
-            let msg = v["error"].as_str().unwrap_or("Could not set owner PIN").to_string();
+            let msg = v["error"]
+                .as_str()
+                .unwrap_or("Could not set owner PIN")
+                .to_string();
             let m = msg.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
@@ -216,7 +237,8 @@ async fn do_setup_then_login(
                     ui.set_identity_pin_error(true);
                     ui.set_identity_pin_message(m.into());
                 }
-            }).ok();
+            })
+            .ok();
             notify(ToastKind::Error, msg);
         }
         Err(e) => {
@@ -230,33 +252,38 @@ async fn do_setup_then_login(
 /// it on the keypad + a toast. Runs in a tokio task (the re-exec replaces the whole
 /// process, so it doesn't matter which thread calls it).
 async fn do_login(
-    client:  &reqwest::Client,
-    base:    &str,
+    client: &reqwest::Client,
+    base: &str,
     user_id: String,
-    pin:     String,
-    ui_w:    slint::Weak<AppWindow>,
+    pin: String,
+    ui_w: slint::Weak<AppWindow>,
 ) {
     let body = serde_json::json!({ "user_id": user_id, "pin": pin });
-    let resp = client.post(format!("{base}/api/auth/login"))
+    let resp = client
+        .post(format!("{base}/api/auth/login"))
         .json(&body)
         .timeout(std::time::Duration::from_secs(10))
-        .send().await;
+        .send()
+        .await;
     match resp {
         Ok(r) => {
             let v = r.json::<Value>().await.unwrap_or(Value::Null);
             if v["ok"].as_bool().unwrap_or(false) {
                 if let Some(tok) = v["token"].as_str() {
-                    let e = reexec_with_token(tok);   // returns only if exec failed
-                    notify(ToastKind::Error, format!("Re-launch after login failed: {e}"));
+                    let e = reexec_with_token(tok); // returns only if exec failed
+                    notify(
+                        ToastKind::Error,
+                        format!("Re-launch after login failed: {e}"),
+                    );
                     return;
                 }
             }
             let locked = v["locked"].as_bool().unwrap_or(false);
-            let retry  = v["retry_after_secs"].as_u64();
+            let retry = v["retry_after_secs"].as_u64();
             let msg = if locked {
                 match retry {
                     Some(s) => format!("Too many tries — locked {s}s"),
-                    None    => "Too many tries — locked".to_string(),
+                    None => "Too many tries — locked".to_string(),
                 }
             } else {
                 "Wrong PIN — try again".to_string()
@@ -269,7 +296,8 @@ async fn do_login(
                     ui.set_identity_pin_error(true);
                     ui.set_identity_pin_message(m.into());
                 }
-            }).ok();
+            })
+            .ok();
             notify(ToastKind::Error, msg);
         }
         Err(_) => {
@@ -278,7 +306,8 @@ async fn do_login(
                     ui.set_identity_pin_error(true);
                     ui.set_identity_pin_message("Can't reach agentd — try again".into());
                 }
-            }).ok();
+            })
+            .ok();
             notify(ToastKind::Error, "Login failed — can't reach agentd");
         }
     }
@@ -286,7 +315,8 @@ async fn do_login(
 
 /// Tile glyph: the name's first character, uppercased (fallback "?").
 fn id_glyph(name: &str) -> slint::SharedString {
-    name.chars().next()
+    name.chars()
+        .next()
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_else(|| "?".to_string())
         .into()
@@ -294,11 +324,23 @@ fn id_glyph(name: &str) -> slint::SharedString {
 
 /// Populate the agent tile model from ID_STATE, filtered to `owner`.
 fn id_load_agents(owner: &str) {
-    let rows: Vec<AgentDef> = ID_STATE.with(|s| s.borrow().agents.iter()
-        .filter(|a| a.owner == owner)
-        .map(|a| AgentDef { id: a.id.clone().into(), name: a.name.clone().into(), glyph: id_glyph(&a.name) })
-        .collect());
-    ID_AGENTS.with(|m| { if let Some(model) = m.borrow().as_ref() { model.set_vec(rows); } });
+    let rows: Vec<AgentDef> = ID_STATE.with(|s| {
+        s.borrow()
+            .agents
+            .iter()
+            .filter(|a| a.owner == owner)
+            .map(|a| AgentDef {
+                id: a.id.clone().into(),
+                name: a.name.clone().into(),
+                glyph: id_glyph(&a.name),
+            })
+            .collect()
+    });
+    ID_AGENTS.with(|m| {
+        if let Some(model) = m.borrow().as_ref() {
+            model.set_vec(rows);
+        }
+    });
 }
 
 // ── Calculator (🧮) — a basic immediate-execution calculator, no agentd ─────────
@@ -312,17 +354,30 @@ struct Calc {
 
 impl Calc {
     fn new() -> Self {
-        Calc { entry: "0".into(), acc: 0.0, pending: None, fresh: true }
+        Calc {
+            entry: "0".into(),
+            acc: 0.0,
+            pending: None,
+            fresh: true,
+        }
     }
 
-    fn cur(&self) -> f64 { self.entry.parse().unwrap_or(0.0) }
+    fn cur(&self) -> f64 {
+        self.entry.parse().unwrap_or(0.0)
+    }
 
     /// Format a value for the display: trim trailing zeros, guard non-finite.
     fn fmt(v: f64) -> String {
-        if !v.is_finite() { return "Error".into(); }
+        if !v.is_finite() {
+            return "Error".into();
+        }
         let s = format!("{v:.10}");
         let s = s.trim_end_matches('0').trim_end_matches('.');
-        if s.is_empty() || s == "-0" { "0".into() } else { s.to_string() }
+        if s.is_empty() || s == "-0" {
+            "0".into()
+        } else {
+            s.to_string()
+        }
     }
 
     fn apply_pending(&mut self) {
@@ -331,7 +386,13 @@ impl Calc {
             Some('+') => self.acc + rhs,
             Some('-') => self.acc - rhs,
             Some('*') => self.acc * rhs,
-            Some('/') => if rhs == 0.0 { f64::NAN } else { self.acc / rhs },
+            Some('/') => {
+                if rhs == 0.0 {
+                    f64::NAN
+                } else {
+                    self.acc / rhs
+                }
+            }
             _ => rhs,
         };
     }
@@ -339,7 +400,9 @@ impl Calc {
     /// Feed one key; returns the new display string.
     fn key(&mut self, k: &str) -> String {
         match k {
-            "C" => { *self = Calc::new(); }
+            "C" => {
+                *self = Calc::new();
+            }
             "+" | "-" | "*" | "/" => {
                 self.apply_pending();
                 self.pending = k.chars().next();
@@ -353,25 +416,41 @@ impl Calc {
                 return self.entry.clone();
             }
             "±" => {
-                if let Some(rest) = self.entry.strip_prefix('-') { self.entry = rest.to_string(); }
-                else if self.entry != "0" { self.entry.insert(0, '-'); }
+                if let Some(rest) = self.entry.strip_prefix('-') {
+                    self.entry = rest.to_string();
+                } else if self.entry != "0" {
+                    self.entry.insert(0, '-');
+                }
             }
             "%" => {
                 self.entry = Self::fmt(self.cur() / 100.0);
                 self.fresh = false;
             }
             "." => {
-                if self.fresh { self.entry = "0".into(); self.fresh = false; }
-                if !self.entry.contains('.') { self.entry.push('.'); }
+                if self.fresh {
+                    self.entry = "0".into();
+                    self.fresh = false;
+                }
+                if !self.entry.contains('.') {
+                    self.entry.push('.');
+                }
             }
             d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => {
-                if self.fresh { self.entry.clear(); self.fresh = false; }
-                if self.entry == "0" { self.entry = d.to_string(); }
-                else { self.entry.push_str(d); }
+                if self.fresh {
+                    self.entry.clear();
+                    self.fresh = false;
+                }
+                if self.entry == "0" {
+                    self.entry = d.to_string();
+                } else {
+                    self.entry.push_str(d);
+                }
             }
             _ => {}
         }
-        if self.entry.is_empty() { self.entry = "0".into(); }
+        if self.entry.is_empty() {
+            self.entry = "0".into();
+        }
         self.entry.clone()
     }
 }
@@ -391,10 +470,16 @@ const SKETCH_PALETTE: [&str; 5] = ["#e6e6eb", "#00d4ff", "#eab308", "#39ff14", "
 const SKETCH_WIDTHS: [f32; 2] = [2.5, 6.0];
 
 fn sketch_hex(idx: i32) -> &'static str {
-    SKETCH_PALETTE.get(idx.clamp(0, 4) as usize).copied().unwrap_or("#e6e6eb")
+    SKETCH_PALETTE
+        .get(idx.clamp(0, 4) as usize)
+        .copied()
+        .unwrap_or("#e6e6eb")
 }
 fn sketch_width_px(idx: i32) -> f32 {
-    SKETCH_WIDTHS.get(idx.clamp(0, 1) as usize).copied().unwrap_or(2.5)
+    SKETCH_WIDTHS
+        .get(idx.clamp(0, 1) as usize)
+        .copied()
+        .unwrap_or(2.5)
 }
 fn sketch_color(idx: i32) -> slint::Color {
     let h = sketch_hex(idx).trim_start_matches('#');
@@ -417,11 +502,17 @@ fn toast(kind: ToastKind, text: &str) {
 fn toast_action(kind: ToastKind, text: &str, action_session: i32) {
     let timeout_ms = match kind {
         ToastKind::Error => 7000,
-        ToastKind::Warn  => 6000,
-        _                => 4000,
+        ToastKind::Warn => 6000,
+        _ => 4000,
     };
     let id = TOAST_SEQ.fetch_add(1, Ordering::SeqCst);
-    let item = ToastItem { id, kind, text: text.into(), timeout_ms, action_session };
+    let item = ToastItem {
+        id,
+        kind,
+        text: text.into(),
+        timeout_ms,
+        action_session,
+    };
     TOASTS.with(|t| {
         if let Some(model) = t.borrow().as_ref() {
             model.push(item.clone());
@@ -477,20 +568,26 @@ fn notify_action(kind: ToastKind, text: impl Into<String>, action_session: i32) 
 // run on the Slint thread (called from inside invoke_from_event_loop), so the
 // thread-local BOARD is race-free, like MESSAGES / EVENTS.
 struct BoardModels {
-    goals:     Rc<slint::VecModel<BoardCard>>,   // autonomous goals, keyed by "goal<id>"
-    workers:   Rc<slint::VecModel<BoardCard>>,   // fanned-out workers, keyed by "worker<id>" (Fabrica W1a)
-    active:    Rc<slint::VecModel<BoardCard>>,   // the current turn (one card)
-    blocked:   Rc<slint::VecModel<BoardCard>>,   // pending approvals, keyed by call id
-    subagents: Rc<slint::VecModel<BoardCard>>,   // live sub-agents, keyed by "sub<session>"
-    recent:    Rc<slint::VecModel<BoardCard>>,   // finished turns / evolutions / mesh (capped)
+    goals: Rc<slint::VecModel<BoardCard>>, // autonomous goals, keyed by "goal<id>"
+    workers: Rc<slint::VecModel<BoardCard>>, // fanned-out workers, keyed by "worker<id>" (Fabrica W1a)
+    active: Rc<slint::VecModel<BoardCard>>,  // the current turn (one card)
+    blocked: Rc<slint::VecModel<BoardCard>>, // pending approvals, keyed by call id
+    subagents: Rc<slint::VecModel<BoardCard>>, // live sub-agents, keyed by "sub<session>"
+    recent: Rc<slint::VecModel<BoardCard>>,  // finished turns / evolutions / mesh (capped)
 }
 
 const BOARD_RECENT_CAP: usize = 16;
 
-fn board_color(r: u8, g: u8, b: u8) -> slint::Color { slint::Color::from_rgb_u8(r, g, b) }
+fn board_color(r: u8, g: u8, b: u8) -> slint::Color {
+    slint::Color::from_rgb_u8(r, g, b)
+}
 
 fn board_with(f: impl FnOnce(&BoardModels)) {
-    BOARD.with(|b| { if let Some(bm) = b.borrow().as_ref() { f(bm); } });
+    BOARD.with(|b| {
+        if let Some(bm) = b.borrow().as_ref() {
+            f(bm);
+        }
+    });
 }
 
 fn board_find(m: &slint::VecModel<BoardCard>, id: &str) -> Option<usize> {
@@ -498,37 +595,83 @@ fn board_find(m: &slint::VecModel<BoardCard>, id: &str) -> Option<usize> {
 }
 
 fn board_remove(m: &slint::VecModel<BoardCard>, id: &str) {
-    if let Some(i) = board_find(m, id) { m.remove(i); }
+    if let Some(i) = board_find(m, id) {
+        m.remove(i);
+    }
 }
 
 fn board_upsert(m: &slint::VecModel<BoardCard>, card: BoardCard) {
     match board_find(m, &card.id) {
         Some(i) => m.set_row_data(i, card),
-        None    => m.push(card),
+        None => m.push(card),
     }
 }
 
-fn board_card(id: &str, title: String, subtitle: String, badge: &str, c: slint::Color) -> BoardCard {
-    BoardCard { id: id.into(), title: title.into(), subtitle: subtitle.into(), badge: badge.into(), accent: c }
+fn board_card(
+    id: &str,
+    title: String,
+    subtitle: String,
+    badge: &str,
+    c: slint::Color,
+) -> BoardCard {
+    BoardCard {
+        id: id.into(),
+        title: title.into(),
+        subtitle: subtitle.into(),
+        badge: badge.into(),
+        accent: c,
+    }
 }
 
 /// Upsert the single "Active" card (the current turn) with a fresh subtitle.
 fn board_active(subtitle: &str) {
-    board_with(|bm| board_upsert(&bm.active,
-        board_card("turn", "Agent turn".into(), subtitle.into(), "RUN", board_color(96, 165, 250))));
+    board_with(|bm| {
+        board_upsert(
+            &bm.active,
+            board_card(
+                "turn",
+                "Agent turn".into(),
+                subtitle.into(),
+                "RUN",
+                board_color(96, 165, 250),
+            ),
+        )
+    });
 }
 
 fn board_add_blocked(call_id: &str, tool: &str, preview: &str) {
-    board_with(|bm| board_upsert(&bm.blocked,
-        board_card(call_id, format!("approve: {tool}"), preview.into(), "ASK", board_color(251, 191, 36))));
+    board_with(|bm| {
+        board_upsert(
+            &bm.blocked,
+            board_card(
+                call_id,
+                format!("approve: {tool}"),
+                preview.into(),
+                "ASK",
+                board_color(251, 191, 36),
+            ),
+        )
+    });
 }
 
-fn board_clear_blocked(call_id: &str) { board_with(|bm| board_remove(&bm.blocked, call_id)); }
+fn board_clear_blocked(call_id: &str) {
+    board_with(|bm| board_remove(&bm.blocked, call_id));
+}
 
 fn board_add_subagent(session: u64, prompt: &str) {
     let sub: String = prompt.chars().take(80).collect();
-    board_with(|bm| board_upsert(&bm.subagents,
-        board_card(&format!("sub{session}"), format!("Sub-agent {session}"), sub, "SUB", board_color(167, 139, 250))));
+    board_with(|bm| {
+        board_upsert(
+            &bm.subagents,
+            board_card(
+                &format!("sub{session}"),
+                format!("Sub-agent {session}"),
+                sub,
+                "SUB",
+                board_color(167, 139, 250),
+            ),
+        )
+    });
 }
 
 fn board_remove_subagent(session: u64) {
@@ -537,21 +680,34 @@ fn board_remove_subagent(session: u64) {
 
 fn board_push_recent(title: String, subtitle: String, badge: &str, c: slint::Color) {
     board_with(|bm| {
-        bm.recent.insert(0, board_card("", title, subtitle, badge, c));
-        while bm.recent.row_count() > BOARD_RECENT_CAP { bm.recent.remove(bm.recent.row_count() - 1); }
+        bm.recent
+            .insert(0, board_card("", title, subtitle, badge, c));
+        while bm.recent.row_count() > BOARD_RECENT_CAP {
+            bm.recent.remove(bm.recent.row_count() - 1);
+        }
     });
 }
 
 /// Upsert an autonomous goal's card in the GOALS column (keyed by goal id, so the
 /// card updates in place through Acting → Done/Failed).
 fn board_goal(id: u64, title: String, subtitle: String, badge: &str, c: slint::Color) {
-    board_with(|bm| board_upsert(&bm.goals, board_card(&format!("goal{id}"), title, subtitle, badge, c)));
+    board_with(|bm| {
+        board_upsert(
+            &bm.goals,
+            board_card(&format!("goal{id}"), title, subtitle, badge, c),
+        )
+    });
 }
 
 /// Upsert a fanned-out worker's card in the WORKERS column (keyed by worker id,
 /// so the card updates in place through Queued → Running → Done/Parked/Failed).
 fn board_worker(id: u64, title: String, subtitle: String, badge: &str, c: slint::Color) {
-    board_with(|bm| board_upsert(&bm.workers, board_card(&format!("worker{id}"), title, subtitle, badge, c)));
+    board_with(|bm| {
+        board_upsert(
+            &bm.workers,
+            board_card(&format!("worker{id}"), title, subtitle, badge, c),
+        )
+    });
 }
 
 // Per-batch approval digests (W1d, the digest principle): N workers awaiting
@@ -567,18 +723,30 @@ fn board_worker_approval(batch: u64, worker: u64, awaiting: bool) {
     WORKER_APPR.with(|m| {
         let mut m = m.borrow_mut();
         let set = m.entry(batch).or_default();
-        if awaiting { set.insert(worker); } else { set.remove(&worker); }
+        if awaiting {
+            set.insert(worker);
+        } else {
+            set.remove(&worker);
+        }
         let n = set.len();
-        if n == 0 { m.remove(&batch); }
+        if n == 0 {
+            m.remove(&batch);
+        }
         board_with(|bm| {
             let key = format!("batchappr{batch}");
             if n == 0 {
                 board_remove(&bm.blocked, &key);
             } else {
-                board_upsert(&bm.blocked, board_card(&key,
-                    format!("Batch {batch} workers"),
-                    format!("{n} approval{} pending", if n == 1 { "" } else { "s" }),
-                    "BATCH", board_color(251, 191, 36)));
+                board_upsert(
+                    &bm.blocked,
+                    board_card(
+                        &key,
+                        format!("Batch {batch} workers"),
+                        format!("{n} approval{} pending", if n == 1 { "" } else { "s" }),
+                        "BATCH",
+                        board_color(251, 191, 36),
+                    ),
+                );
             }
         });
     });
@@ -595,13 +763,24 @@ fn board_turn_done() {
         board_remove(&bm.active, "turn");
         let mut i = 0;
         while i < bm.blocked.row_count() {
-            let keep = bm.blocked.row_data(i)
+            let keep = bm
+                .blocked
+                .row_data(i)
                 .map(|c| c.id.starts_with("batchappr"))
                 .unwrap_or(false);
-            if keep { i += 1; } else { bm.blocked.remove(i); }
+            if keep {
+                i += 1;
+            } else {
+                bm.blocked.remove(i);
+            }
         }
     });
-    board_push_recent("Turn complete".into(), String::new(), "DONE", board_color(148, 163, 184));
+    board_push_recent(
+        "Turn complete".into(),
+        String::new(),
+        "DONE",
+        board_color(148, 163, 184),
+    );
 }
 
 fn kind_from_ordinal(o: i32) -> AppKind {
@@ -667,11 +846,18 @@ fn kind_ordinal(k: AppKind) -> i32 {
 }
 
 fn kind_slug(k: AppKind) -> &'static str {
-    APP_TABLE.iter().find(|(kk, _)| *kk == k).map(|(_, s)| *s).unwrap_or("chat")
+    APP_TABLE
+        .iter()
+        .find(|(kk, _)| *kk == k)
+        .map(|(_, s)| *s)
+        .unwrap_or("chat")
 }
 
 fn kind_from_slug(s: &str) -> Option<AppKind> {
-    APP_TABLE.iter().find(|(_, sl)| *sl == s.trim()).map(|(k, _)| *k)
+    APP_TABLE
+        .iter()
+        .find(|(_, sl)| *sl == s.trim())
+        .map(|(k, _)| *k)
 }
 
 fn ui_latch_bit(k: AppKind) -> u32 {
@@ -721,7 +907,8 @@ fn arrange_rects(layout: &str, n: usize, area_w: f32, area_h: f32) -> Vec<(f32, 
             let side_h = (ah - g * (side_n as f32 - 1.0)) / side_n as f32;
             let mut rects = vec![(g, g, main_w, ah)];
             let side_x = g + main_w + g;
-            rects.extend((0..side_n).map(|i| (side_x, g + i as f32 * (side_h + g), side_w, side_h)));
+            rects
+                .extend((0..side_n).map(|i| (side_x, g + i as f32 * (side_h + g), side_w, side_h)));
             rects
         }
         "grid" => {
@@ -821,7 +1008,8 @@ static CURRENT_PERSONA: std::sync::OnceLock<std::sync::Mutex<String>> = std::syn
 
 /// The active persona slug (defaults to "apex" before any persona is applied).
 fn current_persona_slug() -> String {
-    CURRENT_PERSONA.get()
+    CURRENT_PERSONA
+        .get()
         .and_then(|m| m.lock().ok().map(|s| s.clone()))
         .unwrap_or_else(|| "apex".into())
 }
@@ -830,7 +1018,9 @@ fn current_persona_slug() -> String {
 /// before connect — the connect path re-sends `current_persona_slug()` anyway).
 fn update_persona_voice(slug: &str) {
     let cell = CURRENT_PERSONA.get_or_init(|| std::sync::Mutex::new("apex".into()));
-    if let Ok(mut s) = cell.lock() { *s = slug.to_string(); }
+    if let Ok(mut s) = cell.lock() {
+        *s = slug.to_string();
+    }
     if let Some(tx) = WS_TX.get() {
         let _ = tx.send(serde_json::json!({ "type": "set_persona", "persona": slug }).to_string());
     }
@@ -842,7 +1032,11 @@ fn apply_persona(ui: &AppWindow, p: Persona, persist: bool) {
     // tier-2). Runs at boot (persisted persona) + on every live switch.
     update_persona_voice(persona_slug(p));
     ui.global::<Palette>().set_theme(persona_theme(p));
-    let mode = if is_femtovg() { ShellMode::Focus } else { persona_default_mode(p) };
+    let mode = if is_femtovg() {
+        ShellMode::Focus
+    } else {
+        persona_default_mode(p)
+    };
     ui.set_shell_mode(mode);
     if persist {
         if let Err(e) = persist_persona(p) {
@@ -856,9 +1050,14 @@ fn persona_config_path() -> std::path::PathBuf {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
-            format!("{}/.config", std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+            format!(
+                "{}/.config",
+                std::env::var("HOME").unwrap_or_else(|_| ".".into())
+            )
         });
-    std::path::PathBuf::from(base).join("apexos-rs").join("persona")
+    std::path::PathBuf::from(base)
+        .join("apexos-rs")
+        .join("persona")
 }
 
 fn persist_persona(p: Persona) -> std::io::Result<()> {
@@ -928,7 +1127,13 @@ fn geom_load() {
 /// Upsert one app's shape. No-op (no dirty mark) when unchanged, so idle
 /// pointer traffic never schedules a write.
 fn geom_note(kind: AppKind, x: f32, y: f32, w: f32, h: f32, maximized: bool) {
-    let rec = GeomRec { x, y, w, h, maximized };
+    let rec = GeomRec {
+        x,
+        y,
+        w,
+        h,
+        maximized,
+    };
     GEOM_STORE.with(|s| {
         let mut map = s.borrow_mut();
         let slug = kind_slug(kind);
@@ -982,8 +1187,14 @@ fn geom_flush_if_dirty() {
 /// Trigger vocabulary. Mirrors apexos-tools `UI_REFLEX_TRIGGERS` — every entry
 /// is a global event type this file's `dispatch_event` receives.
 const REFLEX_TRIGGERS: &[&str] = &[
-    "sensor_alert", "wake_triggered", "mesh_message", "mesh_node_status",
-    "goal_state_changed", "council_started", "evolution_proposed", "error",
+    "sensor_alert",
+    "wake_triggered",
+    "mesh_message",
+    "mesh_node_status",
+    "goal_state_changed",
+    "council_started",
+    "evolution_proposed",
+    "error",
 ];
 /// Action vocabulary. Mirrors apexos-tools `UI_REFLEX_ACTIONS`.
 const REFLEX_ACTIONS: &[&str] = &["open", "focus", "close"];
@@ -1087,7 +1298,10 @@ fn apply_ui_reflex(_ui: &AppWindow, args: &serde_json::Value) {
         let removed = REFLEXES.with(|r| reflex_table_remove(&mut r.borrow_mut(), on, app));
         if removed {
             reflex_save();
-            notify(ToastKind::Info, format!("⚡ APEX removed a reflex: {on} → {app}"));
+            notify(
+                ToastKind::Info,
+                format!("⚡ APEX removed a reflex: {on} → {app}"),
+            );
         }
         return;
     }
@@ -1110,7 +1324,9 @@ fn apply_ui_reflex(_ui: &AppWindow, args: &serde_json::Value) {
 /// Cooldown is consumed per attempt (a latch-suppressed open doesn't retry on
 /// every event of a burst); `fires` counts only actual applies. Slint thread.
 fn reflex_fire(ui: &AppWindow, trigger: &str) {
-    let Some(model) = WINDOWS.with(|w| w.borrow().clone()) else { return };
+    let Some(model) = WINDOWS.with(|w| w.borrow().clone()) else {
+        return;
+    };
     // Collect due rules first — never hold the table borrow across apply calls
     // (they notify → touch other thread-local models).
     let due: Vec<(String, String)> = REFLEXES.with(|r| {
@@ -1129,14 +1345,24 @@ fn reflex_fire(ui: &AppWindow, trigger: &str) {
     });
     let mut applied: Vec<(String, String)> = Vec::new();
     for (action, app) in due {
-        let Some(kind) = kind_from_slug(&app) else { continue };
+        let Some(kind) = kind_from_slug(&app) else {
+            continue;
+        };
         let did = match action.as_str() {
             // Latch-aware, no built-in toast — the reflex attribution below
             // names the trigger instead.
             "open" => agent_open_window(ui, &model, kind, false),
             "focus" | "close" => {
                 let existed = wm_index_by_kind(&model, kind).is_some();
-                apply_ui_verb(ui, if action == "focus" { "ui_focus" } else { "ui_close" }, &app);
+                apply_ui_verb(
+                    ui,
+                    if action == "focus" {
+                        "ui_focus"
+                    } else {
+                        "ui_close"
+                    },
+                    &app,
+                );
                 existed
             }
             _ => false,
@@ -1181,8 +1407,8 @@ fn seed_windows_when_area_live(
     tries: u32,
 ) {
     let Some(ui) = uw.upgrade() else { return };
-    let live = ui.get_desktop_area_w() >= GEOM_AREA_LIVE_W
-        && ui.get_desktop_area_h() >= GEOM_AREA_LIVE_H;
+    let live =
+        ui.get_desktop_area_w() >= GEOM_AREA_LIVE_W && ui.get_desktop_area_h() >= GEOM_AREA_LIVE_H;
     if !live && tries < 40 {
         slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
             seed_windows_when_area_live(uw, w, tries + 1);
@@ -1231,24 +1457,73 @@ fn persona_rgb(hex: u32) -> slint::Color {
 
 // The persona catalogue — backs the first-boot wizard + the picker tiles.
 fn build_persona_defs() -> Vec<PersonaDef> {
-    let row = |id: i32, name: &str, title: &str, tagline: &str, glyph: &str, swatch: u32, bg: u32| {
-        PersonaDef {
-            id,
-            name: name.into(),
-            title: title.into(),
-            tagline: tagline.into(),
-            glyph: glyph.into(),
-            swatch: persona_rgb(swatch),
-            swatch_bg: persona_rgb(bg),
-        }
-    };
+    let row =
+        |id: i32, name: &str, title: &str, tagline: &str, glyph: &str, swatch: u32, bg: u32| {
+            PersonaDef {
+                id,
+                name: name.into(),
+                title: title.into(),
+                tagline: tagline.into(),
+                glyph: glyph.into(),
+                swatch: persona_rgb(swatch),
+                swatch_bg: persona_rgb(bg),
+            }
+        };
     vec![
-        row(0, "Apex", "DEVELOPER", "Terse and technical — every surface exposed.", "⬢", 0x39ff14, 0x0d0f18),
-        row(1, "Simple", "WARM", "Big text, plain language, voice-friendly.", "☺", 0x007aff, 0xf5f5f7),
-        row(2, "Ubuntu", "BALANCED", "A familiar Linux desktop with moderate detail.", "◆", 0xe95420, 0x2c001e),
-        row(3, "Classic", "GUIDED", "Friendly and guided — classic Windows affordances.", "▣", 0x0078d4, 0x0b1a2e),
-        row(4, "HUD", "TECH KID", "Telemetry-rich and fast — shows the reasoning.", "⬡", 0x00d4ff, 0x000a14),
-        row(5, "Aurum", "MEMORY", "Gold dashboard skin for the cerebro mind.", "⚗", 0xd4a017, 0x1a0f00),
+        row(
+            0,
+            "Apex",
+            "DEVELOPER",
+            "Terse and technical — every surface exposed.",
+            "⬢",
+            0x39ff14,
+            0x0d0f18,
+        ),
+        row(
+            1,
+            "Simple",
+            "WARM",
+            "Big text, plain language, voice-friendly.",
+            "☺",
+            0x007aff,
+            0xf5f5f7,
+        ),
+        row(
+            2,
+            "Ubuntu",
+            "BALANCED",
+            "A familiar Linux desktop with moderate detail.",
+            "◆",
+            0xe95420,
+            0x2c001e,
+        ),
+        row(
+            3,
+            "Classic",
+            "GUIDED",
+            "Friendly and guided — classic Windows affordances.",
+            "▣",
+            0x0078d4,
+            0x0b1a2e,
+        ),
+        row(
+            4,
+            "HUD",
+            "TECH KID",
+            "Telemetry-rich and fast — shows the reasoning.",
+            "⬡",
+            0x00d4ff,
+            0x000a14,
+        ),
+        row(
+            5,
+            "Aurum",
+            "MEMORY",
+            "Gold dashboard skin for the cerebro mind.",
+            "⚗",
+            0xd4a017,
+            0x1a0f00,
+        ),
     ]
 }
 
@@ -1322,15 +1597,15 @@ fn default_geom(kind: AppKind, n: i32) -> (f32, f32, f32, f32) {
 /// Plain (Send) render plan built off the Slint thread; the invoke closure turns
 /// the tuples into ReaderBlock/ReaderLink on the Slint thread.
 struct OccipitalRender {
-    mode:        String,   // page|results|recall|dom|click|submit|distill|related
-    title:       String,
-    url:         String,
-    meta:        String,
-    badge:       String,   // cache|live|""
-    blocks:      Vec<(String, String, i32)>,             // kind, text, depth
-    links:       Vec<(String, String, String, String)>,  // label, url, detail, badge
+    mode: String, // page|results|recall|dom|click|submit|distill|related
+    title: String,
+    url: String,
+    meta: String,
+    badge: String,                                // cache|live|""
+    blocks: Vec<(String, String, i32)>,           // kind, text, depth
+    links: Vec<(String, String, String, String)>, // label, url, detail, badge
     crumb_label: String,
-    crumb_url:   String,
+    crumb_url: String,
 }
 
 /// Recover an Occipital payload (an object with a known reader `kind`) from a
@@ -1345,7 +1620,9 @@ fn occipital_payload(content: &Value) -> Option<Value> {
     fn is_occipital(v: &Value) -> bool {
         matches!(
             v.get("kind").and_then(|k| k.as_str()),
-            Some("page" | "results" | "recall" | "dom" | "click" | "submit" | "distill" | "related")
+            Some(
+                "page" | "results" | "recall" | "dom" | "click" | "submit" | "distill" | "related"
+            )
         )
     }
     if is_occipital(content) {
@@ -1443,16 +1720,30 @@ fn build_mandala_rows(p: &Value) -> (String, Vec<(String, i32, String, String)>)
         }
         rows.push((head, 0, state, "mandala".into()));
         if let Some(obj) = m["objective"].as_str() {
-            rows.push((format!("◦ {}", obj.chars().take(110).collect::<String>()), 1, String::new(), "note".into()));
+            rows.push((
+                format!("◦ {}", obj.chars().take(110).collect::<String>()),
+                1,
+                String::new(),
+                "note".into(),
+            ));
         }
         if let Some(census) = m["census"].as_object() {
             if !census.is_empty() {
-                let line = census.iter().map(|(k, v)| format!("{k}×{v}")).collect::<Vec<_>>().join("  ");
+                let line = census
+                    .iter()
+                    .map(|(k, v)| format!("{k}×{v}"))
+                    .collect::<Vec<_>>()
+                    .join("  ");
                 rows.push((format!("census {line}"), 1, String::new(), "note".into()));
             }
         }
         if let Some(s) = m["orbit_synthesis"].as_str() {
-            rows.push((format!("council: {}", s.chars().take(140).collect::<String>()), 1, "orbit".into(), "note".into()));
+            rows.push((
+                format!("council: {}", s.chars().take(140).collect::<String>()),
+                1,
+                "orbit".into(),
+                "note".into(),
+            ));
         }
         for c in m["cells"].as_array().unwrap_or(&empty) {
             let addr = c["addr"].as_str().unwrap_or("?");
@@ -1471,7 +1762,11 @@ fn build_mandala_rows(p: &Value) -> (String, Vec<(String, i32, String, String)>)
             }
             if let Some(hist) = c["measure_history"].as_array() {
                 if !hist.is_empty() {
-                    let tail: Vec<String> = hist.iter().filter_map(|v| v.as_u64()).map(|n| n.to_string()).collect();
+                    let tail: Vec<String> = hist
+                        .iter()
+                        .filter_map(|v| v.as_u64())
+                        .map(|n| n.to_string())
+                        .collect();
                     line.push_str(&format!(" · m {}", tail.join("→")));
                 }
             }
@@ -1486,14 +1781,22 @@ fn build_mandala_rows(p: &Value) -> (String, Vec<(String, i32, String, String)>)
             if let Some(rp) = c["reparented_to"].as_str() {
                 line.push_str(&format!(" · ⤴ {rp}"));
             }
-            let kind = if matches!(form, "gate" | "diamond" | "forge" | "mandala") { "gate" } else { "cell" };
+            let kind = if matches!(form, "gate" | "diamond" | "forge" | "mandala") {
+                "gate"
+            } else {
+                "cell"
+            };
             rows.push((line, depth, cstate, kind.into()));
         }
     }
     let meta = if mandalas.is_empty() {
         String::new()
     } else {
-        format!("{} mandala(s) · {} open cell(s)", mandalas.len(), open_total)
+        format!(
+            "{} mandala(s) · {} open cell(s)",
+            mandalas.len(),
+            open_total
+        )
     };
     (meta, rows)
 }
@@ -1532,7 +1835,9 @@ fn strip_inline_md(s: &str) -> String {
     fn take_until(chars: &mut std::iter::Peekable<std::str::Chars>, end: char) -> String {
         let mut out = String::new();
         for c in chars.by_ref() {
-            if c == end { break; }
+            if c == end {
+                break;
+            }
             out.push(c);
         }
         out
@@ -1541,7 +1846,9 @@ fn strip_inline_md(s: &str) -> String {
         if chars.peek() == Some(&'(') {
             chars.next();
             for c in chars.by_ref() {
-                if c == ')' { break; }
+                if c == ')' {
+                    break;
+                }
             }
         }
     }
@@ -1549,13 +1856,20 @@ fn strip_inline_md(s: &str) -> String {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' => { if let Some(n) = chars.next() { out.push(n); } }
+            '\\' => {
+                if let Some(n) = chars.next() {
+                    out.push(n);
+                }
+            }
             '`' | '*' => {}
             '!' if chars.peek() == Some(&'[') => {
                 chars.next();
                 let alt = take_until(&mut chars, ']');
                 skip_paren(&mut chars);
-                if !alt.is_empty() { out.push_str("🖼 "); out.push_str(&alt); }
+                if !alt.is_empty() {
+                    out.push_str("🖼 ");
+                    out.push_str(&alt);
+                }
             }
             '[' => {
                 let text = take_until(&mut chars, ']');
@@ -1563,7 +1877,9 @@ fn strip_inline_md(s: &str) -> String {
                     skip_paren(&mut chars);
                     out.push_str(&text);
                 } else {
-                    out.push('['); out.push_str(&text); out.push(']');
+                    out.push('[');
+                    out.push_str(&text);
+                    out.push(']');
                 }
             }
             _ => out.push(c),
@@ -1601,7 +1917,11 @@ fn parse_reader_markdown(md: &str) -> Vec<(String, String, i32)> {
         if in_code {
             if lead.starts_with("```") {
                 let body = code.trim_end().to_string();
-                let body = if body.len() > 4000 { format!("{}…", &body[..4000]) } else { body };
+                let body = if body.len() > 4000 {
+                    format!("{}…", &body[..4000])
+                } else {
+                    body
+                };
                 blocks.push(("code".into(), body, 0));
                 code.clear();
                 in_code = false;
@@ -1635,7 +1955,9 @@ fn parse_reader_markdown(md: &str) -> Vec<(String, String, i32)> {
             flush_para(&mut para, &mut blocks);
             blocks.push(("quote".into(), strip_inline_md(rest.trim()), 0));
         } else {
-            if !para.is_empty() { para.push(' '); }
+            if !para.is_empty() {
+                para.push(' ');
+            }
             para.push_str(lead);
         }
     }
@@ -1657,7 +1979,10 @@ fn bullet_rest(lead: &str) -> Option<&str> {
 }
 
 fn json_str(v: &Value, key: &str) -> String {
-    v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Trim a breadcrumb label to a chip-friendly length (char-safe).
@@ -2194,7 +2519,11 @@ fn apply_occipital_render(ui: &AppWindow, r: OccipitalRender) {
     let blocks: Vec<ReaderBlock> = r
         .blocks
         .into_iter()
-        .map(|(kind, text, depth)| ReaderBlock { kind: kind.into(), text: text.into(), depth })
+        .map(|(kind, text, depth)| ReaderBlock {
+            kind: kind.into(),
+            text: text.into(),
+            depth,
+        })
         .collect();
     let links: Vec<ReaderLink> = r
         .links
@@ -2407,7 +2736,11 @@ fn wm_refocus_top(ui: &AppWindow, model: &Rc<slint::VecModel<WindowDesc>>) {
     ui.set_focused_id(0);
 }
 
-fn wm_update_row(model: &Rc<slint::VecModel<WindowDesc>>, id: i32, f: impl FnOnce(&mut WindowDesc)) {
+fn wm_update_row(
+    model: &Rc<slint::VecModel<WindowDesc>>,
+    id: i32,
+    f: impl FnOnce(&mut WindowDesc),
+) {
     if let Some(i) = wm_index_by_id(model, id) {
         if let Some(mut d) = model.row_data(i) {
             f(&mut d);
@@ -2434,8 +2767,7 @@ fn wm_launch(ui: &AppWindow, model: &Rc<slint::VecModel<WindowDesc>>, kind: AppK
     // (clamped to the live desktop area); first-ever opens cascade as always.
     let (x, y, w, h, maximized) = match geom_lookup(kind) {
         Some(rec) => {
-            let (x, y, w, h) =
-                restore_geom(rec, ui.get_desktop_area_w(), ui.get_desktop_area_h());
+            let (x, y, w, h) = restore_geom(rec, ui.get_desktop_area_w(), ui.get_desktop_area_h());
             (x, y, w, h, rec.maximized)
         }
         None => {
@@ -2489,14 +2821,21 @@ fn agent_open_window(
         AGENT_OPENED.with(|m| m.set(m.get() | bit));
     }
     if !existed && toast {
-        notify(ToastKind::Info, format!("🪟 APEX opened {}", kind_title(kind)));
+        notify(
+            ToastKind::Info,
+            format!("🪟 APEX opened {}", kind_title(kind)),
+        );
     }
     true
 }
 
 fn apply_ui_verb(ui: &AppWindow, verb: &str, app: &str) {
-    let Some(kind) = kind_from_slug(app) else { return };
-    let Some(model) = WINDOWS.with(|w| w.borrow().clone()) else { return };
+    let Some(kind) = kind_from_slug(app) else {
+        return;
+    };
+    let Some(model) = WINDOWS.with(|w| w.borrow().clone()) else {
+        return;
+    };
     let bit = ui_latch_bit(kind);
     match verb {
         "ui_open" => {
@@ -2548,7 +2887,9 @@ fn apply_ui_arrange(ui: &AppWindow, layout: &str, apps: &[String]) {
     if ui.get_shell_mode() != ShellMode::Desktop {
         return;
     }
-    let Some(model) = WINDOWS.with(|w| w.borrow().clone()) else { return };
+    let Some(model) = WINDOWS.with(|w| w.borrow().clone()) else {
+        return;
+    };
 
     // Resolve participants in priority order (first = main).
     let mut kinds: Vec<AppKind> = Vec::new();
@@ -2567,7 +2908,9 @@ fn apply_ui_arrange(ui: &AppWindow, layout: &str, apps: &[String]) {
             if kinds.len() >= cap {
                 break; // don't open windows that couldn't participate anyway
             }
-            let Some(k) = kind_from_slug(slug) else { continue };
+            let Some(k) = kind_from_slug(slug) else {
+                continue;
+            };
             if kinds.contains(&k) {
                 continue;
             }
@@ -2576,7 +2919,9 @@ fn apply_ui_arrange(ui: &AppWindow, layout: &str, apps: &[String]) {
             }
         }
     }
-    let Some(&main_kind) = kinds.first() else { return };
+    let Some(&main_kind) = kinds.first() else {
+        return;
+    };
 
     let rects = arrange_rects(
         layout,
@@ -2593,8 +2938,12 @@ fn apply_ui_arrange(ui: &AppWindow, layout: &str, apps: &[String]) {
     // set, and fighting the hand is the one thing an adaptation must never do.
     let dragging = ui.global::<WmState>().get_dragging_id();
     for (i, kind) in kinds.iter().enumerate() {
-        let Some(row) = wm_index_by_kind(&model, *kind) else { continue };
-        let Some(id) = model.row_data(row).map(|d| d.id) else { continue };
+        let Some(row) = wm_index_by_kind(&model, *kind) else {
+            continue;
+        };
+        let Some(id) = model.row_data(row).map(|d| d.id) else {
+            continue;
+        };
         if id == dragging {
             continue;
         }
@@ -2629,7 +2978,10 @@ fn apply_ui_arrange(ui: &AppWindow, layout: &str, apps: &[String]) {
             wm_focus(ui, &model, id);
         }
     }
-    notify(ToastKind::Info, format!("🪟 APEX arranged the desktop ({layout})"));
+    notify(
+        ToastKind::Info,
+        format!("🪟 APEX arranged the desktop ({layout})"),
+    );
 }
 
 /// Apply `ui_theme` (adaptive UI A2): switch the persona skin through the
@@ -2639,7 +2991,9 @@ fn apply_ui_arrange(ui: &AppWindow, layout: &str, apps: &[String]) {
 /// — the conversational yes is the confirmation) lives soul-side. Slint
 /// thread only.
 fn apply_ui_theme(ui: &AppWindow, persona: &str) {
-    let Some(p) = persona_from_slug(persona) else { return };
+    let Some(p) = persona_from_slug(persona) else {
+        return;
+    };
     apply_persona(ui, p, true);
     notify(
         ToastKind::Info,
@@ -2673,34 +3027,51 @@ fn strip_ansi(input: &str) -> String {
                 Some('[') => {
                     while let Some(&n) = chars.peek() {
                         chars.next();
-                        if ('@'..='~').contains(&n) { break; }
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
                     }
                 }
                 // OSC: consume until BEL or ST (ESC \)
                 Some(']') => {
                     while let Some(&n) = chars.peek() {
                         chars.next();
-                        if n == '\u{07}' { break; }
+                        if n == '\u{07}' {
+                            break;
+                        }
                         if n == '\u{1b}' {
-                            if chars.peek() == Some(&'\\') { chars.next(); }
+                            if chars.peek() == Some(&'\\') {
+                                chars.next();
+                            }
                             break;
                         }
                     }
                 }
                 // Charset designation (ESC( / ESC) ) — drop the one trailing byte.
-                Some('(') | Some(')') => { chars.next(); }
+                Some('(') | Some(')') => {
+                    chars.next();
+                }
                 // Any other single-char escape: the following char is already consumed.
                 _ => {}
             },
             '\r' | '\u{07}' => {} // carriage return / bell — meaningless without a grid
-            '\n' => { out.push('\n'); col = 0; }
-            '\t' => { // expand to the next 8-col tab stop (raw \t renders as a box)
+            '\n' => {
+                out.push('\n');
+                col = 0;
+            }
+            '\t' => {
+                // expand to the next 8-col tab stop (raw \t renders as a box)
                 let spaces = 8 - (col % 8);
-                for _ in 0..spaces { out.push(' '); }
+                for _ in 0..spaces {
+                    out.push(' ');
+                }
                 col += spaces;
             }
             c if (c as u32) < 0x20 => {} // other C0 control chars
-            c => { out.push(c); col += 1; }
+            c => {
+                out.push(c);
+                col += 1;
+            }
         }
     }
     out
@@ -2790,8 +3161,12 @@ fn start_terminal(rt: &tokio::runtime::Handle, url: &str, ui_weak: slint::Weak<A
 /// palette (indexed by `idx`) when a council agent supplies no colour.
 fn council_accent(hex: Option<&str>, idx: usize) -> slint::Color {
     const FALLBACK: [(u8, u8, u8); 6] = [
-        (0x00, 0xd4, 0xff), (0xd7, 0x77, 0x57), (0xff, 0xc1, 0x07),
-        (0x82, 0x7d, 0xbd), (0x4a, 0xde, 0x80), (0xf4, 0x72, 0xb6),
+        (0x00, 0xd4, 0xff),
+        (0xd7, 0x77, 0x57),
+        (0xff, 0xc1, 0x07),
+        (0x82, 0x7d, 0xbd),
+        (0x4a, 0xde, 0x80),
+        (0xf4, 0x72, 0xb6),
     ];
     if let Some(h) = hex {
         let h = h.trim_start_matches('#');
@@ -2825,7 +3200,8 @@ fn council_update(id: &str, f: impl FnOnce(&mut CouncilAgent)) {
 /// Nudge the chat ScrollView to the bottom by bumping the AgentBridge tick.
 fn bump_scroll(ui: &AppWindow) {
     let t = ui.global::<AgentBridge>().get_chat_scroll_tick();
-    ui.global::<AgentBridge>().set_chat_scroll_tick(t.wrapping_add(1));
+    ui.global::<AgentBridge>()
+        .set_chat_scroll_tick(t.wrapping_add(1));
 }
 
 fn push_message(item: MessageItem) {
@@ -2981,13 +3357,16 @@ fn replace_sessions(items: Vec<SessionItem>) {
 /// (reads the SESSIONS thread-local) — call from a callback handler.
 fn selected_session_ids() -> Vec<u64> {
     SESSIONS.with(|s| {
-        s.borrow().as_ref().map(|m| {
-            (0..m.row_count())
-                .filter_map(|i| m.row_data(i))
-                .filter(|it| it.selected)
-                .map(|it| it.session_id as u64)
-                .collect()
-        }).unwrap_or_default()
+        s.borrow()
+            .as_ref()
+            .map(|m| {
+                (0..m.row_count())
+                    .filter_map(|i| m.row_data(i))
+                    .filter(|it| it.selected)
+                    .map(|it| it.session_id as u64)
+                    .collect()
+            })
+            .unwrap_or_default()
     })
 }
 
@@ -2997,7 +3376,10 @@ fn clear_session_selection() {
         if let Some(m) = s.borrow().as_ref() {
             for i in 0..m.row_count() {
                 if let Some(mut it) = m.row_data(i) {
-                    if it.selected { it.selected = false; m.set_row_data(i, it); }
+                    if it.selected {
+                        it.selected = false;
+                        m.set_row_data(i, it);
+                    }
                 }
             }
         }
@@ -3129,10 +3511,15 @@ fn inbox_upsert(from: String, session: i32, preview: String) {
         INBOX.with(|m| {
             if let Some(model) = m.borrow().as_ref() {
                 let existing = (0..model.row_count()).find(|&i| {
-                    model.row_data(i).map(|t| t.node_id.as_str() == from).unwrap_or(false)
+                    model
+                        .row_data(i)
+                        .map(|t| t.node_id.as_str() == from)
+                        .unwrap_or(false)
                 });
-                let prior_unread =
-                    existing.and_then(|i| model.row_data(i)).map(|t| t.unread).unwrap_or(0);
+                let prior_unread = existing
+                    .and_then(|i| model.row_data(i))
+                    .map(|t| t.unread)
+                    .unwrap_or(0);
                 if let Some(i) = existing {
                     model.remove(i);
                 }
@@ -3296,15 +3683,17 @@ fn replace_drive_candidates(items: Vec<UsbCandidate>) {
 
 /// Icon for an Explorer entry — directory or file-by-extension.
 fn explorer_glyph(is_dir: bool, ext: &str) -> &'static str {
-    if is_dir { return "📁"; }
+    if is_dir {
+        return "📁";
+    }
     match ext {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => "🖼",
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac"  => "🎵",
-        "md" | "txt" | "log"                            => "📄",
+        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" => "🎵",
+        "md" | "txt" | "log" => "📄",
         "json" | "toml" | "yaml" | "yml" | "rs" | "py" | "js" | "sh" | "css" | "html" => "⚙",
-        "pdf"                                           => "📕",
-        "zip" | "gz" | "tar" | "xz"                     => "🗜",
-        _                                               => "📄",
+        "pdf" => "📕",
+        "zip" | "gz" | "tar" | "xz" => "🗜",
+        _ => "📄",
     }
 }
 
@@ -3322,11 +3711,13 @@ fn sketch_begin_stroke(x: f32, y: f32) {
     let width_idx = SKETCH_WIDTH.with(|c| c.get());
     let hex = sketch_hex(color_idx).to_string();
     let width = sketch_width_px(width_idx);
-    SKETCH_DATA.with(|d| d.borrow_mut().push(StrokeData {
-        color_hex: hex,
-        width,
-        points: vec![(x, y)],
-    }));
+    SKETCH_DATA.with(|d| {
+        d.borrow_mut().push(StrokeData {
+            color_hex: hex,
+            width,
+            points: vec![(x, y)],
+        })
+    });
     SKETCH_STROKES.with(|m| {
         if let Some(model) = m.borrow().as_ref() {
             model.push(SketchStroke {
@@ -3341,7 +3732,9 @@ fn sketch_begin_stroke(x: f32, y: f32) {
 /// Extend the in-progress stroke to (x, y).
 fn sketch_extend_stroke(x: f32, y: f32) {
     SKETCH_DATA.with(|d| {
-        if let Some(s) = d.borrow_mut().last_mut() { s.points.push((x, y)); }
+        if let Some(s) = d.borrow_mut().last_mut() {
+            s.points.push((x, y));
+        }
     });
     SKETCH_STROKES.with(|m| {
         if let Some(model) = m.borrow().as_ref() {
@@ -3360,8 +3753,11 @@ fn sketch_extend_stroke(x: f32, y: f32) {
 fn sketch_points_to_commands(points: &[(f32, f32)]) -> String {
     let mut s = String::new();
     for (i, (x, y)) in points.iter().enumerate() {
-        if i == 0 { s.push_str(&format!("M {x} {y}")); }
-        else      { s.push_str(&format!(" L {x} {y}")); }
+        if i == 0 {
+            s.push_str(&format!("M {x} {y}"));
+        } else {
+            s.push_str(&format!(" L {x} {y}"));
+        }
     }
     s
 }
@@ -3376,10 +3772,12 @@ fn sketch_shape_points(tool: i32, ax: f32, ay: f32, x: f32, y: f32) -> Vec<(f32,
             let (cx, cy) = ((ax + x) / 2.0, (ay + y) / 2.0);
             let (rx, ry) = ((x - ax).abs() / 2.0, (y - ay).abs() / 2.0);
             const N: usize = 48;
-            (0..=N).map(|i| {
-                let t = (i as f32 / N as f32) * std::f32::consts::TAU;
-                (cx + rx * t.cos(), cy + ry * t.sin())
-            }).collect()
+            (0..=N)
+                .map(|i| {
+                    let t = (i as f32 / N as f32) * std::f32::consts::TAU;
+                    (cx + rx * t.cos(), cy + ry * t.sin())
+                })
+                .collect()
         }
         _ => vec![(x, y)],
     }
@@ -3398,7 +3796,9 @@ fn sketch_update_shape(x: f32, y: f32) {
     let points = sketch_shape_points(tool, ax, ay, x, y);
     let commands = sketch_points_to_commands(&points);
     SKETCH_DATA.with(|d| {
-        if let Some(s) = d.borrow_mut().last_mut() { s.points = points; }
+        if let Some(s) = d.borrow_mut().last_mut() {
+            s.points = points;
+        }
     });
     SKETCH_STROKES.with(|m| {
         if let Some(model) = m.borrow().as_ref() {
@@ -3418,7 +3818,9 @@ fn sketch_clear_all() {
     SKETCH_DATA.with(|d| d.borrow_mut().clear());
     SKETCH_STROKES.with(|m| {
         if let Some(model) = m.borrow().as_ref() {
-            while model.row_count() > 0 { model.remove(model.row_count() - 1); }
+            while model.row_count() > 0 {
+                model.remove(model.row_count() - 1);
+            }
         }
     });
 }
@@ -3443,7 +3845,10 @@ fn sketch_payload(width: f32, height: f32) -> Value {
 // "#rrggbb" (or "rrggbb") → slint::Color, falling back to off-white.
 fn hex_to_color(hex: &str) -> slint::Color {
     let h = hex.trim().trim_start_matches('#');
-    let v = u32::from_str_radix(h, 16).ok().filter(|_| h.len() == 6).unwrap_or(0xe6e6eb);
+    let v = u32::from_str_radix(h, 16)
+        .ok()
+        .filter(|_| h.len() == 6)
+        .unwrap_or(0xe6e6eb);
     slint::Color::from_rgb_u8((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
@@ -3469,7 +3874,9 @@ fn read_xy(v: &Value) -> Option<(f32, f32)> {
 // Each stroke is a freehand `points` path or a `shape`+`from`+`to` primitive.
 // Coords are clamped to 0-1; invalid/empty strokes are dropped.
 fn parse_agent_strokes(args: &Value) -> Vec<AgentStroke> {
-    let Some(arr) = args["strokes"].as_array() else { return Vec::new() };
+    let Some(arr) = args["strokes"].as_array() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for s in arr {
         let color = s["color"].as_str().unwrap_or("#e6e6eb").to_string();
@@ -3477,7 +3884,12 @@ fn parse_agent_strokes(args: &Value) -> Vec<AgentStroke> {
         let pts: Vec<(f32, f32)> = if let Some(shape) = s["shape"].as_str() {
             match (read_xy(&s["from"]), read_xy(&s["to"])) {
                 (Some((ax, ay)), Some((bx, by))) => {
-                    let tool = match shape { "line" => 1, "rect" => 2, "ellipse" => 3, _ => 0 };
+                    let tool = match shape {
+                        "line" => 1,
+                        "rect" => 2,
+                        "ellipse" => 3,
+                        _ => 0,
+                    };
                     sketch_shape_points(tool, ax, ay, bx, by)
                 }
                 _ => Vec::new(),
@@ -3487,9 +3899,18 @@ fn parse_agent_strokes(args: &Value) -> Vec<AgentStroke> {
         } else {
             Vec::new()
         };
-        if pts.is_empty() { continue; }
-        let pts = pts.into_iter().map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))).collect();
-        out.push(AgentStroke { points: pts, color_hex: color, width });
+        if pts.is_empty() {
+            continue;
+        }
+        let pts = pts
+            .into_iter()
+            .map(|(x, y)| (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)))
+            .collect();
+        out.push(AgentStroke {
+            points: pts,
+            color_hex: color,
+            width,
+        });
     }
     out
 }
@@ -3507,7 +3928,9 @@ fn reveal_sketchpad(ui: &AppWindow) {
 // so the existing save path persists a USER+AGENT composite). Returns the
 // /api/sketch payload to persist, or None if nothing changed. Slint thread only.
 fn apply_agent_sketch(ui: &AppWindow, clear: bool, strokes: &[AgentStroke]) -> Option<Value> {
-    if clear { sketch_clear_all(); }
+    if clear {
+        sketch_clear_all();
+    }
     let (cw, ch) = SKETCH_CANVAS.with(|c| c.get());
     let (cw, ch) = (cw.max(1.0), ch.max(1.0));
     let mut added = 0;
@@ -3515,19 +3938,27 @@ fn apply_agent_sketch(ui: &AppWindow, clear: bool, strokes: &[AgentStroke]) -> O
         let px: Vec<(f32, f32)> = st.points.iter().map(|(x, y)| (x * cw, y * ch)).collect();
         let commands = sketch_points_to_commands(&px);
         let color = hex_to_color(&st.color_hex);
-        SKETCH_DATA.with(|d| d.borrow_mut().push(StrokeData {
-            color_hex: st.color_hex.clone(),
-            width: st.width,
-            points: px,
-        }));
+        SKETCH_DATA.with(|d| {
+            d.borrow_mut().push(StrokeData {
+                color_hex: st.color_hex.clone(),
+                width: st.width,
+                points: px,
+            })
+        });
         SKETCH_STROKES.with(|m| {
             if let Some(model) = m.borrow().as_ref() {
-                model.push(SketchStroke { commands: commands.into(), color, width: st.width });
+                model.push(SketchStroke {
+                    commands: commands.into(),
+                    color,
+                    width: st.width,
+                });
             }
         });
         added += 1;
     }
-    if added == 0 && !clear { return None; }
+    if added == 0 && !clear {
+        return None;
+    }
     reveal_sketchpad(ui);
     Some(sketch_payload(cw, ch))
 }
@@ -3590,16 +4021,16 @@ fn clear_pending_tools() {
 
 fn empty_sys_stats() -> SysStats {
     SysStats {
-        cpu_pct:       0.0,
-        ram_pct:       0.0,
-        disk_pct:      0.0,
-        iaq_score:     0.0,
-        iaq_label:     "—".into(),
-        temp_c:        0.0,
-        humidity_pct:  0.0,
-        online:        false,
-        thermal_min_c:  0.0,
-        thermal_max_c:  0.0,
+        cpu_pct: 0.0,
+        ram_pct: 0.0,
+        disk_pct: 0.0,
+        iaq_score: 0.0,
+        iaq_label: "—".into(),
+        temp_c: 0.0,
+        humidity_pct: 0.0,
+        online: false,
+        thermal_min_c: 0.0,
+        thermal_max_c: 0.0,
         thermal_mean_c: 0.0,
         thermal_active: false,
     }
@@ -3607,12 +4038,12 @@ fn empty_sys_stats() -> SysStats {
 
 fn iaq_label(score: f32) -> &'static str {
     match score as u32 {
-        0..=50   => "Good",
+        0..=50 => "Good",
         51..=100 => "Moderate",
         101..=150 => "Unhealthy (Sensitive)",
         151..=200 => "Unhealthy",
         201..=300 => "Very Unhealthy",
-        _         => "Hazardous",
+        _ => "Hazardous",
     }
 }
 
@@ -3622,7 +4053,11 @@ fn iaq_label(score: f32) -> &'static str {
 fn web_host(base: &str) -> String {
     let no_scheme = base.split("://").nth(1).unwrap_or(base);
     let host_port = no_scheme.split('/').next().unwrap_or(no_scheme);
-    host_port.rsplit_once(':').map(|(h, _)| h).unwrap_or(host_port).to_string()
+    host_port
+        .rsplit_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(host_port)
+        .to_string()
 }
 
 /// Percent-encode a query-component value (RFC 3986 unreserved pass-through).
@@ -3645,7 +4080,9 @@ fn ws_to_http(ws_url: &str) -> String {
     // otherwise the trailing "/ws" is no longer at the end and survives,
     // producing a malformed REST base ("http://host/ws?token=…/api/…").
     ws_url
-        .split('?').next().unwrap_or(ws_url)
+        .split('?')
+        .next()
+        .unwrap_or(ws_url)
         .trim_end_matches("/ws")
         .replacen("ws://", "http://", 1)
         .replacen("wss://", "https://", 1)
@@ -3664,20 +4101,32 @@ fn redact_ws_url(url: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{ws_to_http, ironbow, build_thermal_image, parse_agent_strokes};
-    use super::{kind_from_ordinal, kind_from_slug, kind_ordinal, kind_slug, APP_TABLE};
     use super::redact_ws_url;
-    use super::{restore_geom, GeomRec, GEOM_MIN_H, GEOM_MIN_W};
+    use super::{build_thermal_image, ironbow, parse_agent_strokes, ws_to_http};
     use super::{history_budget_label, history_label_tokens, history_usage_line};
+    use super::{kind_from_ordinal, kind_from_slug, kind_ordinal, kind_slug, APP_TABLE};
+    use super::{restore_geom, GeomRec, GEOM_MIN_H, GEOM_MIN_W};
 
     #[test]
     fn history_budget_labels_round_trip() {
         for label in ["60k", "120k", "200k", "400k", "off"] {
             let tokens = history_label_tokens(label).expect("preset label maps");
-            assert_eq!(history_budget_label(tokens), label, "round trip for {label}");
+            assert_eq!(
+                history_budget_label(tokens),
+                label,
+                "round trip for {label}"
+            );
         }
-        assert_eq!(history_label_tokens("weird"), None, "unknown labels are ignored");
-        assert_eq!(history_budget_label(150_000), "150k", "custom env budget still displays");
+        assert_eq!(
+            history_label_tokens("weird"),
+            None,
+            "unknown labels are ignored"
+        );
+        assert_eq!(
+            history_budget_label(150_000),
+            "150k",
+            "custom env budget still displays"
+        );
     }
 
     #[test]
@@ -3697,24 +4146,49 @@ mod tests {
             history_usage_line(&off),
             "Largest window: session 3 ≈ 12k tokens (trimming off)"
         );
-        assert_eq!(history_usage_line(&serde_json::json!({"budget": 120_000, "sessions": []})), "");
-        assert_eq!(history_usage_line(&serde_json::Value::Null), "", "pre-/api/history agentd");
+        assert_eq!(
+            history_usage_line(&serde_json::json!({"budget": 120_000, "sessions": []})),
+            ""
+        );
+        assert_eq!(
+            history_usage_line(&serde_json::Value::Null),
+            "",
+            "pre-/api/history agentd"
+        );
     }
 
     #[test]
     fn restore_geom_clamps_into_live_area() {
         // Remembered on a big display, restored on a smaller one: size caps to
         // the area, position pulls fully on-stage.
-        let rec = GeomRec { x: 1700.0, y: 950.0, w: 900.0, h: 700.0, maximized: false };
+        let rec = GeomRec {
+            x: 1700.0,
+            y: 950.0,
+            w: 900.0,
+            h: 700.0,
+            maximized: false,
+        };
         let (x, y, w, h) = restore_geom(rec, 1024.0, 600.0);
         assert_eq!((w, h), (900.0_f32.min(1024.0), 600.0));
         assert_eq!(x, 1024.0 - w);
         assert_eq!(y, 0.0); // h fills the area → y clamps to 0
-        // Negative coords (window parked off the left edge) come back on-stage.
-        let rec = GeomRec { x: -400.0, y: -50.0, w: 300.0, h: 200.0, maximized: false };
+                            // Negative coords (window parked off the left edge) come back on-stage.
+        let rec = GeomRec {
+            x: -400.0,
+            y: -50.0,
+            w: 300.0,
+            h: 200.0,
+            maximized: false,
+        };
         assert_eq!(restore_geom(rec, 1024.0, 600.0), (0.0, 0.0, 300.0, 200.0));
         // A shape already inside the area is untouched.
-        let rec = GeomRec { x: 40.0, y: 30.0, w: 500.0, h: 400.0, maximized: true };
+        let rec = GeomRec {
+            x: 40.0,
+            y: 30.0,
+            w: 500.0,
+            h: 400.0,
+            maximized: true,
+        };
         assert_eq!(restore_geom(rec, 1024.0, 600.0), (40.0, 30.0, 500.0, 400.0));
     }
 
@@ -3723,7 +4197,13 @@ mod tests {
         // Pre-first-frame / broken backend: area reads 0×0. Sizes floor to the
         // frame minimums, x/y stay non-negative, and nothing clamps against a
         // fictional right/bottom edge.
-        let rec = GeomRec { x: -10.0, y: 5000.0, w: 10.0, h: 10.0, maximized: false };
+        let rec = GeomRec {
+            x: -10.0,
+            y: 5000.0,
+            w: 10.0,
+            h: 10.0,
+            maximized: false,
+        };
         let (x, y, w, h) = restore_geom(rec, 0.0, 0.0);
         assert_eq!((x, y), (0.0, 5000.0));
         assert_eq!((w, h), (GEOM_MIN_W, GEOM_MIN_H));
@@ -3733,23 +4213,59 @@ mod tests {
     fn reflex_table_install_updates_caps_and_removes() {
         use super::{reflex_table_install, reflex_table_remove, ReflexRec, REFLEX_MAX};
         let mut t: Vec<ReflexRec> = Vec::new();
-        assert!(reflex_table_install(&mut t, "error", "open", "event-log", REFLEX_MAX));
-        assert!(reflex_table_install(&mut t, "mesh_message", "open", "mesh", REFLEX_MAX));
+        assert!(reflex_table_install(
+            &mut t,
+            "error",
+            "open",
+            "event-log",
+            REFLEX_MAX
+        ));
+        assert!(reflex_table_install(
+            &mut t,
+            "mesh_message",
+            "open",
+            "mesh",
+            REFLEX_MAX
+        ));
         assert_eq!(t.len(), 2);
         // Same (on, app) updates in place — action swaps, ledger resets, no new row.
         t[0].fires = 5;
-        assert!(reflex_table_install(&mut t, "error", "focus", "event-log", REFLEX_MAX));
+        assert!(reflex_table_install(
+            &mut t,
+            "error",
+            "focus",
+            "event-log",
+            REFLEX_MAX
+        ));
         assert_eq!(t.len(), 2);
         assert_eq!(t[0].action, "focus");
         assert_eq!(t[0].fires, 0);
         // The cap rejects only NEW keys.
         for i in 0..REFLEX_MAX {
-            reflex_table_install(&mut t, "wake_triggered", "open", &format!("app{i}"), REFLEX_MAX);
+            reflex_table_install(
+                &mut t,
+                "wake_triggered",
+                "open",
+                &format!("app{i}"),
+                REFLEX_MAX,
+            );
         }
         assert_eq!(t.len(), REFLEX_MAX);
-        assert!(!reflex_table_install(&mut t, "wake_triggered", "open", "one-more", REFLEX_MAX));
-        assert!(reflex_table_install(&mut t, "error", "close", "event-log", REFLEX_MAX)); // update still fine
-        // Remove is keyed the same way.
+        assert!(!reflex_table_install(
+            &mut t,
+            "wake_triggered",
+            "open",
+            "one-more",
+            REFLEX_MAX
+        ));
+        assert!(reflex_table_install(
+            &mut t,
+            "error",
+            "close",
+            "event-log",
+            REFLEX_MAX
+        )); // update still fine
+            // Remove is keyed the same way.
         assert!(reflex_table_remove(&mut t, "mesh_message", "mesh"));
         assert!(!reflex_table_remove(&mut t, "mesh_message", "mesh"));
         assert_eq!(t.len(), REFLEX_MAX - 1);
@@ -3775,10 +4291,8 @@ mod tests {
         assert_eq!(back.fires, 3);
         assert!(back.last_fired.is_none());
         // A hand-trimmed file without `fires` still loads.
-        let old: ReflexRec = serde_json::from_str(
-            r#"{"on":"error","do":"open","app":"event-log"}"#,
-        )
-        .unwrap();
+        let old: ReflexRec =
+            serde_json::from_str(r#"{"on":"error","do":"open","app":"event-log"}"#).unwrap();
         assert_eq!(old.fires, 0);
     }
 
@@ -3791,9 +4305,14 @@ mod tests {
         assert_eq!(
             REFLEX_TRIGGERS,
             &[
-                "sensor_alert", "wake_triggered", "mesh_message",
-                "mesh_node_status", "goal_state_changed", "council_started",
-                "evolution_proposed", "error",
+                "sensor_alert",
+                "wake_triggered",
+                "mesh_message",
+                "mesh_node_status",
+                "goal_state_changed",
+                "council_started",
+                "evolution_proposed",
+                "error",
             ]
         );
         assert_eq!(REFLEX_ACTIONS, &["open", "focus", "close"]);
@@ -3801,7 +4320,13 @@ mod tests {
 
     #[test]
     fn geom_rec_json_roundtrips_and_tolerates_missing_maximized() {
-        let rec = GeomRec { x: 12.5, y: 30.0, w: 640.0, h: 480.0, maximized: true };
+        let rec = GeomRec {
+            x: 12.5,
+            y: 30.0,
+            w: 640.0,
+            h: 480.0,
+            maximized: true,
+        };
         let json = serde_json::to_string(&rec).unwrap();
         let back: GeomRec = serde_json::from_str(&json).unwrap();
         assert!(back == rec);
@@ -3822,7 +4347,10 @@ mod tests {
             "ws://host:8787/terminal-ws?token=<redacted>"
         );
         // Token-less URLs pass through byte-identical.
-        assert_eq!(redact_ws_url("ws://localhost:8787/ws"), "ws://localhost:8787/ws");
+        assert_eq!(
+            redact_ws_url("ws://localhost:8787/ws"),
+            "ws://localhost:8787/ws"
+        );
     }
 
     #[test]
@@ -3831,7 +4359,11 @@ mod tests {
         // through invoke_launch_app(ordinal), so a drift between the table and
         // kind_from_ordinal would open the wrong app.
         for (i, (kind, slug)) in APP_TABLE.iter().enumerate() {
-            assert_eq!(kind_from_ordinal(i as i32), *kind, "ordinal {i} ({slug}) drifted");
+            assert_eq!(
+                kind_from_ordinal(i as i32),
+                *kind,
+                "ordinal {i} ({slug}) drifted"
+            );
             assert_eq!(kind_ordinal(*kind), i as i32);
             assert_eq!(kind_from_slug(slug), Some(*kind));
             assert_eq!(kind_slug(*kind), *slug);
@@ -3864,9 +4396,18 @@ mod tests {
         ]);
         let rows = imagine_job_rows(&v);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], ("01ABC".into(), "image_generate".into(), "done".into(),
-                             "image-quality".into(), "2026-07-28 18:03".into(), "".into(),
-                             "marble amphitheater".into()));
+        assert_eq!(
+            rows[0],
+            (
+                "01ABC".into(),
+                "image_generate".into(),
+                "done".into(),
+                "image-quality".into(),
+                "2026-07-28 18:03".into(),
+                "".into(),
+                "marble amphitheater".into()
+            )
+        );
         assert_eq!(rows[1].3, "video");
         assert_eq!(rows[1].4, "2026-07-28 18:05");
         assert_eq!(rows[1].5, "upstream 500");
@@ -3903,7 +4444,10 @@ mod tests {
     fn parse_ffprobe_video_reads_dims_and_duration() {
         use super::parse_ffprobe_video;
         // Typical csv=p=0 output: stream line then format line.
-        assert_eq!(parse_ffprobe_video("1280,720\n8.342000\n"), Some((1280, 720, 8.342)));
+        assert_eq!(
+            parse_ffprobe_video("1280,720\n8.342000\n"),
+            Some((1280, 720, 8.342))
+        );
         // Missing duration (N/A on some containers) → 0.0, still playable.
         assert_eq!(parse_ffprobe_video("640,480\nN/A\n"), Some((640, 480, 0.0)));
         // Garbage / empty → None.
@@ -3941,7 +4485,8 @@ mod tests {
     fn imagine_video_body_routes_by_source_kind() {
         use super::imagine_video_body;
         // T2V: no source — duration clamped 1..15, auto omits model, defaults omitted.
-        let (path, body) = imagine_video_body("orbit shot", "auto", 8, "default", "default", "", "");
+        let (path, body) =
+            imagine_video_body("orbit shot", "auto", 8, "default", "default", "", "");
         assert_eq!(path, "/v1/videos/generations");
         assert_eq!(body["prompt"], "orbit shot");
         assert_eq!(body["duration"], 8);
@@ -3950,8 +4495,7 @@ mod tests {
         assert!(body.get("image").is_none());
         assert!(body.get("resolution").is_none());
         // I2V: image source becomes a library: ref (U1); explicit knobs pass.
-        let (path, body) =
-            imagine_video_body("", "1.5", 20, "1080p", "16:9", "01JOB", "image");
+        let (path, body) = imagine_video_body("", "1.5", 20, "1080p", "16:9", "01JOB", "image");
         assert_eq!(path, "/v1/videos/generations");
         assert_eq!(body["image"], "library:01JOB");
         assert_eq!(body["duration"], 15); // clamped
@@ -4008,7 +4552,7 @@ mod tests {
         assert_eq!(clips[0]["speed"], 2.0);
         assert_eq!(clips[0]["captions"][0]["text"], "the forge wakes");
         assert_eq!(clips[0]["captions"][0]["fontsize"], 0); // inherit
-        // still: kind + dur + Ken Burns
+                                                            // still: kind + dur + Ken Burns
         assert_eq!(clips[1]["kind"], "still");
         assert_eq!(clips[1]["dur_s"], 4.0);
         assert_eq!(clips[1]["zoom_to"], 1.25);
@@ -4054,7 +4598,10 @@ mod tests {
 
         // totals: known seconds sum (speed-adjusted); open clips flag "+?"
         let open = CutSeg::clip("01C", "z");
-        assert_eq!(cut_total_label(&[c.clone(), s.clone()], true), "2 segments · ~6s · 🎵");
+        assert_eq!(
+            cut_total_label(&[c.clone(), s.clone()], true),
+            "2 segments · ~6s · 🎵"
+        );
         assert!(cut_total_label(&[open], false).ends_with("~0s+?"));
         assert_eq!(cut_total_label(&[], false), "");
     }
@@ -4076,7 +4623,13 @@ mod tests {
         assert!(body.get("aspect_ratio").is_none());
         // a fourth source never leaves the client
         let four: Vec<(String, String)> = (0..4).map(|i| (format!("0{i}"), "x".into())).collect();
-        assert_eq!(imagine_edit_body("p", 1, &four)["images"].as_array().unwrap().len(), 3);
+        assert_eq!(
+            imagine_edit_body("p", 1, &four)["images"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test]
@@ -4101,7 +4654,7 @@ mod tests {
         assert_eq!(seg.in_s, 1.0);
         cut_apply(&mut seg, "in", "-2.0");
         assert_eq!(seg.in_s, 0.0); // floor
-        // out steps up from in when unset; stepping back through in reopens (0)
+                                   // out steps up from in when unset; stepping back through in reopens (0)
         seg.in_s = 1.0;
         cut_apply(&mut seg, "out", "2.0");
         assert_eq!(seg.out_s, 3.0);
@@ -4138,12 +4691,18 @@ mod tests {
         assert_eq!(s[0].2, s[1].2);
         assert!(s[0].0 < s[1].0);
         let right_edge = s[1].0 + s[1].2;
-        assert!((right_edge - (aw - g)).abs() < 0.5, "columns must fill the width");
+        assert!(
+            (right_edge - (aw - g)).abs() < 0.5,
+            "columns must fill the width"
+        );
 
         // main-side: first pane is the wide one; sides stack in one right column.
         let m = arrange_rects("main-side", 3, aw, ah);
         assert_eq!(m.len(), 3);
-        assert!(m[0].2 > m[1].2, "main pane must be wider than the side panes");
+        assert!(
+            m[0].2 > m[1].2,
+            "main pane must be wider than the side panes"
+        );
         assert_eq!(m[1].0, m[2].0, "side panes share the same column");
         assert!(m[1].1 < m[2].1, "side panes stack top→down");
         assert_eq!(m[0].3, ah - 2.0 * g, "main pane spans the full height");
@@ -4160,7 +4719,11 @@ mod tests {
         for layout in ["split", "main-side", "grid"] {
             let r = arrange_rects(layout, 3, aw, ah);
             assert_eq!(r.len(), 3, "{layout} must place every participant");
-            assert_eq!((r[0].0, r[0].1), (g, g), "{layout}: main slot sits top-left");
+            assert_eq!(
+                (r[0].0, r[0].1),
+                (g, g),
+                "{layout}: main slot sits top-left"
+            );
         }
 
         // Degenerate inputs stay sane: no rects for n=0 / unknown layout;
@@ -4174,11 +4737,11 @@ mod tests {
 
     #[test]
     fn ironbow_spans_black_to_white() {
-        assert_eq!(ironbow(0.0), (0, 0, 0));         // coldest → black
-        assert_eq!(ironbow(1.0), (255, 255, 255));   // hottest → white
-        assert_eq!(ironbow(-5.0), (0, 0, 0));        // clamped
-        assert_eq!(ironbow(9.0), (255, 255, 255));   // clamped
-        let (r, g, b) = ironbow(0.55);               // mid → warm (red-ish, non-grey)
+        assert_eq!(ironbow(0.0), (0, 0, 0)); // coldest → black
+        assert_eq!(ironbow(1.0), (255, 255, 255)); // hottest → white
+        assert_eq!(ironbow(-5.0), (0, 0, 0)); // clamped
+        assert_eq!(ironbow(9.0), (255, 255, 255)); // clamped
+        let (r, g, b) = ironbow(0.55); // mid → warm (red-ish, non-grey)
         assert!(r > g && r > b);
     }
 
@@ -4246,13 +4809,21 @@ mod tests {
             "http://192.168.0.158:8787"
         );
         // No token (default) still works.
-        assert_eq!(ws_to_http("ws://localhost:8787/ws"), "http://localhost:8787");
+        assert_eq!(
+            ws_to_http("ws://localhost:8787/ws"),
+            "http://localhost:8787"
+        );
         // TLS scheme + token.
-        assert_eq!(ws_to_http("wss://host:8787/ws?token=x"), "https://host:8787");
+        assert_eq!(
+            ws_to_http("wss://host:8787/ws?token=x"),
+            "https://host:8787"
+        );
     }
 
     // ── Occipital follow-along reader (Phase 9) ─────────────────────────────
-    use super::{occipital_payload, strip_inline_md, parse_reader_markdown, build_occipital_render};
+    use super::{
+        build_occipital_render, occipital_payload, parse_reader_markdown, strip_inline_md,
+    };
     use serde_json::json;
 
     #[test]
@@ -4354,16 +4925,31 @@ mod tests {
         assert!(r.meta.contains("1 failed"), "meta: {}", r.meta);
         assert!(r.meta.contains("4 still undistilled"), "meta: {}", r.meta);
         assert!(r.blocks.iter().any(|(k, t, _)| k == "h2" && t == "A"));
-        assert!(r.blocks.iter().any(|(k, t, _)| k == "p" && t == "What A says."));
-        assert!(r.blocks.iter().any(|(k, t, _)| k == "bullet" && t == "fact one"));
+        assert!(r
+            .blocks
+            .iter()
+            .any(|(k, t, _)| k == "p" && t == "What A says."));
+        assert!(r
+            .blocks
+            .iter()
+            .any(|(k, t, _)| k == "bullet" && t == "fact one"));
         assert!(
-            r.blocks.iter().any(|(k, t, _)| k == "quote" && t.contains("🏷 alpha, docs") && t.contains("Alpha")),
-            "tag/entity line: {:?}", r.blocks
+            r.blocks.iter().any(|(k, t, _)| k == "quote"
+                && t.contains("🏷 alpha, docs")
+                && t.contains("Alpha")),
+            "tag/entity line: {:?}",
+            r.blocks
         );
-        assert!(r.blocks.iter().any(|(k, _, _)| k == "rule"), "pages are separated");
         assert!(
-            r.blocks.iter().any(|(k, t, _)| k == "quote" && t.contains("⚠") && t.contains("needs JavaScript")),
-            "failures are visible: {:?}", r.blocks
+            r.blocks.iter().any(|(k, _, _)| k == "rule"),
+            "pages are separated"
+        );
+        assert!(
+            r.blocks
+                .iter()
+                .any(|(k, t, _)| k == "quote" && t.contains("⚠") && t.contains("needs JavaScript")),
+            "failures are visible: {:?}",
+            r.blocks
         );
         assert_eq!(r.links.len(), 2, "each distilled page is a steerable row");
         assert_eq!(r.links[0].1, "https://a");
@@ -4389,8 +4975,11 @@ mod tests {
             "kind": "distill", "count": 0, "distilled": [], "failed": [], "remaining": 0
         }));
         assert!(
-            r.blocks.iter().any(|(k, t, _)| k == "quote" && t.contains("already curated")),
-            "empty sweep says so: {:?}", r.blocks
+            r.blocks
+                .iter()
+                .any(|(k, t, _)| k == "quote" && t.contains("already curated")),
+            "empty sweep says so: {:?}",
+            r.blocks
         );
 
         // The payload gate admits the kind (the two-places trap).
@@ -4413,7 +5002,8 @@ mod tests {
         assert_eq!(r.links[0].0, "B");
         assert!(
             r.links[0].2.starts_with("🏷 Alpha, docs — What B says."),
-            "shared terms lead the detail: {}", r.links[0].2
+            "shared terms lead the detail: {}",
+            r.links[0].2
         );
         assert_eq!(r.links[0].3, "3.0", "overlap score is the chip");
         assert!(r.meta.contains("1 connected page"), "meta: {}", r.meta);
@@ -4426,14 +5016,24 @@ mod tests {
             "count": 0, "distilled_total": 1, "related": []
         }));
         assert!(r.links.is_empty());
-        assert!(r.meta.contains("0 connected pages · 1 distilled in store"), "meta: {}", r.meta);
+        assert!(
+            r.meta.contains("0 connected pages · 1 distilled in store"),
+            "meta: {}",
+            r.meta
+        );
         assert!(occipital_payload(&json!({"kind": "related", "related": []})).is_some());
     }
 
     #[test]
     fn strip_inline_md_cleans_links_and_emphasis() {
-        assert_eq!(strip_inline_md("see [the docs](https://x/y) now"), "see the docs now");
-        assert_eq!(strip_inline_md("**bold** and *italic* and `code`"), "bold and italic and code");
+        assert_eq!(
+            strip_inline_md("see [the docs](https://x/y) now"),
+            "see the docs now"
+        );
+        assert_eq!(
+            strip_inline_md("**bold** and *italic* and `code`"),
+            "bold and italic and code"
+        );
         assert_eq!(strip_inline_md("![a cat](https://x/c.png)"), "🖼 a cat");
         // Underscores in identifiers survive (Occipital emits * for emphasis, not _).
         assert_eq!(strip_inline_md("call foo_bar_baz()"), "call foo_bar_baz()");
@@ -4446,10 +5046,13 @@ mod tests {
         let md = "# Title\n\nA para with **bold**.\n\n## Section\n\n- one\n- two\n\n> a quote\n\n```\ncode line\n```\n\n---\n";
         let blocks = parse_reader_markdown(md);
         let kinds: Vec<&str> = blocks.iter().map(|(k, _, _)| k.as_str()).collect();
-        assert_eq!(kinds, ["h1", "p", "h2", "bullet", "bullet", "quote", "code", "rule"]);
+        assert_eq!(
+            kinds,
+            ["h1", "p", "h2", "bullet", "bullet", "quote", "code", "rule"]
+        );
         assert_eq!(blocks[0].1, "Title");
-        assert_eq!(blocks[1].1, "A para with bold.");   // emphasis stripped
-        assert_eq!(blocks[6].1, "code line");           // code body verbatim
+        assert_eq!(blocks[1].1, "A para with bold."); // emphasis stripped
+        assert_eq!(blocks[6].1, "code line"); // code body verbatim
     }
 
     #[test]
@@ -4461,7 +5064,7 @@ mod tests {
         }));
         assert_eq!(r.mode, "results");
         assert_eq!(r.badge, "live");
-        assert_eq!(r.links[0].3, "#1");                 // 1-based rank chip
+        assert_eq!(r.links[0].3, "#1"); // 1-based rank chip
 
         // recall → cosine score vs keyword fallback, no fetch badge
         let r = build_occipital_render(&json!({
@@ -4495,8 +5098,11 @@ mod tests {
             "markdown": "intro\n\n[form#1 → GET /search — search \"q\" · submit \"Go\"]"
         }));
         assert!(
-            r.blocks.iter().any(|(k, t, _)| k == "form" && t.starts_with("form#1")),
-            "form annotation should re-kind: {:?}", r.blocks
+            r.blocks
+                .iter()
+                .any(|(k, t, _)| k == "form" && t.starts_with("form#1")),
+            "form annotation should re-kind: {:?}",
+            r.blocks
         );
         assert!(r.meta.contains("salvaged"), "meta: {}", r.meta);
 
@@ -4506,8 +5112,11 @@ mod tests {
             "from_cache": false, "js_required": true, "markdown": ""
         }));
         assert!(
-            r.blocks.iter().any(|(k, t, _)| k == "quote" && t.contains("JavaScript")),
-            "js_required should render an honest block: {:?}", r.blocks
+            r.blocks
+                .iter()
+                .any(|(k, t, _)| k == "quote" && t.contains("JavaScript")),
+            "js_required should render an honest block: {:?}",
+            r.blocks
         );
 
         // click → page layout + the interaction in the meta line
@@ -4519,7 +5128,11 @@ mod tests {
         }));
         assert_eq!(r.mode, "click");
         assert_eq!(r.badge, "live");
-        assert!(r.meta.contains("clicked link:3 → https://b"), "meta: {}", r.meta);
+        assert!(
+            r.meta.contains("clicked link:3 → https://b"),
+            "meta: {}",
+            r.meta
+        );
         assert!(r.blocks.iter().any(|(k, _, _)| k == "h1"));
 
         // submit → form + sent fields in the meta; freshness comes from
@@ -4532,7 +5145,11 @@ mod tests {
         }));
         assert_eq!(r.mode, "submit");
         assert_eq!(r.badge, "cache");
-        assert!(r.meta.contains("form#1 GET https://a/search"), "meta: {}", r.meta);
+        assert!(
+            r.meta.contains("form#1 GET https://a/search"),
+            "meta: {}",
+            r.meta
+        );
         assert!(r.meta.contains("q=rust"), "meta: {}", r.meta);
         assert!(r.meta.contains("HTTP 200"), "meta: {}", r.meta);
 
@@ -4552,8 +5169,16 @@ mod tests {
         assert_eq!(form_row.0, "form#1 → POST https://x/s");
         assert_eq!(form_row.1, "", "form rows must not be steerable");
         assert!(form_row.2.contains("text \"q\""), "detail: {}", form_row.2);
-        assert!(!form_row.2.contains("csrf"), "hidden fields stay out: {}", form_row.2);
-        assert!(form_row.2.contains("submit \"Send\""), "detail: {}", form_row.2);
+        assert!(
+            !form_row.2.contains("csrf"),
+            "hidden fields stay out: {}",
+            form_row.2
+        );
+        assert!(
+            form_row.2.contains("submit \"Send\""),
+            "detail: {}",
+            form_row.2
+        );
         assert!(r.meta.contains("1 link · 1 form"), "meta: {}", r.meta);
         assert!(r.meta.contains("snapshot held"), "meta: {}", r.meta);
 
@@ -4573,10 +5198,10 @@ fn format_time_ago(unix_secs: u64) -> String {
         .unwrap_or(0);
     let diff = now.saturating_sub(unix_secs);
     match diff {
-        0..=59       => "just now".into(),
-        60..=3599    => format!("{} min ago", diff / 60),
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", diff / 60),
         3600..=86399 => format!("{} hr ago", diff / 3600),
-        _            => format!("{} days ago", diff / 86400),
+        _ => format!("{} days ago", diff / 86400),
     }
 }
 
@@ -4586,14 +5211,19 @@ fn replay_history(history: &[Value]) -> Vec<MessageItem> {
     // Pass 1: collect tool_result outputs keyed by tool_use_id
     let mut tool_outputs: std::collections::HashMap<String, String> = Default::default();
     for msg in history {
-        if msg["role"].as_str() != Some("user") { continue; }
+        if msg["role"].as_str() != Some("user") {
+            continue;
+        }
         if let Some(content) = msg["content"].as_array() {
             for block in content {
-                if block["type"].as_str() != Some("tool_result") { continue; }
+                if block["type"].as_str() != Some("tool_result") {
+                    continue;
+                }
                 let id = block["tool_use_id"].as_str().unwrap_or("").to_string();
                 let output = match &block["content"] {
                     Value::String(s) => s.clone(),
-                    Value::Array(arr) => arr.iter()
+                    Value::Array(arr) => arr
+                        .iter()
                         .filter(|b| b["type"].as_str() == Some("text"))
                         .filter_map(|b| b["text"].as_str())
                         .collect::<Vec<_>>()
@@ -4616,10 +5246,15 @@ fn replay_history(history: &[Value]) -> Vec<MessageItem> {
                             let text = block["text"].as_str().unwrap_or("").to_string();
                             if !text.is_empty() {
                                 items.push(MessageItem {
-                                    role: "user".into(), text: text.into(), streaming: false,
-                                    call_id: "".into(), tool_name: "".into(),
-                                    tool_args: "".into(), tool_output: "".into(),
-                                    tool_status: "".into(), awaiting_approval: false,
+                                    role: "user".into(),
+                                    text: text.into(),
+                                    streaming: false,
+                                    call_id: "".into(),
+                                    tool_name: "".into(),
+                                    tool_args: "".into(),
+                                    tool_output: "".into(),
+                                    tool_status: "".into(),
+                                    awaiting_approval: false,
                                 });
                             }
                         }
@@ -4630,33 +5265,47 @@ fn replay_history(history: &[Value]) -> Vec<MessageItem> {
             Some("assistant") => {
                 if let Some(content) = msg["content"].as_array() {
                     // Collect text across all text blocks in this message
-                    let text: String = content.iter()
+                    let text: String = content
+                        .iter()
                         .filter(|b| b["type"].as_str() == Some("text"))
                         .filter_map(|b| b["text"].as_str())
                         .collect::<Vec<_>>()
                         .join("");
                     if !text.is_empty() {
                         items.push(MessageItem {
-                            role: "agent".into(), text: text.into(), streaming: false,
-                            call_id: "".into(), tool_name: "".into(),
-                            tool_args: "".into(), tool_output: "".into(),
-                            tool_status: "".into(), awaiting_approval: false,
+                            role: "agent".into(),
+                            text: text.into(),
+                            streaming: false,
+                            call_id: "".into(),
+                            tool_name: "".into(),
+                            tool_args: "".into(),
+                            tool_output: "".into(),
+                            tool_status: "".into(),
+                            awaiting_approval: false,
                         });
                     }
                     // Tool-use blocks become tool cards (with output filled in)
                     for block in content {
-                        if block["type"].as_str() != Some("tool_use") { continue; }
-                        let id    = block["id"].as_str().unwrap_or("").to_string();
-                        let name  = block["name"].as_str().unwrap_or("").to_string();
-                        let args  = block["input"].as_object()
+                        if block["type"].as_str() != Some("tool_use") {
+                            continue;
+                        }
+                        let id = block["id"].as_str().unwrap_or("").to_string();
+                        let name = block["name"].as_str().unwrap_or("").to_string();
+                        let args = block["input"]
+                            .as_object()
                             .map(|o| serde_json::to_string_pretty(o).unwrap_or_default())
                             .unwrap_or_default();
                         let output = tool_outputs.get(&id).cloned().unwrap_or_default();
                         items.push(MessageItem {
-                            role: "tool".into(), text: "".into(), streaming: false,
-                            call_id: id.into(), tool_name: name.into(),
-                            tool_args: args.into(), tool_output: output.into(),
-                            tool_status: "done".into(), awaiting_approval: false,
+                            role: "tool".into(),
+                            text: "".into(),
+                            streaming: false,
+                            call_id: id.into(),
+                            tool_name: name.into(),
+                            tool_args: args.into(),
+                            tool_output: output.into(),
+                            tool_status: "done".into(),
+                            awaiting_approval: false,
                         });
                     }
                 }
@@ -4686,13 +5335,15 @@ async fn fetch_sessions(client: &reqwest::Client, base_url: &str) -> Vec<Session
         Some(a) => a,
         None => return vec![],
     };
-    arr.iter().map(|item| SessionItem {
-        session_id:    item["session_id"].as_u64().unwrap_or(0) as i32,
-        time_ago:      format_time_ago(item["last_active"].as_u64().unwrap_or(0)).into(),
-        message_count: item["message_count"].as_u64().unwrap_or(0) as i32,
-        preview:       item["preview"].as_str().unwrap_or("").into(),
-        selected:      false,
-    }).collect()
+    arr.iter()
+        .map(|item| SessionItem {
+            session_id: item["session_id"].as_u64().unwrap_or(0) as i32,
+            time_ago: format_time_ago(item["last_active"].as_u64().unwrap_or(0)).into(),
+            message_count: item["message_count"].as_u64().unwrap_or(0) as i32,
+            preview: item["preview"].as_str().unwrap_or("").into(),
+            selected: false,
+        })
+        .collect()
 }
 
 // POST /api/sessions/export — export sessions to workspace/exports/, then toast.
@@ -4709,10 +5360,18 @@ async fn export_sessions(client: &reqwest::Client, base_url: &str, body: Value) 
             let v: Value = r.json().await.unwrap_or_default();
             if v["ok"].as_bool().unwrap_or(false) {
                 let n = v["count"].as_u64().unwrap_or(0);
-                notify(ToastKind::Success, format!("Exported {n} session(s) → workspace/exports/"));
+                notify(
+                    ToastKind::Success,
+                    format!("Exported {n} session(s) → workspace/exports/"),
+                );
             } else {
-                notify(ToastKind::Warn,
-                    format!("Export failed: {}", v["error"].as_str().unwrap_or("nothing exported")));
+                notify(
+                    ToastKind::Warn,
+                    format!(
+                        "Export failed: {}",
+                        v["error"].as_str().unwrap_or("nothing exported")
+                    ),
+                );
             }
         }
         Err(e) => notify(ToastKind::Error, format!("Export error: {e}")),
@@ -4729,7 +5388,12 @@ async fn consolidate_one(client: &reqwest::Client, base_url: &str, id: u64) -> b
         .send()
         .await
     {
-        Ok(r)  => r.json::<Value>().await.ok().and_then(|v| v["ok"].as_bool()).unwrap_or(false),
+        Ok(r) => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v["ok"].as_bool())
+            .unwrap_or(false),
         Err(_) => false,
     }
 }
@@ -4743,7 +5407,12 @@ async fn delete_one(client: &reqwest::Client, base_url: &str, id: u64) -> bool {
         .send()
         .await
     {
-        Ok(r)  => r.json::<Value>().await.ok().and_then(|v| v["ok"].as_bool()).unwrap_or(false),
+        Ok(r) => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v["ok"].as_bool())
+            .unwrap_or(false),
         Err(_) => false,
     }
 }
@@ -4776,7 +5445,9 @@ fn mic_record_start() -> bool {
             cmd.args(["-D", &dev]);
         }
     }
-    cmd.args(["-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", "120", MIC_WAV]);
+    cmd.args([
+        "-q", "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", "120", MIC_WAV,
+    ]);
     cmd.kill_on_drop(true);
     match cmd.spawn() {
         Ok(child) => {
@@ -4792,13 +5463,19 @@ fn mic_record_start() -> bool {
 /// Stop arecord (SIGINT → clean WAV header) and transcribe via /api/transcribe.
 async fn mic_stop_and_transcribe(client: &reqwest::Client, base_url: &str) -> String {
     let child = mic_recorder().lock().ok().and_then(|mut g| g.take());
-    let Some(mut child) = child else { return String::new() };
+    let Some(mut child) = child else {
+        return String::new();
+    };
     // SIGINT (not kill/SIGKILL) so arecord finalizes the WAV header before exit.
     if let Some(pid) = child.id() {
-        unsafe { libc::kill(pid as i32, libc::SIGINT); }
+        unsafe {
+            libc::kill(pid as i32, libc::SIGINT);
+        }
     }
     let _ = child.wait().await;
-    let Ok(bytes) = tokio::fs::read(MIC_WAV).await else { return String::new() };
+    let Ok(bytes) = tokio::fs::read(MIC_WAV).await else {
+        return String::new();
+    };
     let _ = tokio::fs::remove_file(MIC_WAV).await;
     if bytes.is_empty() {
         return String::new();
@@ -4872,21 +5549,22 @@ async fn speak_text(client: &reqwest::Client, base: &str, text: String) {
 
 // Context shared between the WS task and dispatch_event.
 struct DispatchCtx {
-    rt_handle:   tokio::runtime::Handle,
+    rt_handle: tokio::runtime::Handle,
     http_client: Arc<reqwest::Client>,
-    http_base:   String,
+    http_base: String,
     tts_enabled: Arc<AtomicBool>,
 }
 
 // GET a URL and parse the JSON body; returns Value::Null on any error.
 async fn json_get(client: &reqwest::Client, url: String) -> Value {
-    match client.get(&url)
+    match client
+        .get(&url)
         .timeout(std::time::Duration::from_secs(8))
         .send()
         .await
     {
         Ok(resp) => resp.json::<Value>().await.unwrap_or(Value::Null),
-        Err(_)   => Value::Null,
+        Err(_) => Value::Null,
     }
 }
 
@@ -4952,21 +5630,45 @@ type ImagineRow = (String, String, String, String, String, String, String);
 /// shown without the shared "grok-imagine-" stem; created_at keeps its
 /// date+minute prefix (RFC3339 "T" and SQLite " " both read fine).
 fn imagine_job_rows(v: &Value) -> Vec<ImagineRow> {
-    let Some(arr) = v.as_array() else { return Vec::new() };
+    let Some(arr) = v.as_array() else {
+        return Vec::new();
+    };
     arr.iter()
         .filter_map(|j| {
             let id = j.get("job_id")?.as_str()?.to_string();
-            let status = j.get("status").and_then(Value::as_str).unwrap_or("?").to_string();
-            let mode = j.get("mode").and_then(Value::as_str).unwrap_or("").to_string();
+            let status = j
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("?")
+                .to_string();
+            let mode = j
+                .get("mode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let model_full = j.get("model").and_then(Value::as_str).unwrap_or("");
-            let model = model_full.strip_prefix("grok-imagine-").unwrap_or(model_full).to_string();
-            let when = j.get("created_at").and_then(Value::as_str).unwrap_or("")
+            let model = model_full
+                .strip_prefix("grok-imagine-")
+                .unwrap_or(model_full)
+                .to_string();
+            let when = j
+                .get("created_at")
+                .and_then(Value::as_str)
+                .unwrap_or("")
                 .replace('T', " ")
                 .chars()
                 .take(16)
                 .collect::<String>();
-            let err = j.get("error").and_then(Value::as_str).unwrap_or("").to_string();
-            let prompt = j.get("prompt").and_then(Value::as_str).unwrap_or("").to_string();
+            let err = j
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let prompt = j
+                .get("prompt")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             Some((id, mode, status, model, when, err, prompt))
         })
         .collect()
@@ -4981,14 +5683,22 @@ fn imagine_done_note(job: &Value, n: u32) -> String {
         .and_then(Value::as_f64)
         .map(|c| format!(" · ~${c:.2}"))
         .unwrap_or_default();
-    let extra = if n > 1 { format!(" · {n} images in the node library (first shown)") } else { String::new() };
+    let extra = if n > 1 {
+        format!(" · {n} images in the node library (first shown)")
+    } else {
+        String::new()
+    };
     format!("done{cost}{extra}")
 }
 
 /// Attach the LAN token (when present) to a request — every /v1 call carries
 /// auth explicitly; there is no default-header client to forget it in.
 fn imagine_auth(req: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
-    if token.is_empty() { req } else { req.bearer_auth(token) }
+    if token.is_empty() {
+        req
+    } else {
+        req.bearer_auth(token)
+    }
 }
 
 /// GET /v1/jobs?limit=40 → Ok(rows) | Err("auth"|"offline"). 401/403 = the
@@ -5032,15 +5742,21 @@ async fn imagine_fetch_preview(
     token: &str,
     job_id: &str,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    let resp = imagine_auth(client.get(format!("{base}/v1/library/{job_id}/content")), token)
-        .timeout(std::time::Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| format!("fetch failed: {e}"))?;
+    let resp = imagine_auth(
+        client.get(format!("{base}/v1/library/{job_id}/content")),
+        token,
+    )
+    .timeout(std::time::Duration::from_secs(30))
+    .send()
+    .await
+    .map_err(|e| format!("fetch failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("content HTTP {}", resp.status().as_u16()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("read failed: {e}"))?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("read failed: {e}"))?;
     let img = image::load_from_memory(&bytes).map_err(|e| format!("decode failed: {e}"))?;
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
@@ -5071,7 +5787,10 @@ async fn imagine_post_job(
         return Err("token rejected — check IMAGINARIUM_TOKEN".into());
     }
     if !(200..300).contains(&code) {
-        let msg = body.get("error").and_then(Value::as_str).unwrap_or("generation failed");
+        let msg = body
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("generation failed");
         return Err(format!("HTTP {code}: {msg}"));
     }
     Ok(body)
@@ -5169,18 +5888,19 @@ fn imagine_watch_job(rt: &tokio::runtime::Handle, uw: slint::Weak<AppWindow>, id
             let client = reqwest::Client::new();
             // The server's internal wait window is shorter than this client
             // timeout — a slow render comes back as still-running, not an error.
-            let job = match imagine_auth(
-                client.post(format!("{base}/v1/jobs/{id}/wait")),
-                &token,
-            )
-            .timeout(std::time::Duration::from_secs(180))
-            .send()
-            .await
+            let job = match imagine_auth(client.post(format!("{base}/v1/jobs/{id}/wait")), &token)
+                .timeout(std::time::Duration::from_secs(180))
+                .send()
+                .await
             {
                 Ok(resp) => resp.json::<Value>().await.unwrap_or(Value::Null),
                 Err(_) => Value::Null,
             };
-            let status = job.get("status").and_then(Value::as_str).unwrap_or("").to_string();
+            let status = job
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let terminal = matches!(status.as_str(), "done" | "failed" | "expired" | "cancelled");
             let timed_out = started.elapsed().as_secs() > 1200;
             let uw2 = uw.clone();
@@ -5299,14 +6019,12 @@ fn imagine_thumb_backfill(rt: &tokio::runtime::Handle, uw: slint::Weak<AppWindow
         let client = reqwest::Client::new();
         for id in missing {
             let fetched: Option<(u32, u32, Vec<u8>)> = async {
-                let resp = imagine_auth(
-                    client.get(format!("{base}/v1/library/{id}/thumb")),
-                    &token,
-                )
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-                .ok()?;
+                let resp =
+                    imagine_auth(client.get(format!("{base}/v1/library/{id}/thumb")), &token)
+                        .timeout(std::time::Duration::from_secs(10))
+                        .send()
+                        .await
+                        .ok()?;
                 if !resp.status().is_success() {
                     return None;
                 }
@@ -5398,10 +6116,16 @@ impl CutSeg {
         }
     }
     fn still(job_id: &str, label: &str) -> Self {
-        Self { kind: 1, ..Self::clip(job_id, label) }
+        Self {
+            kind: 1,
+            ..Self::clip(job_id, label)
+        }
     }
     fn card() -> Self {
-        Self { kind: 2, ..Self::clip("", "card") }
+        Self {
+            kind: 2,
+            ..Self::clip("", "card")
+        }
     }
 }
 
@@ -5449,8 +6173,8 @@ fn cut_total_label(segs: &[CutSeg], music: bool) -> String {
         match s.kind {
             0 => {
                 if s.out_s > s.in_s {
-                    known += ((s.out_s - s.in_s) as f64)
-                        / CUT_SPEEDS[s.speed_ix.clamp(0, 3) as usize];
+                    known +=
+                        ((s.out_s - s.in_s) as f64) / CUT_SPEEDS[s.speed_ix.clamp(0, 3) as usize];
                 } else {
                     open = true;
                 }
@@ -5701,7 +6425,11 @@ fn cut_compose_prompt(total: &str) -> String {
          cinematic that fits the cut. When the track has rendered into the sonus \
          library, tell me its filename; I'll score the cut with it from the \
          🎵 SCORE picker.",
-        if total.is_empty() { "empty timeline so far" } else { total }
+        if total.is_empty() {
+            "empty timeline so far"
+        } else {
+            total
+        }
     )
 }
 
@@ -5726,7 +6454,8 @@ enum PlayerMsg {
 /// loop (they check before sending), so stop/replay/new-selection can't race.
 static IMAGINE_PLAY_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Live pipeline children (video ffmpeg, audio ffmpeg, aplay) — killed on stop.
-static PLAYER_PROCS: std::sync::Mutex<Vec<tokio::process::Child>> = std::sync::Mutex::new(Vec::new());
+static PLAYER_PROCS: std::sync::Mutex<Vec<tokio::process::Child>> =
+    std::sync::Mutex::new(Vec::new());
 
 thread_local! {
     /// The paint timer + frame receiver + pacing state (Slint thread only).
@@ -5760,7 +6489,9 @@ fn fit_dims(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     if src_w == 0 || src_h == 0 || max_w < 2 || max_h < 2 {
         return (2, 2);
     }
-    let scale = (max_w as f64 / src_w as f64).min(max_h as f64 / src_h as f64).min(1.0);
+    let scale = (max_w as f64 / src_w as f64)
+        .min(max_h as f64 / src_h as f64)
+        .min(1.0);
     let w = ((src_w as f64 * scale) as u32).max(2) & !1;
     let h = ((src_h as f64 * scale) as u32).max(2) & !1;
     (w, h)
@@ -5795,11 +6526,16 @@ fn parse_ffprobe_video(out: &str) -> Option<(u32, u32, f32)> {
 async fn imagine_probe_video(path: &std::path::Path) -> Option<(u32, u32, f32)> {
     let out = tokio::process::Command::new("ffprobe")
         .args([
-            "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=width,height",
-            "-show_entries", "format=duration",
-            "-of", "csv=p=0",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "csv=p=0",
         ])
         .arg(path)
         .output()
@@ -5817,22 +6553,38 @@ async fn imagine_download_clip(
 ) -> Result<std::path::PathBuf, String> {
     let dir = imagine_cache_dir();
     let path = dir.join(format!("{job_id}.mp4"));
-    if tokio::fs::metadata(&path).await.map(|m| m.len() > 0).unwrap_or(false) {
+    if tokio::fs::metadata(&path)
+        .await
+        .map(|m| m.len() > 0)
+        .unwrap_or(false)
+    {
         return Ok(path);
     }
-    tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("cache dir: {e}"))?;
-    let resp = imagine_auth(client.get(format!("{base}/v1/library/{job_id}/content")), token)
-        .timeout(std::time::Duration::from_secs(60))
-        .send()
+    tokio::fs::create_dir_all(&dir)
         .await
-        .map_err(|e| format!("fetch failed: {e}"))?;
+        .map_err(|e| format!("cache dir: {e}"))?;
+    let resp = imagine_auth(
+        client.get(format!("{base}/v1/library/{job_id}/content")),
+        token,
+    )
+    .timeout(std::time::Duration::from_secs(60))
+    .send()
+    .await
+    .map_err(|e| format!("fetch failed: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("content HTTP {}", resp.status().as_u16()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("read failed: {e}"))?;
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("read failed: {e}"))?;
     let tmp = dir.join(format!(".{job_id}.tmp"));
-    tokio::fs::write(&tmp, &bytes).await.map_err(|e| format!("cache write: {e}"))?;
-    tokio::fs::rename(&tmp, &path).await.map_err(|e| format!("cache rename: {e}"))?;
+    tokio::fs::write(&tmp, &bytes)
+        .await
+        .map_err(|e| format!("cache write: {e}"))?;
+    tokio::fs::rename(&tmp, &path)
+        .await
+        .map_err(|e| format!("cache rename: {e}"))?;
     Ok(path)
 }
 
@@ -5843,10 +6595,14 @@ async fn imagine_poster(path: &std::path::Path, w: u32, h: u32) -> Option<(u32, 
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args([
-            "-frames:v", "1",
-            "-f", "rawvideo",
-            "-pix_fmt", "rgba",
-            "-vf", &format!("scale={w}:{h}"),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-vf",
+            &format!("scale={w}:{h}"),
             "-",
         ])
         .output()
@@ -5889,9 +6645,12 @@ fn imagine_spawn_pipelines(
             .args(["-nostdin", "-v", "quiet", "-i"])
             .arg(&path)
             .args([
-                "-f", "rawvideo",
-                "-pix_fmt", "rgba",
-                "-vf", &format!("scale={w}:{h},fps={IMAGINE_PLAY_FPS}"),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "-vf",
+                &format!("scale={w}:{h},fps={IMAGINE_PLAY_FPS}"),
                 "-an",
                 "-",
             ])
@@ -6081,40 +6840,44 @@ async fn imagine_fetch_reach(client: &reqwest::Client, http_base: &str) -> bool 
 }
 
 struct SettingsData {
-    soul_text:     String,
-    policy_mode:   String,
+    soul_text: String,
+    policy_mode: String,
     current_model: String,
-    api_key_set:   bool,
-    models:        Vec<ModelItem>,
-    cache_enabled:      bool,
+    api_key_set: bool,
+    models: Vec<ModelItem>,
+    cache_enabled: bool,
     cache_conversation: bool,
-    cache_ttl:          String,
+    cache_ttl: String,
     history_budget_label: String,
-    history_usage:        String,
-    sensor_profile:     String,
-    voice_backend:        String,
-    voice_api_available:  bool,
-    backend:       String,
-    oai_base_url:  String,
-    oai_key_set:   bool,
+    history_usage: String,
+    sensor_profile: String,
+    voice_backend: String,
+    voice_api_available: bool,
+    backend: String,
+    oai_base_url: String,
+    oai_key_set: bool,
 }
 
 /// Stepped Settings label for a budget (0 → "off"); non-preset values render as
 /// "<n>k" so an env-seeded custom budget still displays (no button highlights —
 /// that's honest).
 fn history_budget_label(budget: u64) -> String {
-    if budget == 0 { "off".into() } else { format!("{}k", budget / 1000) }
+    if budget == 0 {
+        "off".into()
+    } else {
+        format!("{}k", budget / 1000)
+    }
 }
 
 /// The tapped Settings label → tokens for POST /api/history. Unknown → None.
 fn history_label_tokens(label: &str) -> Option<u64> {
     match label {
-        "off"  => Some(0),
-        "60k"  => Some(60_000),
+        "off" => Some(0),
+        "60k" => Some(60_000),
         "120k" => Some(120_000),
         "200k" => Some(200_000),
         "400k" => Some(400_000),
-        _      => None,
+        _ => None,
     }
 }
 
@@ -6122,17 +6885,25 @@ fn history_label_tokens(label: &str) -> Option<u64> {
 /// (sessions[] arrives sorted desc) against the budget. Empty when nothing loaded.
 fn history_usage_line(h: &serde_json::Value) -> String {
     let (sid, est) = match h["sessions"].as_array().and_then(|a| a.first()) {
-        Some(s) => (s["session_id"].as_u64().unwrap_or(0), s["est_tokens"].as_u64().unwrap_or(0)),
+        Some(s) => (
+            s["session_id"].as_u64().unwrap_or(0),
+            s["est_tokens"].as_u64().unwrap_or(0),
+        ),
         None => return String::new(),
     };
     let budget = h["budget"].as_u64().unwrap_or(0);
     if budget == 0 {
-        format!("Largest window: session {sid} ≈ {}k tokens (trimming off)", est / 1000)
+        format!(
+            "Largest window: session {sid} ≈ {}k tokens (trimming off)",
+            est / 1000
+        )
     } else {
         let trigger = h["trim_trigger"].as_u64().unwrap_or(budget + budget / 5);
         format!(
             "Largest window: session {sid} ≈ {}k of {}k (trims at {}k)",
-            est / 1000, budget / 1000, trigger / 1000
+            est / 1000,
+            budget / 1000,
+            trigger / 1000
         )
     }
 }
@@ -6155,31 +6926,45 @@ async fn fetch_settings(client: &reqwest::Client, base_url: &str) -> SettingsDat
         .unwrap_or(&vec![])
         .iter()
         .map(|m| ModelItem {
-            model_id:   m["id"].as_str().unwrap_or("").into(),
+            model_id: m["id"].as_str().unwrap_or("").into(),
             model_name: m["name"].as_str().unwrap_or("").into(),
         })
         .collect();
     SettingsData {
-        soul_text:     soul["content"].as_str().unwrap_or("").to_string(),
-        policy_mode:   status["policy_mode"].as_str().unwrap_or("suggest").to_string(),
+        soul_text: soul["content"].as_str().unwrap_or("").to_string(),
+        policy_mode: status["policy_mode"]
+            .as_str()
+            .unwrap_or("suggest")
+            .to_string(),
         current_model: status["model"].as_str().unwrap_or("").to_string(),
-        api_key_set:   status["api_key_set"].as_bool().unwrap_or(false),
+        api_key_set: status["api_key_set"].as_bool().unwrap_or(false),
         models,
         // Defaults (caching on, 5m) if agentd predates /api/cache.
-        cache_enabled:      cache["enabled"].as_bool().unwrap_or(true),
+        cache_enabled: cache["enabled"].as_bool().unwrap_or(true),
         cache_conversation: cache["cache_conversation"].as_bool().unwrap_or(true),
-        cache_ttl:          cache["ttl"].as_str().unwrap_or("5m").to_string(),
+        cache_ttl: cache["ttl"].as_str().unwrap_or("5m").to_string(),
         // Defaults ("120k", no readout) if agentd predates /api/history.
-        history_budget_label: history["budget"].as_u64()
-            .map(history_budget_label).unwrap_or_else(|| "120k".into()),
-        history_usage:        history_usage_line(&history),
-        sensor_profile:     sensors["profile"].as_str().unwrap_or("standard").to_string(),
-        voice_backend:       voice["voice_backend"].as_str().unwrap_or("auto").to_string(),
+        history_budget_label: history["budget"]
+            .as_u64()
+            .map(history_budget_label)
+            .unwrap_or_else(|| "120k".into()),
+        history_usage: history_usage_line(&history),
+        sensor_profile: sensors["profile"]
+            .as_str()
+            .unwrap_or("standard")
+            .to_string(),
+        voice_backend: voice["voice_backend"]
+            .as_str()
+            .unwrap_or("auto")
+            .to_string(),
         voice_api_available: voice["has_elevenlabs"].as_bool().unwrap_or(false)
             || voice["has_openai"].as_bool().unwrap_or(false),
-        backend:      backend["backend"].as_str().unwrap_or("anthropic").to_string(),
+        backend: backend["backend"]
+            .as_str()
+            .unwrap_or("anthropic")
+            .to_string(),
         oai_base_url: backend["oai_base_url"].as_str().unwrap_or("").to_string(),
-        oai_key_set:  backend["oai_key_set"].as_bool().unwrap_or(false),
+        oai_key_set: backend["oai_key_set"].as_bool().unwrap_or(false),
     }
 }
 
@@ -6206,10 +6991,10 @@ async fn fetch_sys_stats(client: &reqwest::Client, base_url: &str) -> Option<(f3
     }
     let stdout = body["stdout"].as_str()?;
     let lines: Vec<&str> = stdout.lines().collect();
-    let ram_pct:  f32 = lines.first()?.trim().parse().ok()?;
+    let ram_pct: f32 = lines.first()?.trim().parse().ok()?;
     let disk_pct: f32 = lines.get(1)?.trim().parse().ok()?;
-    let nproc:    f32 = lines.get(2)?.trim().parse::<f32>().ok()?.max(1.0);
-    let loadavg:  f32 = lines.get(3)?.trim().parse().ok()?;
+    let nproc: f32 = lines.get(2)?.trim().parse::<f32>().ok()?.max(1.0);
+    let loadavg: f32 = lines.get(3)?.trim().parse().ok()?;
     let cpu_pct = (loadavg / nproc * 100.0).min(100.0);
     Some((cpu_pct, ram_pct, disk_pct))
 }
@@ -6220,12 +7005,12 @@ async fn fetch_sys_stats(client: &reqwest::Client, base_url: &str) -> Option<(f3
 /// white, piecewise-linear over the stops below.
 fn ironbow(t: f32) -> (u8, u8, u8) {
     const STOPS: [(f32, f32, f32, f32); 7] = [
-        (0.00,   0.0,   0.0,   0.0),
-        (0.15,  40.0,   0.0,  80.0),
-        (0.35, 140.0,   0.0, 120.0),
-        (0.55, 220.0,  40.0,  40.0),
-        (0.75, 255.0, 140.0,   0.0),
-        (0.90, 255.0, 230.0,  60.0),
+        (0.00, 0.0, 0.0, 0.0),
+        (0.15, 40.0, 0.0, 80.0),
+        (0.35, 140.0, 0.0, 120.0),
+        (0.55, 220.0, 40.0, 40.0),
+        (0.75, 255.0, 140.0, 0.0),
+        (0.90, 255.0, 230.0, 60.0),
         (1.00, 255.0, 255.0, 255.0),
     ];
     let t = t.clamp(0.0, 1.0);
@@ -6233,8 +7018,16 @@ fn ironbow(t: f32) -> (u8, u8, u8) {
         let (t0, r0, g0, b0) = w[0];
         let (t1, r1, g1, b1) = w[1];
         if t <= t1 {
-            let f = if (t1 - t0).abs() < 1e-6 { 0.0 } else { (t - t0) / (t1 - t0) };
-            return ((r0 + (r1 - r0) * f) as u8, (g0 + (g1 - g0) * f) as u8, (b0 + (b1 - b0) * f) as u8);
+            let f = if (t1 - t0).abs() < 1e-6 {
+                0.0
+            } else {
+                (t - t0) / (t1 - t0)
+            };
+            return (
+                (r0 + (r1 - r0) * f) as u8,
+                (g0 + (g1 - g0) * f) as u8,
+                (b0 + (b1 - b0) * f) as u8,
+            );
         }
     }
     (255, 255, 255)
@@ -6248,7 +7041,9 @@ fn build_thermal_image(frame: &[f32]) -> Option<slint::Image> {
     if frame.len() < W * H {
         return None;
     }
-    let (min, max) = frame.iter().take(W * H)
+    let (min, max) = frame
+        .iter()
+        .take(W * H)
         .fold((f32::MAX, f32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     let range = (max - min).max(0.1);
     let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(W as u32, H as u32);
@@ -6277,7 +7072,11 @@ async fn fetch_thermal_frame(client: &reqwest::Client, base_url: &str) -> Option
     if arr.is_empty() {
         return None;
     }
-    Some(arr.iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect())
+    Some(
+        arr.iter()
+            .map(|v| v.as_f64().unwrap_or(0.0) as f32)
+            .collect(),
+    )
 }
 
 // ── Tier-A parity app fetchers ──────────────────────────────────────────────
@@ -6299,7 +7098,11 @@ fn event_accent(ty: &str) -> slint::Color {
 fn event_summary(ev: &Value) -> String {
     let trunc = |s: &str, n: usize| -> String {
         let t: String = s.chars().take(n).collect();
-        if s.chars().count() > n { format!("{t}…") } else { t }
+        if s.chars().count() > n {
+            format!("{t}…")
+        } else {
+            t
+        }
     };
     if let Some(tool) = ev["call"]["tool"].as_str() {
         return tool.to_string();
@@ -6310,13 +7113,16 @@ fn event_summary(ev: &Value) -> String {
     if let Some(text) = ev["text"].as_str().filter(|s| !s.is_empty()) {
         return trunc(text, 120);
     }
-    let Some(obj) = ev.as_object() else { return String::new() };
-    let parts: Vec<String> = obj.iter()
+    let Some(obj) = ev.as_object() else {
+        return String::new();
+    };
+    let parts: Vec<String> = obj
+        .iter()
         .filter(|(k, _)| k.as_str() != "type")
         .filter_map(|(k, v)| match v {
             Value::String(s) => Some(format!("{k}={}", trunc(s, 40))),
             Value::Number(n) => Some(format!("{k}={n}")),
-            Value::Bool(b)   => Some(format!("{k}={b}")),
+            Value::Bool(b) => Some(format!("{k}={b}")),
             _ => None,
         })
         .take(4)
@@ -6342,15 +7148,21 @@ async fn fetch_events(
         url.push_str(types);
     }
     let body = json_get(client, url).await;
-    let arr = match body.as_array() { Some(a) => a.clone(), None => return Vec::new() };
-    arr.iter().rev().map(|ev| {
-        let ty = ev["type"].as_str().unwrap_or("event");
-        EventLogItem {
-            ev_type: ty.into(),
-            summary: event_summary(ev).into(),
-            accent:  event_accent(ty),
-        }
-    }).collect()
+    let arr = match body.as_array() {
+        Some(a) => a.clone(),
+        None => return Vec::new(),
+    };
+    arr.iter()
+        .rev()
+        .map(|ev| {
+            let ty = ev["type"].as_str().unwrap_or("event");
+            EventLogItem {
+                ev_type: ty.into(),
+                summary: event_summary(ev).into(),
+                accent: event_accent(ty),
+            }
+        })
+        .collect()
 }
 
 // GET /api/mesh/{peers,nodes} → saved peers first, then discovered-but-unsaved.
@@ -6360,19 +7172,28 @@ async fn fetch_events(
 async fn fetch_inbox(client: &reqwest::Client, base_url: &str) -> Vec<InboxThread> {
     let body = json_get(client, format!("{base_url}/api/mesh/inbox")).await;
     let now = now_secs();
-    body["threads"].as_array().map(|a| a.iter().filter_map(|t| {
-        let node_id = t["node_id"].as_str().unwrap_or("");
-        if node_id.is_empty() { return None; }
-        let last_ts = t["last_ts"].as_i64().unwrap_or(0);
-        Some(InboxThread {
-            node_id:   node_id.into(),
-            preview:   t["preview"].as_str().unwrap_or("").into(),
-            unread:    t["unread"].as_i64().unwrap_or(0) as i32,
-            last_seen: ago_label(now - last_ts).into(),
-            last_ts:   last_ts as i32,
-            session:   t["session"].as_i64().unwrap_or(0) as i32,
+    body["threads"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    let node_id = t["node_id"].as_str().unwrap_or("");
+                    if node_id.is_empty() {
+                        return None;
+                    }
+                    let last_ts = t["last_ts"].as_i64().unwrap_or(0);
+                    Some(InboxThread {
+                        node_id: node_id.into(),
+                        preview: t["preview"].as_str().unwrap_or("").into(),
+                        unread: t["unread"].as_i64().unwrap_or(0) as i32,
+                        last_seen: ago_label(now - last_ts).into(),
+                        last_ts: last_ts as i32,
+                        session: t["session"].as_i64().unwrap_or(0) as i32,
+                    })
+                })
+                .collect()
         })
-    }).collect()).unwrap_or_default()
+        .unwrap_or_default()
 }
 
 /// Seed the inbox model wholesale from the persisted threads (launch only). Safe
@@ -6381,8 +7202,12 @@ async fn fetch_inbox(client: &reqwest::Client, base_url: &str) -> Vec<InboxThrea
 fn seed_inbox(rows: Vec<InboxThread>) {
     INBOX.with(|m| {
         if let Some(model) = m.borrow().as_ref() {
-            while model.row_count() > 0 { model.remove(model.row_count() - 1); }
-            for r in rows { model.push(r); }
+            while model.row_count() > 0 {
+                model.remove(model.row_count() - 1);
+            }
+            for r in rows {
+                model.push(r);
+            }
         }
     });
     inbox_refresh_badge();
@@ -6393,8 +7218,8 @@ fn seed_inbox(rows: Vec<InboxThread>) {
 /// (the row hides). Pure.
 fn fed_stats_line(f: &serde_json::Value) -> String {
     let recv = f["memories_received"].as_u64().unwrap_or(0);
-    let dup  = f["duplicates"].as_u64().unwrap_or(0);
-    let srv  = f["recall_served"].as_u64().unwrap_or(0);
+    let dup = f["duplicates"].as_u64().unwrap_or(0);
+    let srv = f["recall_served"].as_u64().unwrap_or(0);
     let hits = f["recall_hits"].as_u64().unwrap_or(0);
     if recv == 0 && dup == 0 && srv == 0 {
         return String::new();
@@ -6411,33 +7236,42 @@ async fn fetch_mesh(client: &reqwest::Client, base_url: &str) -> Vec<MeshNode> {
     if let Some(peers) = peers_resp["peers"].as_array() {
         for p in peers {
             out.push(MeshNode {
-                node_id:   p["node_id"].as_str().unwrap_or("").into(),
-                detail:    p["ws_url"].as_str().unwrap_or("").into(),
-                role:      p["role"].as_str().unwrap_or("full").into(),
+                node_id: p["node_id"].as_str().unwrap_or("").into(),
+                detail: p["ws_url"].as_str().unwrap_or("").into(),
+                role: p["role"].as_str().unwrap_or("full").into(),
                 // Prefer the downtime beacon's live status (alive/dark) over the
                 // static peers.toml status — it's the real-time truth.
-                status:    p["live"].as_str().or_else(|| p["status"].as_str()).unwrap_or("online").into(),
-                is_peer:   true,
+                status: p["live"]
+                    .as_str()
+                    .or_else(|| p["status"].as_str())
+                    .unwrap_or("online")
+                    .into(),
+                is_peer: true,
                 has_token: p["has_token"].as_bool().unwrap_or(false),
-                fed_line:  fed_stats_line(&p["federation"]).into(),
+                fed_line: fed_stats_line(&p["federation"]).into(),
             });
         }
     }
     if let Some(nodes) = nodes_resp["nodes"].as_array() {
         for n in nodes {
             // Skip nodes already saved as peers (server flags them "known").
-            if n["known"].as_bool() == Some(true) { continue; }
-            let ip   = n["ip"].as_str().unwrap_or("");
+            if n["known"].as_bool() == Some(true) {
+                continue;
+            }
+            let ip = n["ip"].as_str().unwrap_or("");
             let port = n["port"].as_u64().unwrap_or(8787);
             out.push(MeshNode {
-                node_id:   n["node_id"].as_str().unwrap_or("").into(),
-                detail:    n["ws_url"].as_str().map(|s| s.to_string())
-                            .unwrap_or_else(|| format!("{ip}:{port}")).into(),
-                role:      "—".into(),
-                status:    "discovered".into(),
-                is_peer:   false,
+                node_id: n["node_id"].as_str().unwrap_or("").into(),
+                detail: n["ws_url"]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("{ip}:{port}"))
+                    .into(),
+                role: "—".into(),
+                status: "discovered".into(),
+                is_peer: false,
                 has_token: false,
-                fed_line:  "".into(),
+                fed_line: "".into(),
             });
         }
     }
@@ -6445,10 +7279,10 @@ async fn fetch_mesh(client: &reqwest::Client, base_url: &str) -> Vec<MeshNode> {
 }
 
 struct InferenceData {
-    backend:  String,
+    backend: String,
     base_url: String,
-    models:   Vec<ModelItem>,
-    usage:    Usage,
+    models: Vec<ModelItem>,
+    usage: Usage,
 }
 
 // GET /api/backend + /api/models + /api/usage → backend + model list + cache-bank stats.
@@ -6463,55 +7297,77 @@ async fn fetch_inference(client: &reqwest::Client, base_url: &str) -> InferenceD
         .unwrap_or(&vec![])
         .iter()
         .map(|m| ModelItem {
-            model_id:   m["id"].as_str().unwrap_or("").into(),
+            model_id: m["id"].as_str().unwrap_or("").into(),
             model_name: m["name"].as_str().unwrap_or("").into(),
         })
         .collect();
     InferenceData {
-        backend:  backend_resp["backend"].as_str().unwrap_or("—").to_string(),
-        base_url: backend_resp["oai_base_url"].as_str().unwrap_or("").to_string(),
+        backend: backend_resp["backend"].as_str().unwrap_or("—").to_string(),
+        base_url: backend_resp["oai_base_url"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
         models,
-        usage:    build_usage(&usage_resp),
+        usage: build_usage(&usage_resp),
     }
 }
 
 /// Humanize a token count: 2_770_000 → "2.8M", 31_200 → "31K", 412 → "412". Negative-safe.
 fn humanize_tokens(n: i64) -> String {
     let a = n.unsigned_abs() as f64;
-    let s = if a >= 1e6 { format!("{:.1}M", a / 1e6) }
-            else if a >= 1e3 { format!("{:.0}K", a / 1e3) }
-            else { format!("{}", a as u64) };
-    if n < 0 { format!("-{s}") } else { s }
+    let s = if a >= 1e6 {
+        format!("{:.1}M", a / 1e6)
+    } else if a >= 1e3 {
+        format!("{:.0}K", a / 1e3)
+    } else {
+        format!("{}", a as u64)
+    };
+    if n < 0 {
+        format!("-{s}")
+    } else {
+        s
+    }
 }
 
 /// Format a USD estimate: ≥1¢ → "$1.79"/"$0.05"; sub-cent → "$0.0021"; ≤0 → "$0.00".
 fn fmt_money(x: f64) -> String {
-    if x <= 0.0 { "$0.00".to_string() }
-    else if x >= 0.01 { format!("${x:.2}") }
-    else { format!("${x:.4}") }
+    if x <= 0.0 {
+        "$0.00".to_string()
+    } else if x >= 0.01 {
+        format!("${x:.2}")
+    } else {
+        format!("${x:.4}")
+    }
 }
 
 /// Build the Inference view's cache-bank readout from a GET /api/usage body. Returns the
 /// all-empty default before any turn has run (the view renders an empty-state for that).
 fn build_usage(r: &serde_json::Value) -> Usage {
     let turns = r["turns"].as_u64().unwrap_or(0);
-    if turns == 0 { return Usage::default(); }
-    let hit        = r["cache_hit_rate"].as_f64().unwrap_or(0.0);
-    let banked     = r["banked_tokens"].as_i64().unwrap_or(0);
-    let saved      = r["cost_usd"]["saved"].as_f64().unwrap_or(0.0);
-    let spent      = r["cost_usd"]["spent"].as_f64().unwrap_or(0.0);
+    if turns == 0 {
+        return Usage::default();
+    }
+    let hit = r["cache_hit_rate"].as_f64().unwrap_or(0.0);
+    let banked = r["banked_tokens"].as_i64().unwrap_or(0);
+    let saved = r["cost_usd"]["saved"].as_f64().unwrap_or(0.0);
+    let spent = r["cost_usd"]["spent"].as_f64().unwrap_or(0.0);
     let cache_read = r["tokens"]["cache_read"].as_u64().unwrap_or(0) as i64;
-    let input      = r["tokens"]["input"].as_u64().unwrap_or(0) as i64;
-    let output     = r["tokens"]["output"].as_u64().unwrap_or(0) as i64;
+    let input = r["tokens"]["input"].as_u64().unwrap_or(0) as i64;
+    let output = r["tokens"]["output"].as_u64().unwrap_or(0) as i64;
     Usage {
-        turns:    turns.to_string().into(),
+        turns: turns.to_string().into(),
         hit_rate: format!("{:.1}%", hit * 100.0).into(),
-        banked:   humanize_tokens(banked).into(),
-        saved:    fmt_money(saved).into(),
-        spent:    fmt_money(spent).into(),
-        detail:   format!("{} cached · {} fresh · {} out",
-                      humanize_tokens(cache_read), humanize_tokens(input), humanize_tokens(output)).into(),
-        model:    r["model"].as_str().unwrap_or("").into(),
+        banked: humanize_tokens(banked).into(),
+        saved: fmt_money(saved).into(),
+        spent: fmt_money(spent).into(),
+        detail: format!(
+            "{} cached · {} fresh · {} out",
+            humanize_tokens(cache_read),
+            humanize_tokens(input),
+            humanize_tokens(output)
+        )
+        .into(),
+        model: r["model"].as_str().unwrap_or("").into(),
     }
 }
 
@@ -6528,25 +7384,40 @@ fn human_size(bytes: u64) -> String {
 // GET /api/audio/files → AudioFileItem list.
 async fn fetch_audio_files(client: &reqwest::Client, base_url: &str) -> Vec<AudioFileItem> {
     let body = json_get(client, format!("{base_url}/api/audio/files")).await;
-    body["files"].as_array().unwrap_or(&vec![]).iter().map(|f| AudioFileItem {
-        path:       f["path"].as_str().unwrap_or("").into(),
-        name:       f["name"].as_str().unwrap_or("").into(),
-        size_label: human_size(f["size"].as_u64().unwrap_or(0)).into(),
-    }).collect()
+    body["files"]
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|f| AudioFileItem {
+            path: f["path"].as_str().unwrap_or("").into(),
+            name: f["name"].as_str().unwrap_or("").into(),
+            size_label: human_size(f["size"].as_u64().unwrap_or(0)).into(),
+        })
+        .collect()
 }
 
 // POST /api/audio/waveform → (normalised 0..1 envelope, duration label).
-async fn fetch_waveform(client: &reqwest::Client, base_url: &str, path: &str) -> (Vec<f32>, String) {
-    let resp = client.post(format!("{base_url}/api/audio/waveform"))
+async fn fetch_waveform(
+    client: &reqwest::Client,
+    base_url: &str,
+    path: &str,
+) -> (Vec<f32>, String) {
+    let resp = client
+        .post(format!("{base_url}/api/audio/waveform"))
         .json(&serde_json::json!({"path": path, "samples": 240}))
         .timeout(std::time::Duration::from_secs(30))
-        .send().await;
+        .send()
+        .await;
     let body: Value = match resp {
         Ok(r) => r.json().await.unwrap_or(Value::Null),
         Err(_) => Value::Null,
     };
-    let raw: Vec<f32> = body["samples"].as_array().unwrap_or(&vec![])
-        .iter().map(|v| v.as_f64().unwrap_or(0.0) as f32).collect();
+    let raw: Vec<f32> = body["samples"]
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|v| v.as_f64().unwrap_or(0.0) as f32)
+        .collect();
     // Normalise to the peak so quiet tracks still fill the view.
     let peak = raw.iter().cloned().fold(0.0f32, f32::max).max(1e-6);
     let norm: Vec<f32> = raw.iter().map(|s| (s / peak).clamp(0.0, 1.0)).collect();
@@ -6561,10 +7432,12 @@ async fn fetch_waveform(client: &reqwest::Client, base_url: &str, path: &str) ->
 
 // POST /api/audio/analyze → one-line loudness summary.
 async fn fetch_audio_stats(client: &reqwest::Client, base_url: &str, path: &str) -> String {
-    let resp = client.post(format!("{base_url}/api/audio/analyze"))
+    let resp = client
+        .post(format!("{base_url}/api/audio/analyze"))
         .json(&serde_json::json!({"path": path}))
         .timeout(std::time::Duration::from_secs(30))
-        .send().await;
+        .send()
+        .await;
     let body: Value = match resp {
         Ok(r) => r.json().await.unwrap_or(Value::Null),
         Err(_) => Value::Null,
@@ -6572,16 +7445,17 @@ async fn fetch_audio_stats(client: &reqwest::Client, base_url: &str, path: &str)
     if !body["error"].is_null() {
         return format!("analyze failed: {}", body["error"].as_str().unwrap_or("?"));
     }
-    let fmt  = body["format"].as_str().unwrap_or("?");
-    let sr   = body["sample_rate"].as_u64().unwrap_or(0);
-    let ch   = body["channels"].as_u64().unwrap_or(0);
+    let fmt = body["format"].as_str().unwrap_or("?");
+    let sr = body["sample_rate"].as_u64().unwrap_or(0);
+    let ch = body["channels"].as_u64().unwrap_or(0);
     let lufs = body["lufs_integrated"].as_f64().unwrap_or(-99.0);
     let peak = body["peak_db"].as_f64().unwrap_or(-99.0);
-    let rms  = body["rms_db"].as_f64().unwrap_or(-99.0);
+    let rms = body["rms_db"].as_f64().unwrap_or(-99.0);
     let clip = body["has_clipping"].as_bool().unwrap_or(false);
     format!(
         "{fmt} · {} kHz · {}ch    LUFS {lufs:.1} · peak {peak:.1} dB · RMS {rms:.1} dB{}",
-        sr / 1000, ch,
+        sr / 1000,
+        ch,
         if clip { " · ⚠ clipping" } else { "" },
     )
 }
@@ -6589,9 +7463,9 @@ async fn fetch_audio_stats(client: &reqwest::Client, base_url: &str, path: &str)
 // Map a one-click op name to the /api/audio/process ops array.
 fn audio_op_chain(op: &str) -> Vec<Value> {
     match op {
-        "normalize"    => vec![serde_json::json!({"type": "normalize"})],
+        "normalize" => vec![serde_json::json!({"type": "normalize"})],
         "trim_silence" => vec![serde_json::json!({"type": "trim_silence"})],
-        "peak_limit"   => vec![serde_json::json!({"type": "peak_limit"})],
+        "peak_limit" => vec![serde_json::json!({"type": "peak_limit"})],
         // Composite "clean": strip silence, normalise loudness, then limit peaks.
         "clean" => vec![
             serde_json::json!({"type": "trim_silence"}),
@@ -6605,62 +7479,98 @@ fn audio_op_chain(op: &str) -> Vec<Value> {
 // GET /api/sonus/files → SonusFileItem list (bare JSON array).
 async fn fetch_sonus_files(client: &reqwest::Client, base_url: &str) -> Vec<SonusFileItem> {
     let body = json_get(client, format!("{base_url}/api/sonus/files")).await;
-    body.as_array().unwrap_or(&vec![]).iter().map(|f| SonusFileItem {
-        name:       f["name"].as_str().unwrap_or("").into(),
-        size_label: human_size(f["size"].as_u64().unwrap_or(0)).into(),
-    }).collect()
+    body.as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|f| SonusFileItem {
+            name: f["name"].as_str().unwrap_or("").into(),
+            size_label: human_size(f["size"].as_u64().unwrap_or(0)).into(),
+        })
+        .collect()
 }
 
 async fn fetch_notes(client: &reqwest::Client, base_url: &str) -> Vec<NoteItem> {
     // GET /api/notes → { files: [{ name, size }] }
     let body = json_get(client, format!("{base_url}/api/notes")).await;
-    body["files"].as_array().unwrap_or(&vec![]).iter().map(|f| NoteItem {
-        name:       f["name"].as_str().unwrap_or("").into(),
-        size_label: human_size(f["size"].as_u64().unwrap_or(0)).into(),
-    }).collect()
+    body["files"]
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|f| NoteItem {
+            name: f["name"].as_str().unwrap_or("").into(),
+            size_label: human_size(f["size"].as_u64().unwrap_or(0)).into(),
+        })
+        .collect()
 }
 
 async fn fetch_workspace_images(client: &reqwest::Client, base_url: &str) -> Vec<ImageItem> {
     // GET /api/workspace/images → { images: [{ path, name, size, modified }] } (newest first)
     let body = json_get(client, format!("{base_url}/api/workspace/images")).await;
-    body["images"].as_array().unwrap_or(&vec![]).iter().map(|f| ImageItem {
-        path: f["path"].as_str().unwrap_or("").into(),
-        name: f["name"].as_str().unwrap_or("").into(),
-    }).collect()
+    body["images"]
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|f| ImageItem {
+            path: f["path"].as_str().unwrap_or("").into(),
+            name: f["name"].as_str().unwrap_or("").into(),
+        })
+        .collect()
 }
 
-async fn fetch_explorer_list(client: &reqwest::Client, base_url: &str, path: &str) -> Vec<ExplorerEntry> {
+async fn fetch_explorer_list(
+    client: &reqwest::Client,
+    base_url: &str,
+    path: &str,
+) -> Vec<ExplorerEntry> {
     // GET /api/workspace/list?path= → { entries: [{ name, kind, size, ext, path, abs }] }
-    let body: Value = match client.get(format!("{base_url}/api/workspace/list"))
+    let body: Value = match client
+        .get(format!("{base_url}/api/workspace/list"))
         .query(&[("path", path)])
         .timeout(std::time::Duration::from_secs(10))
-        .send().await
+        .send()
+        .await
     {
         Ok(r) => r.json().await.unwrap_or(Value::Null),
         Err(_) => Value::Null,
     };
-    body["entries"].as_array().unwrap_or(&vec![]).iter().map(|e| {
-        let is_dir = e["kind"].as_str() == Some("dir");
-        let ext = e["ext"].as_str().unwrap_or("");
-        ExplorerEntry {
-            name:       e["name"].as_str().unwrap_or("").into(),
-            kind:       e["kind"].as_str().unwrap_or("file").into(),
-            size_label: if is_dir { "".into() } else { human_size(e["size"].as_u64().unwrap_or(0)).into() },
-            ext:        ext.into(),
-            path:       e["path"].as_str().unwrap_or("").into(),
-            abs:        e["abs"].as_str().unwrap_or("").into(),
-            glyph:      explorer_glyph(is_dir, ext).into(),
-        }
-    }).collect()
+    body["entries"]
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|e| {
+            let is_dir = e["kind"].as_str() == Some("dir");
+            let ext = e["ext"].as_str().unwrap_or("");
+            ExplorerEntry {
+                name: e["name"].as_str().unwrap_or("").into(),
+                kind: e["kind"].as_str().unwrap_or("file").into(),
+                size_label: if is_dir {
+                    "".into()
+                } else {
+                    human_size(e["size"].as_u64().unwrap_or(0)).into()
+                },
+                ext: ext.into(),
+                path: e["path"].as_str().unwrap_or("").into(),
+                abs: e["abs"].as_str().unwrap_or("").into(),
+                glyph: explorer_glyph(is_dir, ext).into(),
+            }
+        })
+        .collect()
 }
 
 /// POST a confined workspace write op (mkdir/delete/rename/move/copy). Returns
 /// (ok, error) — `error` is the server's message on failure, "" on success.
-async fn workspace_op(client: &reqwest::Client, base_url: &str, endpoint: &str, body: Value) -> (bool, String) {
-    match client.post(format!("{base_url}/api/workspace/{endpoint}"))
+async fn workspace_op(
+    client: &reqwest::Client,
+    base_url: &str,
+    endpoint: &str,
+    body: Value,
+) -> (bool, String) {
+    match client
+        .post(format!("{base_url}/api/workspace/{endpoint}"))
         .json(&body)
         .timeout(std::time::Duration::from_secs(30))
-        .send().await
+        .send()
+        .await
     {
         Ok(r) => {
             let v: Value = r.json().await.unwrap_or(Value::Null);
@@ -6674,42 +7584,67 @@ async fn workspace_op(client: &reqwest::Client, base_url: &str, endpoint: &str, 
 /// GET /api/media/candidates?mode= → the USB sticks the "Use this drive" picker can adopt
 /// (`relabel` = keep-files set; `format` = the broader wipeable set). Rust pre-formats each
 /// into one display line ("SanDisk Ultra · 57.3 GB · MYSTICK (exfat)" / "… · blank").
-async fn fetch_drive_candidates(client: &reqwest::Client, base_url: &str, mode: &str) -> Vec<UsbCandidate> {
-    let body: Value = match client.get(format!("{base_url}/api/media/candidates"))
+async fn fetch_drive_candidates(
+    client: &reqwest::Client,
+    base_url: &str,
+    mode: &str,
+) -> Vec<UsbCandidate> {
+    let body: Value = match client
+        .get(format!("{base_url}/api/media/candidates"))
         .query(&[("mode", mode)])
         .timeout(std::time::Duration::from_secs(10))
-        .send().await
+        .send()
+        .await
     {
         Ok(r) => r.json().await.unwrap_or(Value::Null),
         Err(_) => Value::Null,
     };
-    body["candidates"].as_array().unwrap_or(&vec![]).iter().map(|c| {
-        let model = c["model"].as_str().unwrap_or("").trim();
-        let size  = c["size"].as_str().unwrap_or("");
-        let label = c["label"].as_str().unwrap_or("");
-        let fs    = c["fstype"].as_str().unwrap_or("");
-        let blank = c["blank"].as_bool().unwrap_or(false);
-        let mut parts: Vec<String> = Vec::new();
-        if !model.is_empty() { parts.push(model.to_string()); }
-        if !size.is_empty()  { parts.push(size.to_string()); }
-        parts.push(if blank { "blank".to_string() }
-                   else if label.is_empty() { format!("unlabeled · {fs}") }
-                   else { format!("{label} · {fs}") });
-        UsbCandidate {
-            dev:     c["dev"].as_str().unwrap_or("").into(),
-            display: parts.join("  ·  ").into(),
-            label:   label.into(),
-        }
-    }).collect()
+    body["candidates"]
+        .as_array()
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|c| {
+            let model = c["model"].as_str().unwrap_or("").trim();
+            let size = c["size"].as_str().unwrap_or("");
+            let label = c["label"].as_str().unwrap_or("");
+            let fs = c["fstype"].as_str().unwrap_or("");
+            let blank = c["blank"].as_bool().unwrap_or(false);
+            let mut parts: Vec<String> = Vec::new();
+            if !model.is_empty() {
+                parts.push(model.to_string());
+            }
+            if !size.is_empty() {
+                parts.push(size.to_string());
+            }
+            parts.push(if blank {
+                "blank".to_string()
+            } else if label.is_empty() {
+                format!("unlabeled · {fs}")
+            } else {
+                format!("{label} · {fs}")
+            });
+            UsbCandidate {
+                dev: c["dev"].as_str().unwrap_or("").into(),
+                display: parts.join("  ·  ").into(),
+                label: label.into(),
+            }
+        })
+        .collect()
 }
 
 /// GET /api/workspace/read?path= → (content, binary). Empty + binary=true on a
 /// non-text file; empty + false on error.
-async fn fetch_explorer_read(client: &reqwest::Client, base_url: &str, path: &str) -> (String, bool) {
-    let body: Value = match client.get(format!("{base_url}/api/workspace/read"))
+async fn fetch_explorer_read(
+    client: &reqwest::Client,
+    base_url: &str,
+    path: &str,
+) -> (String, bool) {
+    let body: Value = match client
+        .get(format!("{base_url}/api/workspace/read"))
         .query(&[("path", path)])
         .timeout(std::time::Duration::from_secs(10))
-        .send().await
+        .send()
+        .await
     {
         Ok(r) => r.json().await.unwrap_or(Value::Null),
         Err(_) => Value::Null,
@@ -6724,12 +7659,16 @@ async fn fetch_explorer_read(client: &reqwest::Client, base_url: &str, path: &st
 
 /// POST /api/notes/read → the note's content (empty string on any error).
 async fn fetch_note_content(client: &reqwest::Client, base_url: &str, name: &str) -> String {
-    match client.post(format!("{base_url}/api/notes/read"))
+    match client
+        .post(format!("{base_url}/api/notes/read"))
         .json(&serde_json::json!({ "name": name }))
         .timeout(std::time::Duration::from_secs(8))
-        .send().await
+        .send()
+        .await
     {
-        Ok(r) if r.status().is_success() => r.json::<Value>().await
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
             .ok()
             .and_then(|v| v["content"].as_str().map(|s| s.to_string()))
             .unwrap_or_default(),
@@ -6983,9 +7922,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // persona is applied silently; a fresh install shows the first-boot wizard
     // over a sane Apex default. apply_persona tier-clamps the shell mode, so the
     // femtovg "Nano-first" Focus default is handled there (CLAUDE.md).
-    ui.global::<Personas>().set_defs(slint::ModelRc::from(Rc::new(
-        slint::VecModel::from(build_persona_defs()),
-    )));
+    ui.global::<Personas>()
+        .set_defs(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+            build_persona_defs(),
+        ))));
     match load_persona() {
         Some(p) => apply_persona(&ui, p, false),
         None => {
@@ -7023,12 +7963,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Work Board (🗂) — four live column models driven off the WS event stream.
     let board = BoardModels {
-        goals:     Rc::new(slint::VecModel::default()),
-        workers:   Rc::new(slint::VecModel::default()),
-        active:    Rc::new(slint::VecModel::default()),
-        blocked:   Rc::new(slint::VecModel::default()),
+        goals: Rc::new(slint::VecModel::default()),
+        workers: Rc::new(slint::VecModel::default()),
+        active: Rc::new(slint::VecModel::default()),
+        blocked: Rc::new(slint::VecModel::default()),
         subagents: Rc::new(slint::VecModel::default()),
-        recent:    Rc::new(slint::VecModel::default()),
+        recent: Rc::new(slint::VecModel::default()),
     };
     ui.set_board_goals(slint::ModelRc::from(board.goals.clone()));
     ui.set_board_workers(slint::ModelRc::from(board.workers.clone()));
@@ -7075,11 +8015,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.set_workspace_images(slint::ModelRc::from(workspace_images_vec.clone()));
     WORKSPACE_IMAGES.with(|m| *m.borrow_mut() = Some(workspace_images_vec.clone()));
 
-    let explorer_entries_vec: Rc<slint::VecModel<ExplorerEntry>> = Rc::new(slint::VecModel::default());
+    let explorer_entries_vec: Rc<slint::VecModel<ExplorerEntry>> =
+        Rc::new(slint::VecModel::default());
     ui.set_explorer_entries(slint::ModelRc::from(explorer_entries_vec.clone()));
     EXPLORER_ENTRIES.with(|m| *m.borrow_mut() = Some(explorer_entries_vec.clone()));
 
-    let drive_candidates_vec: Rc<slint::VecModel<UsbCandidate>> = Rc::new(slint::VecModel::default());
+    let drive_candidates_vec: Rc<slint::VecModel<UsbCandidate>> =
+        Rc::new(slint::VecModel::default());
     ui.set_explorer_drive_candidates(slint::ModelRc::from(drive_candidates_vec.clone()));
     DRIVE_CANDIDATES.with(|m| *m.borrow_mut() = Some(drive_candidates_vec.clone()));
 
@@ -7098,7 +8040,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     IMAGINE_JOBS.with(|m| *m.borrow_mut() = Some(imagine_jobs_vec.clone()));
 
     // Imagine prompt-from-file picker (workspace text files via agentd).
-    let imagine_prompt_files_vec: Rc<slint::VecModel<ImageItem>> = Rc::new(slint::VecModel::default());
+    let imagine_prompt_files_vec: Rc<slint::VecModel<ImageItem>> =
+        Rc::new(slint::VecModel::default());
     ui.set_imagine_prompt_files(slint::ModelRc::from(imagine_prompt_files_vec.clone()));
     IMAGINE_PROMPT_FILES.with(|m| *m.borrow_mut() = Some(imagine_prompt_files_vec.clone()));
 
@@ -7114,15 +8057,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Feedback subsystem: bind the toast model + global callbacks.
     let toasts_vec: Rc<slint::VecModel<ToastItem>> = Rc::new(slint::VecModel::default());
-    ui.global::<Notifications>().set_toasts(slint::ModelRc::from(toasts_vec.clone()));
+    ui.global::<Notifications>()
+        .set_toasts(slint::ModelRc::from(toasts_vec.clone()));
     TOASTS.with(|t| *t.borrow_mut() = Some(toasts_vec.clone()));
-    ui.global::<Notifications>().on_show(|kind, text| toast(kind, text.as_str()));
+    ui.global::<Notifications>()
+        .on_show(|kind, text| toast(kind, text.as_str()));
     ui.global::<Notifications>().on_dismiss(dismiss_toast);
 
     // Notification center (G3c): persisted history model + clear-all. UI_WEAK
     // lets toast() bump the unread badge from the Slint thread.
     let notif_log: Rc<slint::VecModel<ToastItem>> = Rc::new(slint::VecModel::default());
-    ui.global::<Notifications>().set_log(slint::ModelRc::from(notif_log.clone()));
+    ui.global::<Notifications>()
+        .set_log(slint::ModelRc::from(notif_log.clone()));
     NOTIF_LOG.with(|l| *l.borrow_mut() = Some(notif_log.clone()));
     UI_WEAK.with(|u| *u.borrow_mut() = Some(ui.as_weak()));
     {
@@ -7133,7 +8079,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     model.set_vec(Vec::new());
                 }
             });
-            if let Some(ui) = uw.upgrade() { ui.set_notif_unread(0); }
+            if let Some(ui) = uw.upgrade() {
+                ui.set_notif_unread(0);
+            }
         });
     }
     // Click on an actionable toast / notification (mesh a2a) → open that session.
@@ -7173,8 +8121,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Terminal (G3d): stdin channel + WS URL (parked until first launch) ────
     let term_url = {
-        let base = std::env::var("AGENTD_WS")
-            .unwrap_or_else(|_| "ws://localhost:8787/ws".to_string());
+        let base =
+            std::env::var("AGENTD_WS").unwrap_or_else(|_| "ws://localhost:8787/ws".to_string());
         let base = base
             .strip_suffix("/ws")
             .map(|b| format!("{b}/terminal-ws"))
@@ -7241,7 +8189,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let w = windows.clone();
         let uw = ui.as_weak();
         ui.on_focus_window(move |id| {
-            if let Some(ui) = uw.upgrade() { wm_focus(&ui, &w, id); }
+            if let Some(ui) = uw.upgrade() {
+                wm_focus(&ui, &w, id);
+            }
         });
     }
     {
@@ -7260,8 +8210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         // user opened it (A3 — the old standalone suppress
                         // flag, folded). A menu launch re-invites.
                         let bit = ui_latch_bit(d.kind);
-                        if d.kind == AppKind::Occipital
-                            || AGENT_OPENED.with(|m| m.get()) & bit != 0
+                        if d.kind == AppKind::Occipital || AGENT_OPENED.with(|m| m.get()) & bit != 0
                         {
                             AGENT_OPENED.with(|m| m.set(m.get() & !bit));
                             UI_LATCHED.with(|m| m.set(m.get() | bit));
@@ -7323,14 +8272,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let w = windows.clone();
         ui.on_move_window(move |id, x, y| {
-            wm_update_row(&w, id, |d| { d.x = x; d.y = y; });
+            wm_update_row(&w, id, |d| {
+                d.x = x;
+                d.y = y;
+            });
             geom_note_id(&w, id); // fires per pointer-move; the flush is debounced
         });
     }
     {
         let w = windows.clone();
         ui.on_resize_window(move |id, ww, hh| {
-            wm_update_row(&w, id, |d| { d.w = ww; d.h = hh; });
+            wm_update_row(&w, id, |d| {
+                d.w = ww;
+                d.h = hh;
+            });
             geom_note_id(&w, id);
         });
     }
@@ -7347,8 +8302,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = WS_TX.set(tx.clone());
 
     let ws_url = {
-        let base = std::env::var("AGENTD_WS")
-            .unwrap_or_else(|_| "ws://localhost:8787/ws".to_string());
+        let base =
+            std::env::var("AGENTD_WS").unwrap_or_else(|_| "ws://localhost:8787/ws".to_string());
         match std::env::var("AGENTD_TOKEN") {
             Ok(t) if !t.is_empty() => format!("{base}?token={t}"),
             _ => base,
@@ -7363,7 +8318,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // for API/SSE Bearer auth — the shell HTML/CSS/JS themselves are public.
     {
         let host = web_host(&http_base);
-        let mut cerebro = std::env::var("CEREBRO_WEB_URL").ok().filter(|s| !s.is_empty())
+        let mut cerebro = std::env::var("CEREBRO_WEB_URL")
+            .ok()
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("http://{host}:8765"));
         if let Ok(t) = std::env::var("AGENTD_TOKEN") {
             if !t.is_empty() && !cerebro.contains("token=") {
@@ -7372,7 +8329,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 cerebro = format!("{cerebro}{sep}token={enc}");
             }
         }
-        let sensorhead = std::env::var("SENSORHEAD_URL").ok().filter(|s| !s.is_empty())
+        let sensorhead = std::env::var("SENSORHEAD_URL")
+            .ok()
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("http://{host}:8080"));
         ui.set_web_cerebro_url(cerebro.into());
         ui.set_web_sensorhead_url(sensorhead.into());
@@ -7397,10 +8356,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── WS task ──────────────────────────────────────────────────────────────
     let ui_weak = ui.as_weak();
-    let state_ws    = state.clone();
-    let tts_ws      = Arc::clone(&tts_enabled);
-    let client_ws   = Arc::clone(&http_client);
-    let base_ws     = http_base.clone();
+    let state_ws = state.clone();
+    let tts_ws = Arc::clone(&tts_enabled);
+    let client_ws = Arc::clone(&http_client);
+    let base_ws = http_base.clone();
     rt.spawn(async move {
         let mut backoff_secs: u64 = 2;
 
@@ -7509,7 +8468,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── System stats polling (every 5 s) ─────────────────────────────────────
     let ui_weak_poll = ui.as_weak();
-    let client_poll  = Arc::clone(&http_client);
+    let client_poll = Arc::clone(&http_client);
     let http_base_poll = http_base.clone();
     rt.spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
@@ -7520,10 +8479,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = w.upgrade() {
                         let mut s = ui.get_sys_stats();
-                        s.cpu_pct  = cpu;
-                        s.ram_pct  = ram;
+                        s.cpu_pct = cpu;
+                        s.ram_pct = ram;
                         s.disk_pct = disk;
-                        s.online   = true;
+                        s.online = true;
                         ui.set_sys_stats(s);
                     }
                 })
@@ -7537,8 +8496,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // grid from /api/thermal/frame and build an ironbow image (on the UI thread —
     // the Vec<f32> is Send, the slint::Image isn't). Polls fast (2s) while a sensor
     // answers, backs off to 30s otherwise so a non-sensor node barely touches it.
-    let ui_weak_therm   = ui.as_weak();
-    let client_therm    = Arc::clone(&http_client);
+    let ui_weak_therm = ui.as_weak();
+    let client_therm = Arc::clone(&http_client);
     let http_base_therm = http_base.clone();
     rt.spawn(async move {
         loop {
@@ -7555,7 +8514,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .ok();
             }
-            tokio::time::sleep(std::time::Duration::from_secs(if had_frame { 2 } else { 30 })).await;
+            tokio::time::sleep(std::time::Duration::from_secs(if had_frame {
+                2
+            } else {
+                30
+            }))
+            .await;
         }
     });
 
@@ -7617,7 +8581,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // (G5 tier-2) — the new session id has no persona until we set one.
         let payload = serde_json::json!({
             "type": "hello", "new": true, "persona": current_persona_slug(),
-        }).to_string();
+        })
+        .to_string();
         tx_new.send(payload).ok();
     });
 
@@ -7627,15 +8592,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let send_weak = ui.as_weak();
     ui.on_send_message(move |text| {
         // Pull (and clear) any staged workspace image — image-only prompts are ok.
-        let (img_path, img_name) = send_weak.upgrade().map(|ui| {
-            let p = ui.get_staged_image_path().to_string();
-            let n = ui.get_staged_image_name().to_string();
-            if !p.is_empty() {
-                ui.set_staged_image_path("".into());
-                ui.set_staged_image_name("".into());
-            }
-            (p, n)
-        }).unwrap_or_default();
+        let (img_path, img_name) = send_weak
+            .upgrade()
+            .map(|ui| {
+                let p = ui.get_staged_image_path().to_string();
+                let n = ui.get_staged_image_name().to_string();
+                if !p.is_empty() {
+                    ui.set_staged_image_path("".into());
+                    ui.set_staged_image_name("".into());
+                }
+                (p, n)
+            })
+            .unwrap_or_default();
 
         if text.is_empty() && img_path.is_empty() {
             return;
@@ -7677,7 +8645,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── stop / cancel callback ────────────────────────────────────────────────
     // Abort the in-flight turn. agentd's cascade_cancel aborts the task but emits
     // no TurnComplete, so we also clear busy + retire pending tool cards locally.
-    let tx_stop   = tx.clone();
+    let tx_stop = tx.clone();
     let stop_weak = ui.as_weak();
     ui.on_stop_turn(move || {
         let payload = serde_json::json!({"type": "user_cancel"}).to_string();
@@ -7698,7 +8666,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // can't race the in-flight turn (ApexOS's serialized-turn invariant). The
     // agent finishes its step, then sees the hint and web_fetches the URL. No
     // new agentd code (additive: register_mcp_server + tool-event + user_prompt).
-    let tx_occ   = tx.clone();
+    let tx_occ = tx.clone();
     let occ_weak = ui.as_weak();
     ui.on_occipital_steer(move |url| {
         let url = url.trim().to_string();
@@ -7718,8 +8686,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tool_status: "".into(),
             awaiting_approval: false,
         });
-        let text =
-            format!("(navigation) Go here next: {url}\n\nFetch and read it with web_fetch, then continue.");
+        let text = format!(
+            "(navigation) Go here next: {url}\n\nFetch and read it with web_fetch, then continue."
+        );
         let frame = serde_json::json!({ "type": "user_prompt", "text": text }).to_string();
         tx_occ.send(frame).ok();
         if let Some(ui) = occ_weak.upgrade() {
@@ -7803,9 +8772,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // Busy state lands immediately — this callback runs on the Slint thread.
             if let Some(ui) = uw.upgrade() {
                 ui.set_imagine_busy(true);
-                ui.set_imagine_note(if editing { "✎ editing…" } else { "generating…" }.into());
+                ui.set_imagine_note(
+                    if editing {
+                        "✎ editing…"
+                    } else {
+                        "generating…"
+                    }
+                    .into(),
+                );
             }
-            let (prompt, model, aspect) = (prompt.to_string(), model.to_string(), aspect.to_string());
+            let (prompt, model, aspect) =
+                (prompt.to_string(), model.to_string(), aspect.to_string());
             let n = n.max(1) as u32;
             let uw = uw.clone();
             rt_h.spawn(async move {
@@ -7822,11 +8799,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (note, preview, job_id, failed) = match &result {
                     Ok(job) => {
                         let status = job.get("status").and_then(Value::as_str).unwrap_or("");
-                        let id = job.get("job_id").and_then(Value::as_str).unwrap_or("").to_string();
+                        let id = job
+                            .get("job_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
                         if status == "done" && !id.is_empty() {
                             match imagine_fetch_preview(&client, &base, &token, &id).await {
                                 Ok(px) => (imagine_done_note(job, n), Some(px), id, false),
-                                Err(e) => (format!("generated, preview failed: {e}"), None, id, false),
+                                Err(e) => {
+                                    (format!("generated, preview failed: {e}"), None, id, false)
+                                }
                             }
                         } else {
                             let msg = job
@@ -7852,9 +8835,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             // Fresh output owns the stage — stop any playback.
                             imagine_player_reset(&ui, "idle");
                             IMAGINE_CLIP.with(|c| c.borrow_mut().take());
-                            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                                &rgba, w, h,
-                            );
+                            let buf =
+                                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                    &rgba, w, h,
+                                );
                             ui.set_imagine_preview(slint::Image::from_rgba8(buf));
                             ui.set_imagine_preview_kind("image".into());
                             ui.set_imagine_prompt_input("".into());
@@ -7883,123 +8867,141 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         let rt_h = rt.handle().clone();
         let uw = ui.as_weak();
-        ui.on_imagine_generate_video(move |prompt, model, duration, res, aspect, src_id, src_kind| {
-            let cinematic = src_kind.as_str() == "cinematic";
-            if let Some(ui) = uw.upgrade() {
-                ui.set_imagine_busy(true);
-                ui.set_imagine_note(
-                    if cinematic { "✨ 1/2 — crafting the quality still…" } else { "submitting…" }
-                        .into(),
-                );
-            }
-            let (prompt, model, res, aspect) =
-                (prompt.to_string(), model.to_string(), res.to_string(), aspect.to_string());
-            let (src_id, src_kind) = (src_id.to_string(), src_kind.to_string());
-            let rt_h2 = rt_h.clone();
-            let uw = uw.clone();
-            rt_h.spawn(async move {
-                let (base, token) = imagine_reach();
-                let client = reqwest::Client::new();
-                let result = if token.is_empty() {
-                    Err("no token — see docs/imaginarium.md".to_string())
-                } else if src_kind == "cinematic" {
-                    // T2I2V (André's pipeline, 2026-07-29): video-1.5 is
-                    // I2V-only upstream — so craft a quality still from the
-                    // prompt first (synchronous), then hand its library ref to
-                    // v1.5 at 1080p. Two visible spends, one button.
-                    let mut still =
-                        serde_json::json!({ "prompt": prompt, "n": 1, "model": "quality" });
-                    if !aspect.is_empty() && aspect != "default" {
-                        still["aspect_ratio"] = Value::String(aspect.clone());
-                    }
-                    match imagine_post_job(&client, &base, &token, "/v1/images/generations", &still)
-                        .await
-                    {
-                        Ok(img) => {
-                            let img_id = img
-                                .get("job_id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            if img.get("status").and_then(Value::as_str) == Some("done")
-                                && !img_id.is_empty()
-                            {
-                                let uw3 = uw.clone();
-                                slint::invoke_from_event_loop(move || {
-                                    if let Some(ui) = uw3.upgrade() {
-                                        ui.set_imagine_note(
-                                            "✨ 2/2 — still crafted, v1.5 animating at 1080p…"
-                                                .into(),
-                                        );
-                                        ui.invoke_refresh_imagine();
-                                    }
-                                })
-                                .ok();
-                                let (path, body) = imagine_video_body(
-                                    &prompt, "1.5", duration, "1080p", &aspect, &img_id, "image",
-                                );
-                                imagine_post_job(&client, &base, &token, path, &body).await
-                            } else {
-                                let msg = img
-                                    .get("error")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("still generation did not complete");
-                                Err(format!("cinematic step 1 failed: {msg}"))
-                            }
+        ui.on_imagine_generate_video(
+            move |prompt, model, duration, res, aspect, src_id, src_kind| {
+                let cinematic = src_kind.as_str() == "cinematic";
+                if let Some(ui) = uw.upgrade() {
+                    ui.set_imagine_busy(true);
+                    ui.set_imagine_note(
+                        if cinematic {
+                            "✨ 1/2 — crafting the quality still…"
+                        } else {
+                            "submitting…"
                         }
-                        Err(e) => Err(format!("cinematic step 1 failed: {e}")),
-                    }
-                } else {
-                    let (path, body) =
-                        imagine_video_body(&prompt, &model, duration, &res, &aspect, &src_id, &src_kind);
-                    imagine_post_job(&client, &base, &token, path, &body).await
-                };
-                let rows = if token.is_empty() {
-                    Err("unconfigured".to_string())
-                } else {
-                    imagine_fetch_jobs(&client, &base, &token).await
-                };
-                slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = uw.upgrade() {
-                        ui.set_imagine_busy(false);
-                        match &result {
-                            Ok(job) => {
-                                let id = job
+                        .into(),
+                    );
+                }
+                let (prompt, model, res, aspect) = (
+                    prompt.to_string(),
+                    model.to_string(),
+                    res.to_string(),
+                    aspect.to_string(),
+                );
+                let (src_id, src_kind) = (src_id.to_string(), src_kind.to_string());
+                let rt_h2 = rt_h.clone();
+                let uw = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    let client = reqwest::Client::new();
+                    let result = if token.is_empty() {
+                        Err("no token — see docs/imaginarium.md".to_string())
+                    } else if src_kind == "cinematic" {
+                        // T2I2V (André's pipeline, 2026-07-29): video-1.5 is
+                        // I2V-only upstream — so craft a quality still from the
+                        // prompt first (synchronous), then hand its library ref to
+                        // v1.5 at 1080p. Two visible spends, one button.
+                        let mut still =
+                            serde_json::json!({ "prompt": prompt, "n": 1, "model": "quality" });
+                        if !aspect.is_empty() && aspect != "default" {
+                            still["aspect_ratio"] = Value::String(aspect.clone());
+                        }
+                        match imagine_post_job(
+                            &client,
+                            &base,
+                            &token,
+                            "/v1/images/generations",
+                            &still,
+                        )
+                        .await
+                        {
+                            Ok(img) => {
+                                let img_id = img
                                     .get("job_id")
                                     .and_then(Value::as_str)
                                     .unwrap_or("")
                                     .to_string();
-                                let status =
-                                    job.get("status").and_then(Value::as_str).unwrap_or("");
-                                if status == "failed" {
-                                    let msg = job
+                                if img.get("status").and_then(Value::as_str) == Some("done")
+                                    && !img_id.is_empty()
+                                {
+                                    let uw3 = uw.clone();
+                                    slint::invoke_from_event_loop(move || {
+                                        if let Some(ui) = uw3.upgrade() {
+                                            ui.set_imagine_note(
+                                                "✨ 2/2 — still crafted, v1.5 animating at 1080p…"
+                                                    .into(),
+                                            );
+                                            ui.invoke_refresh_imagine();
+                                        }
+                                    })
+                                    .ok();
+                                    let (path, body) = imagine_video_body(
+                                        &prompt, "1.5", duration, "1080p", &aspect, &img_id,
+                                        "image",
+                                    );
+                                    imagine_post_job(&client, &base, &token, path, &body).await
+                                } else {
+                                    let msg = img
                                         .get("error")
                                         .and_then(Value::as_str)
-                                        .unwrap_or("submit failed");
-                                    ui.set_imagine_note(format!("failed: {msg}").into());
-                                } else {
-                                    ui.set_imagine_note(
-                                        "🎞 rendering upstream (~30–90s) — the rail tracks it"
-                                            .into(),
-                                    );
-                                    // The chain is consumed by a successful hand-off.
-                                    ui.set_imagine_chain_source("".into());
-                                    ui.set_imagine_chain_kind("".into());
-                                    ui.set_imagine_prompt_input("".into());
-                                    if !id.is_empty() {
-                                        ui.set_imagine_selected_job(id.clone().into());
-                                        imagine_watch_job(&rt_h2, ui.as_weak(), id);
-                                    }
+                                        .unwrap_or("still generation did not complete");
+                                    Err(format!("cinematic step 1 failed: {msg}"))
                                 }
                             }
-                            Err(e) => ui.set_imagine_note(e.as_str().into()),
+                            Err(e) => Err(format!("cinematic step 1 failed: {e}")),
                         }
-                        apply_imagine_rows(&ui, &rows);
-                    }
-                })
-                .ok();
-            });
-        });
+                    } else {
+                        let (path, body) = imagine_video_body(
+                            &prompt, &model, duration, &res, &aspect, &src_id, &src_kind,
+                        );
+                        imagine_post_job(&client, &base, &token, path, &body).await
+                    };
+                    let rows = if token.is_empty() {
+                        Err("unconfigured".to_string())
+                    } else {
+                        imagine_fetch_jobs(&client, &base, &token).await
+                    };
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw.upgrade() {
+                            ui.set_imagine_busy(false);
+                            match &result {
+                                Ok(job) => {
+                                    let id = job
+                                        .get("job_id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let status =
+                                        job.get("status").and_then(Value::as_str).unwrap_or("");
+                                    if status == "failed" {
+                                        let msg = job
+                                            .get("error")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("submit failed");
+                                        ui.set_imagine_note(format!("failed: {msg}").into());
+                                    } else {
+                                        ui.set_imagine_note(
+                                            "🎞 rendering upstream (~30–90s) — the rail tracks it"
+                                                .into(),
+                                        );
+                                        // The chain is consumed by a successful hand-off.
+                                        ui.set_imagine_chain_source("".into());
+                                        ui.set_imagine_chain_kind("".into());
+                                        ui.set_imagine_prompt_input("".into());
+                                        if !id.is_empty() {
+                                            ui.set_imagine_selected_job(id.clone().into());
+                                            imagine_watch_job(&rt_h2, ui.as_weak(), id);
+                                        }
+                                    }
+                                }
+                                Err(e) => ui.set_imagine_note(e.as_str().into()),
+                            }
+                            apply_imagine_rows(&ui, &rows);
+                        }
+                    })
+                    .ok();
+                });
+            },
+        );
     }
 
     {
@@ -8023,13 +9025,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let (base, token) = imagine_reach();
                 let client = reqwest::Client::new();
                 let job = imagine_fetch_job(&client, &base, &token, &id).await;
-                let mode = job.get("mode").and_then(Value::as_str).unwrap_or("").to_string();
-                let status = job.get("status").and_then(Value::as_str).unwrap_or("").to_string();
-                let err = job.get("error").and_then(Value::as_str).unwrap_or("").to_string();
-                let prompt = job.get("prompt").and_then(Value::as_str).unwrap_or("").to_string();
+                let mode = job
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let status = job
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let err = job
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let prompt = job
+                    .get("prompt")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
                 let is_image = mode.starts_with("image");
                 let preview = if is_image && status == "done" {
-                    imagine_fetch_preview(&client, &base, &token, &id).await.ok()
+                    imagine_fetch_preview(&client, &base, &token, &id)
+                        .await
+                        .ok()
                 } else {
                     None
                 };
@@ -8070,19 +9090,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if let Some(ui) = uw.upgrade() {
                         ui.set_imagine_selected_job(id.into());
                         if let Some((w, h, rgba)) = preview {
-                            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                                &rgba, w, h,
-                            );
+                            let buf =
+                                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                    &rgba, w, h,
+                                );
                             ui.set_imagine_preview(slint::Image::from_rgba8(buf));
                             ui.set_imagine_preview_kind("image".into());
-                            let note = if prompt.is_empty() { status } else { format!("{status} · {prompt}") };
+                            let note = if prompt.is_empty() {
+                                status
+                            } else {
+                                format!("{status} · {prompt}")
+                            };
                             ui.set_imagine_note(note.into());
                         } else if let Some((path, dur, sw, sh, (pw, ph, px))) = clip {
                             // The stage becomes a player: poster up, ▶ armed.
                             IMAGINE_CLIP.with(|c| *c.borrow_mut() = Some((path, dur, sw, sh)));
-                            let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-                                &px, pw, ph,
-                            );
+                            let buf =
+                                slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                    &px, pw, ph,
+                                );
                             ui.set_imagine_preview(slint::Image::from_rgba8(buf));
                             ui.set_imagine_preview_kind("video".into());
                             ui.set_imagine_video_state("ready".into());
@@ -8237,9 +9263,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .send()
                     .await
                 {
-                    Ok(resp) if resp.status().is_success() => {
-                        resp.text().await.unwrap_or_default()
-                    }
+                    Ok(resp) if resp.status().is_success() => resp.text().await.unwrap_or_default(),
                     _ => String::new(),
                 };
                 let name = path.rsplit('/').next().unwrap_or(&path).to_string();
@@ -8257,7 +9281,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_imagine_note(
                                 format!(
                                     "📄 prompt loaded from {name}{}",
-                                    if truncated { " (truncated to 4k chars)" } else { "" }
+                                    if truncated {
+                                        " (truncated to 4k chars)"
+                                    } else {
+                                        ""
+                                    }
                                 )
                                 .into(),
                             );
@@ -8278,17 +9306,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let Some(ui) = uw.upgrade() else { return };
             let id = id.to_string();
             // Label from the rail row (prompt stem, else model) — no refetch.
-            let stem: String = IMAGINE_JOBS.with(|m| {
-                use slint::Model as _;
-                m.borrow().as_ref().and_then(|model| {
-                    model
-                        .iter()
-                        .find(|r| r.id.as_str() == id)
-                        .map(|r| if r.prompt.is_empty() { r.model } else { r.prompt })
+            let stem: String = IMAGINE_JOBS
+                .with(|m| {
+                    use slint::Model as _;
+                    m.borrow().as_ref().and_then(|model| {
+                        model.iter().find(|r| r.id.as_str() == id).map(|r| {
+                            if r.prompt.is_empty() {
+                                r.model
+                            } else {
+                                r.prompt
+                            }
+                        })
+                    })
                 })
-            })
-            .map(|s| s.to_string().chars().take(18).collect())
-            .unwrap_or_else(|| id.chars().take(8).collect());
+                .map(|s| s.to_string().chars().take(18).collect())
+                .unwrap_or_else(|| id.chars().take(8).collect());
             let outcome = EDIT_SOURCES.with(|s| {
                 let mut list = s.borrow_mut();
                 if list.iter().any(|(i, _)| *i == id) {
@@ -8521,7 +9553,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .await
                         .map_err(|e| format!("sonus read failed: {e}"))?;
                     if bytes.len() > 38 * 1024 * 1024 {
-                        return Err("track is over the 38 MB import ceiling — trim it in Audio first".into());
+                        return Err(
+                            "track is over the 38 MB import ceiling — trim it in Audio first"
+                                .into(),
+                        );
                     }
                     use base64::Engine as _;
                     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
@@ -8676,11 +9711,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ── refresh-sessions callback ─────────────────────────────────────────────
-    let rt_handle     = rt.handle().clone();
-    let client_sess   = Arc::clone(&http_client);
+    let rt_handle = rt.handle().clone();
+    let client_sess = Arc::clone(&http_client);
     let http_base_sess = http_base.clone();
     ui.on_refresh_sessions(move || {
-        let base   = http_base_sess.clone();
+        let base = http_base_sess.clone();
         let client = Arc::clone(&client_sess);
         rt_handle.spawn(async move {
             let items = fetch_sessions(&client, &base).await;
@@ -8692,8 +9727,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // ── restore-session callback ──────────────────────────────────────────────
-    let tx_restore       = tx.clone();
-    let ui_weak_restore  = ui.as_weak();
+    let tx_restore = tx.clone();
+    let ui_weak_restore = ui.as_weak();
     ui.on_restore_session(move |session_id| {
         // Clear current message list and switch to chat view
         clear_messages();
@@ -8744,7 +9779,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let uw = ui.as_weak();
         ui.on_sessions_clear_selection(move || {
             clear_session_selection();
-            if let Some(ui) = uw.upgrade() { ui.set_sessions_selected_count(0); }
+            if let Some(ui) = uw.upgrade() {
+                ui.set_sessions_selected_count(0);
+            }
         });
     }
     {
@@ -8753,10 +9790,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let h = rt.handle().clone();
         ui.on_sessions_export_selected(move || {
             let ids = selected_session_ids();
-            if ids.is_empty() { return; }
+            if ids.is_empty() {
+                return;
+            }
             let (base, client) = (base.clone(), Arc::clone(&client));
             h.spawn(async move {
-                export_sessions(&client, &base, serde_json::json!({ "ids": ids, "format": "md" })).await;
+                export_sessions(
+                    &client,
+                    &base,
+                    serde_json::json!({ "ids": ids, "format": "md" }),
+                )
+                .await;
             });
         });
     }
@@ -8767,7 +9811,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_sessions_export_all(move || {
             let (base, client) = (base.clone(), Arc::clone(&client));
             h.spawn(async move {
-                export_sessions(&client, &base, serde_json::json!({ "all": true, "format": "md" })).await;
+                export_sessions(
+                    &client,
+                    &base,
+                    serde_json::json!({ "all": true, "format": "md" }),
+                )
+                .await;
             });
         });
     }
@@ -8778,21 +9827,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let uw = ui.as_weak();
         ui.on_sessions_archive_selected(move || {
             let ids = selected_session_ids();
-            if ids.is_empty() { return; }
+            if ids.is_empty() {
+                return;
+            }
             let (base, client, uw) = (base.clone(), Arc::clone(&client), uw.clone());
             h.spawn(async move {
                 let mut n = 0;
                 for id in &ids {
-                    if client.post(format!("{base}/api/sessions/{id}/archive"))
-                        .timeout(std::time::Duration::from_secs(8)).send().await
-                        .map(|r| r.status().is_success()).unwrap_or(false) { n += 1; }
+                    if client
+                        .post(format!("{base}/api/sessions/{id}/archive"))
+                        .timeout(std::time::Duration::from_secs(8))
+                        .send()
+                        .await
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false)
+                    {
+                        n += 1;
+                    }
                 }
                 let items = fetch_sessions(&client, &base).await;
                 slint::invoke_from_event_loop(move || {
                     replace_sessions(items);
                     clear_session_selection();
-                    if let Some(ui) = uw.upgrade() { ui.set_sessions_selected_count(0); }
-                }).ok();
+                    if let Some(ui) = uw.upgrade() {
+                        ui.set_sessions_selected_count(0);
+                    }
+                })
+                .ok();
                 notify(ToastKind::Info, format!("Archived {n} session(s)"));
             });
         });
@@ -8804,22 +9865,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let uw = ui.as_weak();
         ui.on_sessions_delete_selected(move || {
             let ids = selected_session_ids();
-            if ids.is_empty() { return; }
+            if ids.is_empty() {
+                return;
+            }
             let (base, client, uw) = (base.clone(), Arc::clone(&client), uw.clone());
             h.spawn(async move {
                 let mut n = 0;
                 for id in &ids {
-                    if client.delete(format!("{base}/api/sessions/{id}"))
-                        .timeout(std::time::Duration::from_secs(8)).send().await
+                    if client
+                        .delete(format!("{base}/api/sessions/{id}"))
+                        .timeout(std::time::Duration::from_secs(8))
+                        .send()
+                        .await
                         .ok()
-                        .map(|r| r.status().is_success()).unwrap_or(false) { n += 1; }
+                        .map(|r| r.status().is_success())
+                        .unwrap_or(false)
+                    {
+                        n += 1;
+                    }
                 }
                 let items = fetch_sessions(&client, &base).await;
                 slint::invoke_from_event_loop(move || {
                     replace_sessions(items);
                     clear_session_selection();
-                    if let Some(ui) = uw.upgrade() { ui.set_sessions_selected_count(0); }
-                }).ok();
+                    if let Some(ui) = uw.upgrade() {
+                        ui.set_sessions_selected_count(0);
+                    }
+                })
+                .ok();
                 notify(ToastKind::Warn, format!("Deleted {n} session(s)"));
             });
         });
@@ -8833,19 +9906,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let uw = ui.as_weak();
         ui.on_sessions_consolidate_selected(move || {
             let ids = selected_session_ids();
-            if ids.is_empty() { return; }
+            if ids.is_empty() {
+                return;
+            }
             let (base, client, uw) = (base.clone(), Arc::clone(&client), uw.clone());
             h.spawn(async move {
-                notify(ToastKind::Info, format!("Consolidating {} session(s) into cerebro…", ids.len()));
+                notify(
+                    ToastKind::Info,
+                    format!("Consolidating {} session(s) into cerebro…", ids.len()),
+                );
                 let mut ok = 0;
                 for id in &ids {
-                    if consolidate_one(&client, &base, *id).await { ok += 1; }
+                    if consolidate_one(&client, &base, *id).await {
+                        ok += 1;
+                    }
                 }
                 slint::invoke_from_event_loop(move || {
                     clear_session_selection();
-                    if let Some(ui) = uw.upgrade() { ui.set_sessions_selected_count(0); }
-                }).ok();
-                notify(ToastKind::Success, format!("Consolidated {ok}/{} into cerebro", ids.len()));
+                    if let Some(ui) = uw.upgrade() {
+                        ui.set_sessions_selected_count(0);
+                    }
+                })
+                .ok();
+                notify(
+                    ToastKind::Success,
+                    format!("Consolidated {ok}/{} into cerebro", ids.len()),
+                );
             });
         });
     }
@@ -8858,13 +9944,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let uw = ui.as_weak();
         ui.on_sessions_consolidate_delete_selected(move || {
             let ids = selected_session_ids();
-            if ids.is_empty() { return; }
+            if ids.is_empty() {
+                return;
+            }
             let (base, client, uw) = (base.clone(), Arc::clone(&client), uw.clone());
             h.spawn(async move {
-                notify(ToastKind::Info, format!("Consolidating {} session(s) before delete…", ids.len()));
+                notify(
+                    ToastKind::Info,
+                    format!("Consolidating {} session(s) before delete…", ids.len()),
+                );
                 let (mut deleted, mut kept) = (0, 0);
                 for id in &ids {
-                    if consolidate_one(&client, &base, *id).await && delete_one(&client, &base, *id).await {
+                    if consolidate_one(&client, &base, *id).await
+                        && delete_one(&client, &base, *id).await
+                    {
                         deleted += 1;
                     } else {
                         kept += 1; // consolidation (or delete) failed → keep the session
@@ -8874,12 +9967,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 slint::invoke_from_event_loop(move || {
                     replace_sessions(items);
                     clear_session_selection();
-                    if let Some(ui) = uw.upgrade() { ui.set_sessions_selected_count(0); }
-                }).ok();
+                    if let Some(ui) = uw.upgrade() {
+                        ui.set_sessions_selected_count(0);
+                    }
+                })
+                .ok();
                 if kept > 0 {
-                    notify(ToastKind::Warn, format!("Saved + deleted {deleted}; kept {kept} (not consolidated)"));
+                    notify(
+                        ToastKind::Warn,
+                        format!("Saved + deleted {deleted}; kept {kept} (not consolidated)"),
+                    );
                 } else {
-                    notify(ToastKind::Success, format!("Consolidated → cerebro + deleted {deleted}"));
+                    notify(
+                        ToastKind::Success,
+                        format!("Consolidated → cerebro + deleted {deleted}"),
+                    );
                 }
             });
         });
@@ -8894,7 +9996,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         // Models live in thread-locals (Slint-thread-owned) so the async fetch
         // carries only Send data and populates them via invoke_from_event_loop.
-        let users_model:  Rc<slint::VecModel<UserDef>>  = Rc::new(slint::VecModel::default());
+        let users_model: Rc<slint::VecModel<UserDef>> = Rc::new(slint::VecModel::default());
         let agents_model: Rc<slint::VecModel<AgentDef>> = Rc::new(slint::VecModel::default());
         ui.set_identity_users(slint::ModelRc::from(users_model.clone()));
         ui.set_identity_agents(slint::ModelRc::from(agents_model.clone()));
@@ -8910,46 +10012,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let ui_w = ui.as_weak();
             let client = Arc::clone(&http_client);
             let base = http_base.clone();
-            let has_token = std::env::var("AGENTD_TOKEN").map(|t| !t.is_empty()).unwrap_or(false);
+            let has_token = std::env::var("AGENTD_TOKEN")
+                .map(|t| !t.is_empty())
+                .unwrap_or(false);
             rt.handle().spawn(async move {
                 if has_token {
                     let v = json_get(&client, format!("{base}/api/identities")).await;
-                    let users: Vec<UserRow> = v["users"].as_array().map(|a| a.iter().map(|u| UserRow {
-                        id:      u["id"].as_str().unwrap_or("").to_string(),
-                        name:    u["name"].as_str().unwrap_or("").to_string(),
-                        has_pin: u["has_pin"].as_bool().unwrap_or(false),
-                    }).collect()).unwrap_or_default();
-                    let agents: Vec<AgentRow> = v["agents"].as_array().map(|a| a.iter().map(|g| AgentRow {
-                        id:    g["id"].as_str().unwrap_or("").to_string(),
-                        name:  g["name"].as_str().unwrap_or("").to_string(),
-                        owner: g["owner"].as_str().unwrap_or("").to_string(),
-                    }).collect()).unwrap_or_default();
-                    let trivial = users.len() <= 1
-                        && users.iter().all(|u| !u.has_pin)
-                        && agents.len() <= 1;
+                    let users: Vec<UserRow> = v["users"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|u| UserRow {
+                                    id: u["id"].as_str().unwrap_or("").to_string(),
+                                    name: u["name"].as_str().unwrap_or("").to_string(),
+                                    has_pin: u["has_pin"].as_bool().unwrap_or(false),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let agents: Vec<AgentRow> = v["agents"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|g| AgentRow {
+                                    id: g["id"].as_str().unwrap_or("").to_string(),
+                                    name: g["name"].as_str().unwrap_or("").to_string(),
+                                    owner: g["owner"].as_str().unwrap_or("").to_string(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let trivial =
+                        users.len() <= 1 && users.iter().all(|u| !u.has_pin) && agents.len() <= 1;
                     slint::invoke_from_event_loop(move || {
                         let Some(ui) = ui_w.upgrade() else { return };
-                        let user_defs: Vec<UserDef> = users.iter().map(|u| UserDef {
-                            id: u.id.clone().into(), name: u.name.clone().into(),
-                            has_pin: u.has_pin, glyph: id_glyph(&u.name),
-                        }).collect();
-                        ID_STATE.with(|s| { let mut s = s.borrow_mut(); s.users = users; s.agents = agents; });
+                        let user_defs: Vec<UserDef> = users
+                            .iter()
+                            .map(|u| UserDef {
+                                id: u.id.clone().into(),
+                                name: u.name.clone().into(),
+                                has_pin: u.has_pin,
+                                glyph: id_glyph(&u.name),
+                            })
+                            .collect();
+                        ID_STATE.with(|s| {
+                            let mut s = s.borrow_mut();
+                            s.users = users;
+                            s.agents = agents;
+                        });
                         if !trivial {
-                            ID_USERS.with(|m| { if let Some(model) = m.borrow().as_ref() { model.set_vec(user_defs); } });
+                            ID_USERS.with(|m| {
+                                if let Some(model) = m.borrow().as_ref() {
+                                    model.set_vec(user_defs);
+                                }
+                            });
                             ui.set_identity_step(0);
                             ui.set_identity_pin_filled(0);
                             ui.set_identity_pin_error(false);
                             ui.set_identity_wizard_open(true);
                         }
-                    }).ok();
+                    })
+                    .ok();
                 } else {
                     // LOGIN mode — ungated profile list. A pick → PIN or immediate login.
                     let v = json_get(&client, format!("{base}/api/auth/profiles")).await;
-                    let users: Vec<UserRow> = v["users"].as_array().map(|a| a.iter().map(|u| UserRow {
-                        id:      u["id"].as_str().unwrap_or("").to_string(),
-                        name:    u["name"].as_str().unwrap_or("").to_string(),
-                        has_pin: u["has_pin"].as_bool().unwrap_or(false),
-                    }).collect()).unwrap_or_default();
+                    let users: Vec<UserRow> = v["users"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .map(|u| UserRow {
+                                    id: u["id"].as_str().unwrap_or("").to_string(),
+                                    name: u["name"].as_str().unwrap_or("").to_string(),
+                                    has_pin: u["has_pin"].as_bool().unwrap_or(false),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
 
                     let setup_required = v["setup_required"].as_bool().unwrap_or(false);
                     let login_open = v["login_open"].as_bool().unwrap_or(true);
@@ -8958,31 +10096,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     // logs in with zero taps; a PIN one jumps straight to the keypad.
                     // Never auto-skip while the node is unclaimed.
                     let default_user = v["default_user"].as_str().map(|s| s.to_string());
-                    let default_profile = default_user.as_ref()
+                    let default_profile = default_user
+                        .as_ref()
                         .and_then(|du| users.iter().find(|u| &u.id == du).cloned());
                     if !setup_required {
                         if let Some(dp) = default_profile.as_ref().filter(|u| !u.has_pin) {
-                            do_login(&client, &base, dp.id.clone(), String::new(), ui_w.clone()).await;
+                            do_login(&client, &base, dp.id.clone(), String::new(), ui_w.clone())
+                                .await;
                         }
                     }
                     let pin_default = default_profile.filter(|u| u.has_pin);
 
                     slint::invoke_from_event_loop(move || {
                         let Some(ui) = ui_w.upgrade() else { return };
-                        let user_defs: Vec<UserDef> = users.iter().map(|u| UserDef {
-                            id: u.id.clone().into(), name: u.name.clone().into(),
-                            has_pin: u.has_pin, glyph: id_glyph(&u.name),
-                        }).collect();
+                        let user_defs: Vec<UserDef> = users
+                            .iter()
+                            .map(|u| UserDef {
+                                id: u.id.clone().into(),
+                                name: u.name.clone().into(),
+                                has_pin: u.has_pin,
+                                glyph: id_glyph(&u.name),
+                            })
+                            .collect();
                         ID_STATE.with(|s| {
                             let mut s = s.borrow_mut();
-                            s.users = users; s.login = true; s.setup = setup_required && login_open;
+                            s.users = users;
+                            s.login = true;
+                            s.setup = setup_required && login_open;
                             if setup_required && login_open {
                                 s.selected = "owner".to_string();
                             } else if let Some(pd) = &pin_default {
                                 s.selected = pd.id.clone();
                             }
                         });
-                        ID_USERS.with(|m| { if let Some(model) = m.borrow().as_ref() { model.set_vec(user_defs); } });
+                        ID_USERS.with(|m| {
+                            if let Some(model) = m.borrow().as_ref() {
+                                model.set_vec(user_defs);
+                            }
+                        });
                         ui.set_identity_pin_filled(0);
                         ui.set_identity_pin_error(false);
                         if setup_required && !login_open {
@@ -8990,7 +10141,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_identity_step(0);
                         } else if setup_required {
                             ui.set_identity_selected_name("Owner".into());
-                            ui.set_identity_pin_message("Set an owner PIN to claim this node".into());
+                            ui.set_identity_pin_message(
+                                "Set an owner PIN to claim this node".into(),
+                            );
                             ui.set_identity_step(1);
                         } else {
                             ui.set_identity_pin_message("".into());
@@ -9002,7 +10155,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         ui.set_identity_wizard_open(true);
-                    }).ok();
+                    })
+                    .ok();
                 }
             });
         }
@@ -9019,12 +10173,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let Some(ui) = ui_w.upgrade() else { return };
                 let (has_pin, name) = ID_STATE.with(|s| {
                     let s = s.borrow();
-                    s.users.iter().find(|u| u.id == id)
+                    s.users
+                        .iter()
+                        .find(|u| u.id == id)
                         .map(|u| (u.has_pin, u.name.clone()))
                         .unwrap_or((false, id.clone()))
                 });
                 let login = ID_STATE.with(|s| s.borrow().login);
-                ID_STATE.with(|s| { let mut s = s.borrow_mut(); s.selected = id.clone(); s.pin.clear(); });
+                ID_STATE.with(|s| {
+                    let mut s = s.borrow_mut();
+                    s.selected = id.clone();
+                    s.pin.clear();
+                });
                 ui.set_identity_selected_name(name.into());
                 ui.set_identity_pin_filled(0);
                 ui.set_identity_pin_error(false);
@@ -9032,8 +10192,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if has_pin {
                     ui.set_identity_step(1);
                 } else if login {
-                    let (client, base, ui_w2) = (Arc::clone(&client_c), base_c.clone(), ui_w.clone());
-                    rt_h.spawn(async move { do_login(&client, &base, id, String::new(), ui_w2).await; });
+                    let (client, base, ui_w2) =
+                        (Arc::clone(&client_c), base_c.clone(), ui_w.clone());
+                    rt_h.spawn(async move {
+                        do_login(&client, &base, id, String::new(), ui_w2).await;
+                    });
                 } else {
                     id_load_agents(&id);
                     ui.set_identity_step(2);
@@ -9051,12 +10214,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let k = k.to_string();
                 let Some(ui) = ui_w.upgrade() else { return };
                 if k == "DEL" {
-                    let n = ID_STATE.with(|s| { let mut s = s.borrow_mut(); s.pin.pop(); s.pin.chars().count() });
+                    let n = ID_STATE.with(|s| {
+                        let mut s = s.borrow_mut();
+                        s.pin.pop();
+                        s.pin.chars().count()
+                    });
                     ui.set_identity_pin_filled(n as i32);
                     ui.set_identity_pin_error(false);
                     ui.set_identity_pin_message("".into());
                 } else if k == "OK" {
-                    let (user_id, pin) = ID_STATE.with(|s| { let s = s.borrow(); (s.selected.clone(), s.pin.clone()) });
+                    let (user_id, pin) = ID_STATE.with(|s| {
+                        let s = s.borrow();
+                        (s.selected.clone(), s.pin.clone())
+                    });
                     let login = ID_STATE.with(|s| s.borrow().login);
                     let ui_w2 = ui_w.clone();
                     let client = Arc::clone(&client_c);
@@ -9073,23 +10243,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             return;
                         }
                         let body = serde_json::json!({ "user_id": user_id, "pin": pin });
-                        let (ok, locked, retry, reached) = match client.post(format!("{base}/api/identities/verify"))
+                        let (ok, locked, retry, reached) = match client
+                            .post(format!("{base}/api/identities/verify"))
                             .json(&body)
                             .timeout(std::time::Duration::from_secs(8))
-                            .send().await
+                            .send()
+                            .await
                         {
                             Ok(r) => {
                                 let v = r.json::<Value>().await.unwrap_or(Value::Null);
-                                (v["ok"].as_bool().unwrap_or(false),
-                                 v["locked"].as_bool().unwrap_or(false),
-                                 v["retry_after_secs"].as_u64(),
-                                 true)
+                                (
+                                    v["ok"].as_bool().unwrap_or(false),
+                                    v["locked"].as_bool().unwrap_or(false),
+                                    v["retry_after_secs"].as_u64(),
+                                    true,
+                                )
                             }
                             Err(_) => (false, false, None, false),
                         };
                         slint::invoke_from_event_loop(move || {
                             let Some(ui) = ui_w2.upgrade() else { return };
-                            let owner = ID_STATE.with(|s| { let mut s = s.borrow_mut(); s.pin.clear(); s.selected.clone() });
+                            let owner = ID_STATE.with(|s| {
+                                let mut s = s.borrow_mut();
+                                s.pin.clear();
+                                s.selected.clone()
+                            });
                             ui.set_identity_pin_filled(0);
                             if ok {
                                 id_load_agents(&owner);
@@ -9103,19 +10281,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 } else if locked {
                                     match retry {
                                         Some(s) => format!("Too many tries — locked {s}s"),
-                                        None    => "Too many tries — locked".to_string(),
+                                        None => "Too many tries — locked".to_string(),
                                     }
                                 } else {
                                     "Wrong PIN — try again".to_string()
                                 };
                                 ui.set_identity_pin_message(msg.into());
                             }
-                        }).ok();
+                        })
+                        .ok();
                     });
                 } else {
                     let n = ID_STATE.with(|s| {
                         let mut s = s.borrow_mut();
-                        if s.pin.chars().count() < 6 { s.pin.push_str(&k); }
+                        if s.pin.chars().count() < 6 {
+                            s.pin.push_str(&k);
+                        }
                         s.pin.chars().count()
                     });
                     ui.set_identity_pin_filled(n as i32);
@@ -9130,7 +10311,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let ui_w = ui.as_weak();
             let tx_c = tx.clone();
             ui.on_identity_pick_agent(move |id| {
-                let payload = serde_json::json!({ "type": "hello", "agent_id": id.to_string() }).to_string();
+                let payload =
+                    serde_json::json!({ "type": "hello", "agent_id": id.to_string() }).to_string();
                 tx_c.send(payload).ok();
                 if let Some(ui) = ui_w.upgrade() {
                     ui.set_identity_wizard_open(false);
@@ -9155,29 +10337,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── toggle-recording callback ─────────────────────────────────────────────
     // First tap  → POST /api/record/start → set recording=true
     // Second tap → POST /api/record/stop  → whisper transcription → auto-send
-    let rt_h_rec     = rt.handle().clone();
-    let client_rec   = Arc::clone(&http_client);
-    let base_rec     = http_base.clone();
-    let ui_weak_rec  = ui.as_weak();
-    let tx_rec       = tx.clone();
+    let rt_h_rec = rt.handle().clone();
+    let client_rec = Arc::clone(&http_client);
+    let base_rec = http_base.clone();
+    let ui_weak_rec = ui.as_weak();
+    let tx_rec = tx.clone();
     ui.on_toggle_recording(move || {
-        let currently_recording = ui_weak_rec.upgrade()
+        let currently_recording = ui_weak_rec
+            .upgrade()
             .map(|u| u.get_recording())
             .unwrap_or(false);
         let client = Arc::clone(&client_rec);
-        let base   = base_rec.clone();
-        let ui_w   = ui_weak_rec.clone();
-        let tx     = tx_rec.clone();
-        let rt_h   = rt_h_rec.clone();
+        let base = base_rec.clone();
+        let ui_w = ui_weak_rec.clone();
+        let tx = tx_rec.clone();
+        let rt_h = rt_h_rec.clone();
         if !currently_recording {
             rt_h.spawn(async move {
                 let ok = mic_record_start();
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_w.upgrade() {
-                        if ok { ui.set_recording(true); ui.set_face_state("listening".into()); }
-                        else  { toast(ToastKind::Error, "Microphone unavailable"); }
+                        if ok {
+                            ui.set_recording(true);
+                            ui.set_face_state("listening".into());
+                        } else {
+                            toast(ToastKind::Error, "Microphone unavailable");
+                        }
                     }
-                }).ok();
+                })
+                .ok();
             });
         } else {
             rt_h.spawn(async move {
@@ -9185,7 +10373,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = ui_w.upgrade() {
                         ui.set_recording(false);
-                        if !ui.get_agent_busy() { ui.set_face_state("idle".into()); }
+                        if !ui.get_agent_busy() {
+                            ui.set_face_state("idle".into());
+                        }
                         if !text.is_empty() {
                             maybe_push_time_divider();
                             push_message(MessageItem {
@@ -9199,18 +10389,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 tool_status: "".into(),
                                 awaiting_approval: false,
                             });
-                            let payload = serde_json::json!({"type":"user_prompt","text":&text}).to_string();
+                            let payload =
+                                serde_json::json!({"type":"user_prompt","text":&text}).to_string();
                             tx.send(payload).ok();
                             bump_scroll(&ui);
                         }
                     }
-                }).ok();
+                })
+                .ok();
             });
         }
     });
 
     // ── toggle-tts callback ───────────────────────────────────────────────────
-    let tts_flag    = Arc::clone(&tts_enabled);
+    let tts_flag = Arc::clone(&tts_enabled);
     let ui_weak_tts = ui.as_weak();
     ui.on_toggle_tts(move || {
         let new_val = !tts_flag.load(Ordering::SeqCst);
@@ -9221,23 +10413,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // ── refresh-settings callback ─────────────────────────────────────────────
-    let rt_h_stg   = rt.handle().clone();
+    let rt_h_stg = rt.handle().clone();
     let client_stg = Arc::clone(&http_client);
-    let base_stg   = http_base.clone();
+    let base_stg = http_base.clone();
     let ui_weak_stg = ui.as_weak();
     ui.on_refresh_settings(move || {
         let client = Arc::clone(&client_stg);
-        let base   = base_stg.clone();
-        let ui_w   = ui_weak_stg.clone();
+        let base = base_stg.clone();
+        let ui_w = ui_weak_stg.clone();
         rt_h_stg.spawn(async move {
             let data = fetch_settings(&client, &base).await;
             // Slice 3e: who am I (session-token login) + is my profile this device's
             // auto-login default? `me.user_id` is null for the admin/device token.
             let me = json_get(&client, format!("{base}/api/auth/me")).await;
-            let me_id   = me["user_id"].as_str().unwrap_or("").to_string();
+            let me_id = me["user_id"].as_str().unwrap_or("").to_string();
             let me_name = me["name"].as_str().unwrap_or("").to_string();
             let default_user = json_get(&client, format!("{base}/api/auth/profiles")).await
-                ["default_user"].as_str().unwrap_or("").to_string();
+                ["default_user"]
+                .as_str()
+                .unwrap_or("")
+                .to_string();
             let is_default = !me_id.is_empty() && me_id == default_user;
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
@@ -9261,34 +10456,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_settings_login_is_default(is_default);
                     set_models_full(data.models);
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // Slice 3e: set/clear this device's auto-login default = the logged-in profile.
-    let rt_h_dl   = rt.handle().clone();
+    let rt_h_dl = rt.handle().clone();
     let client_dl = Arc::clone(&http_client);
-    let base_dl   = http_base.clone();
+    let base_dl = http_base.clone();
     let ui_weak_dl = ui.as_weak();
     ui.on_set_default_login(move |enabled| {
         let me = LOGIN_ME.with(|m| m.borrow().clone());
-        if me.is_empty() { return; }   // admin/device token — no profile to default
+        if me.is_empty() {
+            return;
+        } // admin/device token — no profile to default
         let user_id = if enabled { me } else { String::new() };
         let client = Arc::clone(&client_dl);
-        let base   = base_dl.clone();
-        let ui_w   = ui_weak_dl.clone();
+        let base = base_dl.clone();
+        let ui_w = ui_weak_dl.clone();
         rt_h_dl.spawn(async move {
-            let ok = client.post(format!("{base}/api/auth/default"))
+            let ok = client
+                .post(format!("{base}/api/auth/default"))
                 .json(&serde_json::json!({ "user_id": user_id }))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
             if ok {
-                notify(ToastKind::Success, if enabled { "Auto-login set for this device" } else { "Auto-login cleared" });
+                notify(
+                    ToastKind::Success,
+                    if enabled {
+                        "Auto-login set for this device"
+                    } else {
+                        "Auto-login cleared"
+                    },
+                );
                 slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_w.upgrade() { ui.set_settings_login_is_default(enabled); }
-                }).ok();
+                    if let Some(ui) = ui_w.upgrade() {
+                        ui.set_settings_login_is_default(enabled);
+                    }
+                })
+                .ok();
             } else {
                 notify(ToastKind::Error, "Couldn't update auto-login");
             }
@@ -9296,24 +10506,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // ── Tier-A parity apps: refresh + mesh peer actions ───────────────────────
-    let rt_h_ev    = rt.handle().clone();
-    let client_ev  = Arc::clone(&http_client);
-    let base_ev    = http_base.clone();
+    let rt_h_ev = rt.handle().clone();
+    let client_ev = Arc::clone(&http_client);
+    let base_ev = http_base.clone();
     ui.on_refresh_events(move |types, hours| {
         let client = Arc::clone(&client_ev);
-        let base   = base_ev.clone();
+        let base = base_ev.clone();
         rt_h_ev.spawn(async move {
             let items = fetch_events(&client, &base, types.as_str(), hours).await;
             slint::invoke_from_event_loop(move || replace_events(items)).ok();
         });
     });
 
-    let rt_h_mesh   = rt.handle().clone();
+    let rt_h_mesh = rt.handle().clone();
     let client_mesh = Arc::clone(&http_client);
-    let base_mesh   = http_base.clone();
+    let base_mesh = http_base.clone();
     ui.on_refresh_mesh(move || {
         let client = Arc::clone(&client_mesh);
-        let base   = base_mesh.clone();
+        let base = base_mesh.clone();
         rt_h_mesh.spawn(async move {
             let items = fetch_mesh(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_mesh(items)).ok();
@@ -9325,7 +10535,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // it as before (the server also persisted each, so the two stay in step).
     {
         let client = Arc::clone(&http_client);
-        let base   = http_base.clone();
+        let base = http_base.clone();
         rt.handle().spawn(async move {
             let rows = fetch_inbox(&client, &base).await;
             slint::invoke_from_event_loop(move || seed_inbox(rows)).ok();
@@ -9343,12 +10553,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             inbox_clear_session(session);
             // Persist the read so the cleared unread survives a restart.
             let client = Arc::clone(&client_read);
-            let base   = base_read.clone();
+            let base = base_read.clone();
             rt_h_read.spawn(async move {
-                let _ = client.post(format!("{base}/api/mesh/inbox/read"))
+                let _ = client
+                    .post(format!("{base}/api/mesh/inbox/read"))
                     .json(&serde_json::json!({ "session": session as u64 }))
                     .timeout(std::time::Duration::from_secs(8))
-                    .send().await;
+                    .send()
+                    .await;
             });
             if let Some(ui) = uw.upgrade() {
                 ui.invoke_restore_session(session);
@@ -9356,131 +10568,162 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let rt_h_addp    = rt.handle().clone();
-    let client_addp  = Arc::clone(&http_client);
-    let base_addp    = http_base.clone();
+    let rt_h_addp = rt.handle().clone();
+    let client_addp = Arc::clone(&http_client);
+    let base_addp = http_base.clone();
     ui.on_add_peer(move |node_id, ws_url, token| {
         let client = Arc::clone(&client_addp);
-        let base   = base_addp.clone();
-        let id     = node_id.to_string();
-        let url    = ws_url.to_string();
-        let tok    = token.trim().to_string();
+        let base = base_addp.clone();
+        let id = node_id.to_string();
+        let url = ws_url.to_string();
+        let tok = token.trim().to_string();
         rt_h_addp.spawn(async move {
             // token is the peer's AGENTD_TOKEN, needed for cross-node a2a. Optional —
             // omit for an auth-disabled peer. Send it only when non-empty.
             let mut body = serde_json::json!({"node_id": id, "ws_url": url});
-            if !tok.is_empty() { body["token"] = serde_json::Value::String(tok); }
+            if !tok.is_empty() {
+                body["token"] = serde_json::Value::String(tok);
+            }
             // The handler returns {ok:false} as HTTP 200, so check the body, not the
             // status — otherwise a failed save() (e.g. EPERM on peers.toml) would
             // flash "Peer added" while the row never moves to saved.
-            let ok = match client.post(format!("{base}/api/mesh/peers"))
+            let ok = match client
+                .post(format!("{base}/api/mesh/peers"))
                 .json(&body)
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
             {
-                Ok(r)  => r.json::<serde_json::Value>().await
-                            .map(|v| v["ok"].as_bool().unwrap_or(false))
-                            .unwrap_or(false),
+                Ok(r) => r
+                    .json::<serde_json::Value>()
+                    .await
+                    .map(|v| v["ok"].as_bool().unwrap_or(false))
+                    .unwrap_or(false),
                 Err(_) => false,
             };
-            if ok { notify(ToastKind::Success, "Peer added"); }
-            else  { notify(ToastKind::Error, "Failed to add peer"); }
+            if ok {
+                notify(ToastKind::Success, "Peer added");
+            } else {
+                notify(ToastKind::Error, "Failed to add peer");
+            }
             // Re-scan so the row moves from discovered → saved.
             let items = fetch_mesh(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_mesh(items)).ok();
         });
     });
 
-    let rt_h_rmp    = rt.handle().clone();
-    let client_rmp  = Arc::clone(&http_client);
-    let base_rmp    = http_base.clone();
+    let rt_h_rmp = rt.handle().clone();
+    let client_rmp = Arc::clone(&http_client);
+    let base_rmp = http_base.clone();
     ui.on_remove_peer(move |node_id| {
         let client = Arc::clone(&client_rmp);
-        let base   = base_rmp.clone();
-        let id     = node_id.to_string();
+        let base = base_rmp.clone();
+        let id = node_id.to_string();
         rt_h_rmp.spawn(async move {
-            let ok = match client.delete(format!("{base}/api/mesh/peers/{id}"))
+            let ok = match client
+                .delete(format!("{base}/api/mesh/peers/{id}"))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
             {
-                Ok(r)  => r.json::<serde_json::Value>().await
-                            .map(|v| v["ok"].as_bool().unwrap_or(false))
-                            .unwrap_or(false),
+                Ok(r) => r
+                    .json::<serde_json::Value>()
+                    .await
+                    .map(|v| v["ok"].as_bool().unwrap_or(false))
+                    .unwrap_or(false),
                 Err(_) => false,
             };
-            if ok { notify(ToastKind::Info, "Peer removed"); }
-            else  { notify(ToastKind::Error, "Failed to remove peer"); }
+            if ok {
+                notify(ToastKind::Info, "Peer removed");
+            } else {
+                notify(ToastKind::Error, "Failed to remove peer");
+            }
             let items = fetch_mesh(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_mesh(items)).ok();
         });
     });
 
     // PAIR (host): generate a code on THIS node, show it for another node to enter.
-    let rt_h_spair    = rt.handle().clone();
-    let client_spair  = Arc::clone(&http_client);
-    let base_spair    = http_base.clone();
+    let rt_h_spair = rt.handle().clone();
+    let client_spair = Arc::clone(&http_client);
+    let base_spair = http_base.clone();
     let ui_weak_spair = ui.as_weak();
     ui.on_start_pairing(move || {
         let client = Arc::clone(&client_spair);
-        let base   = base_spair.clone();
-        let ui_w   = ui_weak_spair.clone();
+        let base = base_spair.clone();
+        let ui_w = ui_weak_spair.clone();
         rt_h_spair.spawn(async move {
-            let (code, ttl) = match client.post(format!("{base}/api/mesh/pair/start"))
+            let (code, ttl) = match client
+                .post(format!("{base}/api/mesh/pair/start"))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
             {
                 Ok(r) => {
                     let v = r.json::<serde_json::Value>().await.unwrap_or_default();
-                    (v["code"].as_str().unwrap_or("").to_string(),
-                     v["ttl_secs"].as_i64().unwrap_or(300) as i32)
+                    (
+                        v["code"].as_str().unwrap_or("").to_string(),
+                        v["ttl_secs"].as_i64().unwrap_or(300) as i32,
+                    )
                 }
                 Err(_) => (String::new(), 0),
             };
-            if code.is_empty() { notify(ToastKind::Error, "Couldn't start pairing"); return; }
+            if code.is_empty() {
+                notify(ToastKind::Error, "Couldn't start pairing");
+                return;
+            }
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
                     ui.set_mesh_pair_code(code.into());
                     ui.set_mesh_pair_remaining(ttl);
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // Redeem a pairing code shown on a discovered peer (exchanges tokens both ways).
-    let rt_h_rdm    = rt.handle().clone();
-    let client_rdm  = Arc::clone(&http_client);
-    let base_rdm    = http_base.clone();
+    let rt_h_rdm = rt.handle().clone();
+    let client_rdm = Arc::clone(&http_client);
+    let base_rdm = http_base.clone();
     ui.on_redeem_pairing(move |ws_url, code| {
         let client = Arc::clone(&client_rdm);
-        let base   = base_rdm.clone();
-        let url    = ws_url.to_string();
-        let code   = code.trim().to_string();
+        let base = base_rdm.clone();
+        let url = ws_url.to_string();
+        let code = code.trim().to_string();
         rt_h_rdm.spawn(async move {
-            let ok = match client.post(format!("{base}/api/mesh/pair/redeem"))
+            let ok = match client
+                .post(format!("{base}/api/mesh/pair/redeem"))
                 .json(&serde_json::json!({"ws_url": url, "code": code}))
                 .timeout(std::time::Duration::from_secs(12))
-                .send().await
+                .send()
+                .await
             {
-                Ok(r)  => r.json::<serde_json::Value>().await
-                            .map(|v| v["ok"].as_bool().unwrap_or(false))
-                            .unwrap_or(false),
+                Ok(r) => r
+                    .json::<serde_json::Value>()
+                    .await
+                    .map(|v| v["ok"].as_bool().unwrap_or(false))
+                    .unwrap_or(false),
                 Err(_) => false,
             };
-            if ok { notify(ToastKind::Success, "Paired — peer added"); }
-            else  { notify(ToastKind::Error, "Pairing failed (bad or expired code?)"); }
+            if ok {
+                notify(ToastKind::Success, "Paired — peer added");
+            } else {
+                notify(ToastKind::Error, "Pairing failed (bad or expired code?)");
+            }
             let items = fetch_mesh(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_mesh(items)).ok();
         });
     });
 
-    let rt_h_inf    = rt.handle().clone();
-    let client_inf  = Arc::clone(&http_client);
-    let base_inf    = http_base.clone();
+    let rt_h_inf = rt.handle().clone();
+    let client_inf = Arc::clone(&http_client);
+    let base_inf = http_base.clone();
     let ui_weak_inf = ui.as_weak();
     ui.on_refresh_inference(move || {
         let client = Arc::clone(&client_inf);
-        let base   = base_inf.clone();
-        let ui_w   = ui_weak_inf.clone();
+        let base = base_inf.clone();
+        let ui_w = ui_weak_inf.clone();
         rt_h_inf.spawn(async move {
             let data = fetch_inference(&client, &base).await;
             slint::invoke_from_event_loop(move || {
@@ -9490,32 +10733,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_inference_usage(data.usage);
                     replace_infer_models(data.models);
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // ── Audio Editor (🎛️) — list / select (waveform+analyze) / process ─────────
-    let rt_h_audio    = rt.handle().clone();
-    let client_audio  = Arc::clone(&http_client);
-    let base_audio    = http_base.clone();
+    let rt_h_audio = rt.handle().clone();
+    let client_audio = Arc::clone(&http_client);
+    let base_audio = http_base.clone();
     ui.on_refresh_audio(move || {
         let client = Arc::clone(&client_audio);
-        let base   = base_audio.clone();
+        let base = base_audio.clone();
         rt_h_audio.spawn(async move {
             let items = fetch_audio_files(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_audio_files(items)).ok();
         });
     });
 
-    let rt_h_asel    = rt.handle().clone();
-    let client_asel  = Arc::clone(&http_client);
-    let base_asel    = http_base.clone();
+    let rt_h_asel = rt.handle().clone();
+    let client_asel = Arc::clone(&http_client);
+    let base_asel = http_base.clone();
     let ui_weak_asel = ui.as_weak();
     ui.on_select_audio(move |path, name| {
         let client = Arc::clone(&client_asel);
-        let base   = base_asel.clone();
-        let ui_w   = ui_weak_asel.clone();
-        let p      = path.to_string();
+        let base = base_asel.clone();
+        let ui_w = ui_weak_asel.clone();
+        let p = path.to_string();
         // Immediate UI feedback: set selection, clear stale waveform, mark busy.
         if let Some(ui) = ui_w.upgrade() {
             ui.set_audio_selected_path(path.clone());
@@ -9535,106 +10779,130 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_audio_stats(stats.into());
                     ui.set_audio_busy(false);
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
-    let rt_h_aproc    = rt.handle().clone();
-    let client_aproc  = Arc::clone(&http_client);
-    let base_aproc    = http_base.clone();
+    let rt_h_aproc = rt.handle().clone();
+    let client_aproc = Arc::clone(&http_client);
+    let base_aproc = http_base.clone();
     let ui_weak_aproc = ui.as_weak();
     ui.on_process_audio(move |path, op| {
         let ops = audio_op_chain(&op);
-        if ops.is_empty() { return; }
+        if ops.is_empty() {
+            return;
+        }
         let client = Arc::clone(&client_aproc);
-        let base   = base_aproc.clone();
-        let ui_w   = ui_weak_aproc.clone();
-        let p      = path.to_string();
-        if let Some(ui) = ui_w.upgrade() { ui.set_audio_busy(true); }
+        let base = base_aproc.clone();
+        let ui_w = ui_weak_aproc.clone();
+        let p = path.to_string();
+        if let Some(ui) = ui_w.upgrade() {
+            ui.set_audio_busy(true);
+        }
         rt_h_aproc.spawn(async move {
-            let resp = client.post(format!("{base}/api/audio/process"))
+            let resp = client
+                .post(format!("{base}/api/audio/process"))
                 .json(&serde_json::json!({"path": p, "ops": ops}))
                 .timeout(std::time::Duration::from_secs(120))
-                .send().await;
+                .send()
+                .await;
             let body: Value = match resp {
                 Ok(r) => r.json().await.unwrap_or(Value::Null),
                 Err(_) => Value::Null,
             };
             let ok = body["output_path"].as_str().is_some();
-            if ok { notify(ToastKind::Success, "Audio processed → _edit file"); }
-            else  { notify(ToastKind::Error, "Audio processing failed"); }
+            if ok {
+                notify(ToastKind::Success, "Audio processed → _edit file");
+            } else {
+                notify(ToastKind::Error, "Audio processing failed");
+            }
             // Re-scan so the new _edit file appears in the list.
             let items = fetch_audio_files(&client, &base).await;
             slint::invoke_from_event_loop(move || {
                 replace_audio_files(items);
-                if let Some(ui) = ui_w.upgrade() { ui.set_audio_busy(false); }
-            }).ok();
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_audio_busy(false);
+                }
+            })
+            .ok();
         });
     });
 
     // ── Sonus player (🎵) — list / play (server-side) / stop ───────────────────
-    let rt_h_son    = rt.handle().clone();
-    let client_son  = Arc::clone(&http_client);
-    let base_son    = http_base.clone();
+    let rt_h_son = rt.handle().clone();
+    let client_son = Arc::clone(&http_client);
+    let base_son = http_base.clone();
     ui.on_refresh_sonus(move || {
         let client = Arc::clone(&client_son);
-        let base   = base_son.clone();
+        let base = base_son.clone();
         rt_h_son.spawn(async move {
             let items = fetch_sonus_files(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_sonus_files(items)).ok();
         });
     });
 
-    let rt_h_splay    = rt.handle().clone();
-    let client_splay  = Arc::clone(&http_client);
-    let base_splay    = http_base.clone();
+    let rt_h_splay = rt.handle().clone();
+    let client_splay = Arc::clone(&http_client);
+    let base_splay = http_base.clone();
     let ui_weak_splay = ui.as_weak();
     ui.on_play_sonus(move |name| {
         let client = Arc::clone(&client_splay);
-        let base   = base_splay.clone();
-        let ui_w   = ui_weak_splay.clone();
-        let n      = name.to_string();
+        let base = base_splay.clone();
+        let ui_w = ui_weak_splay.clone();
+        let n = name.to_string();
         // Optimistic now-playing; cleared if the server rejects it.
-        if let Some(ui) = ui_w.upgrade() { ui.set_sonus_now_playing(name.clone()); }
+        if let Some(ui) = ui_w.upgrade() {
+            ui.set_sonus_now_playing(name.clone());
+        }
         rt_h_splay.spawn(async move {
-            let ok = client.post(format!("{base}/api/sonus/play"))
+            let ok = client
+                .post(format!("{base}/api/sonus/play"))
                 .json(&serde_json::json!({"name": n}))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
             if !ok {
                 notify(ToastKind::Error, "Playback failed (ffplay/track missing?)");
                 slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_w.upgrade() { ui.set_sonus_now_playing("".into()); }
-                }).ok();
+                    if let Some(ui) = ui_w.upgrade() {
+                        ui.set_sonus_now_playing("".into());
+                    }
+                })
+                .ok();
             }
         });
     });
 
-    let rt_h_sstop    = rt.handle().clone();
-    let client_sstop  = Arc::clone(&http_client);
-    let base_sstop    = http_base.clone();
+    let rt_h_sstop = rt.handle().clone();
+    let client_sstop = Arc::clone(&http_client);
+    let base_sstop = http_base.clone();
     let ui_weak_sstop = ui.as_weak();
     ui.on_stop_sonus(move || {
         let client = Arc::clone(&client_sstop);
-        let base   = base_sstop.clone();
-        let ui_w   = ui_weak_sstop.clone();
-        if let Some(ui) = ui_w.upgrade() { ui.set_sonus_now_playing("".into()); }
+        let base = base_sstop.clone();
+        let ui_w = ui_weak_sstop.clone();
+        if let Some(ui) = ui_w.upgrade() {
+            ui.set_sonus_now_playing("".into());
+        }
         rt_h_sstop.spawn(async move {
-            let _ = client.post(format!("{base}/api/sonus/stop"))
+            let _ = client
+                .post(format!("{base}/api/sonus/stop"))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await;
+                .send()
+                .await;
         });
     });
 
     // ── Notes callbacks ───────────────────────────────────────────────────────
-    let rt_h_nref   = rt.handle().clone();
+    let rt_h_nref = rt.handle().clone();
     let client_nref = Arc::clone(&http_client);
-    let base_nref   = http_base.clone();
+    let base_nref = http_base.clone();
     ui.on_refresh_notes(move || {
         let client = Arc::clone(&client_nref);
-        let base   = base_nref.clone();
+        let base = base_nref.clone();
         rt_h_nref.spawn(async move {
             let items = fetch_notes(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_notes_files(items)).ok();
@@ -9642,12 +10910,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // Image attach (🖼): refresh the workspace-image picker on demand.
-    let rt_h_wsimg   = rt.handle().clone();
+    let rt_h_wsimg = rt.handle().clone();
     let client_wsimg = Arc::clone(&http_client);
-    let base_wsimg   = http_base.clone();
+    let base_wsimg = http_base.clone();
     ui.on_refresh_workspace_images(move || {
         let client = Arc::clone(&client_wsimg);
-        let base   = base_wsimg.clone();
+        let base = base_wsimg.clone();
         rt_h_wsimg.spawn(async move {
             let items = fetch_workspace_images(&client, &base).await;
             slint::invoke_from_event_loop(move || replace_workspace_images(items)).ok();
@@ -9656,14 +10924,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── Explorer (📁 Files) ───────────────────────────────────────────────────
     // refresh: re-list the current directory.
-    let rt_h_exr    = rt.handle().clone();
-    let client_exr  = Arc::clone(&http_client);
-    let base_exr    = http_base.clone();
+    let rt_h_exr = rt.handle().clone();
+    let client_exr = Arc::clone(&http_client);
+    let base_exr = http_base.clone();
     let ui_weak_exr = ui.as_weak();
     ui.on_refresh_explorer(move || {
         let client = Arc::clone(&client_exr);
-        let base   = base_exr.clone();
-        let path   = ui_weak_exr.upgrade().map(|ui| ui.get_explorer_current_path().to_string()).unwrap_or_default();
+        let base = base_exr.clone();
+        let path = ui_weak_exr
+            .upgrade()
+            .map(|ui| ui.get_explorer_current_path().to_string())
+            .unwrap_or_default();
         rt_h_exr.spawn(async move {
             let items = fetch_explorer_list(&client, &base, &path).await;
             slint::invoke_from_event_loop(move || replace_explorer_entries(items)).ok();
@@ -9671,14 +10942,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // navigate: enter a directory (clears any selection).
-    let rt_h_exn    = rt.handle().clone();
-    let client_exn  = Arc::clone(&http_client);
-    let base_exn    = http_base.clone();
+    let rt_h_exn = rt.handle().clone();
+    let client_exn = Arc::clone(&http_client);
+    let base_exn = http_base.clone();
     let ui_weak_exn = ui.as_weak();
     ui.on_explorer_navigate(move |path| {
         let client = Arc::clone(&client_exn);
-        let base   = base_exn.clone();
-        let p      = path.to_string();
+        let base = base_exn.clone();
+        let p = path.to_string();
         if let Some(ui) = ui_weak_exn.upgrade() {
             ui.set_explorer_current_path(path.clone());
             ui.set_explorer_selected_path("".into());
@@ -9699,104 +10970,162 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ui.on_explorer_up(move || {
         if let Some(ui) = ui_weak_exu.upgrade() {
             let cur = ui.get_explorer_current_path().to_string();
-            if cur.is_empty() { return; }
-            let parent = cur.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default();
+            if cur.is_empty() {
+                return;
+            }
+            let parent = cur
+                .rsplit_once('/')
+                .map(|(p, _)| p.to_string())
+                .unwrap_or_default();
             ui.invoke_explorer_navigate(parent.into());
         }
     });
 
     // eject: safe-unmount an exo-workspace stick (POST /api/media/eject {label}); on
     // success refresh the Explorer so the now-gone stick disappears from media/.
-    let rt_h_exe    = rt.handle().clone();
-    let client_exe  = Arc::clone(&http_client);
-    let base_exe    = http_base.clone();
+    let rt_h_exe = rt.handle().clone();
+    let client_exe = Arc::clone(&http_client);
+    let base_exe = http_base.clone();
     let ui_weak_exe = ui.as_weak();
     ui.on_explorer_eject(move |label| {
-        let label  = label.to_string();
+        let label = label.to_string();
         let client = Arc::clone(&client_exe);
-        let base   = base_exe.clone();
-        let uw     = ui_weak_exe.clone();
+        let base = base_exe.clone();
+        let uw = ui_weak_exe.clone();
         rt_h_exe.spawn(async move {
-            let ok = match client.post(format!("{base}/api/media/eject"))
+            let ok = match client
+                .post(format!("{base}/api/media/eject"))
                 .json(&serde_json::json!({ "label": label }))
                 .timeout(std::time::Duration::from_secs(15))
-                .send().await
+                .send()
+                .await
             {
-                Ok(r) => r.json::<serde_json::Value>().await.ok()
-                    .and_then(|v| v["ok"].as_bool()).unwrap_or(false),
+                Ok(r) => r
+                    .json::<serde_json::Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v["ok"].as_bool())
+                    .unwrap_or(false),
                 Err(_) => false,
             };
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = uw.upgrade() {
-                    if ok { ui.invoke_refresh_explorer(); }
-                    ui.set_status(if ok { format!("Ejected {label} — safe to remove") }
-                                  else   { format!("Eject failed: {label}") }.into());
+                    if ok {
+                        ui.invoke_refresh_explorer();
+                    }
+                    ui.set_status(
+                        if ok {
+                            format!("Ejected {label} — safe to remove")
+                        } else {
+                            format!("Eject failed: {label}")
+                        }
+                        .into(),
+                    );
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // mkdir: create a new folder in the current directory (POST /api/workspace/mkdir).
-    let rt_h_exmk    = rt.handle().clone();
-    let client_exmk  = Arc::clone(&http_client);
-    let base_exmk    = http_base.clone();
+    let rt_h_exmk = rt.handle().clone();
+    let client_exmk = Arc::clone(&http_client);
+    let base_exmk = http_base.clone();
     let ui_weak_exmk = ui.as_weak();
     ui.on_explorer_mkdir(move |name| {
-        let name   = name.to_string();
+        let name = name.to_string();
         let client = Arc::clone(&client_exmk);
-        let base   = base_exmk.clone();
-        let uw     = ui_weak_exmk.clone();
-        let cur    = uw.upgrade().map(|ui| ui.get_explorer_current_path().to_string()).unwrap_or_default();
-        let path   = if cur.is_empty() { name.clone() } else { format!("{cur}/{name}") };
+        let base = base_exmk.clone();
+        let uw = ui_weak_exmk.clone();
+        let cur = uw
+            .upgrade()
+            .map(|ui| ui.get_explorer_current_path().to_string())
+            .unwrap_or_default();
+        let path = if cur.is_empty() {
+            name.clone()
+        } else {
+            format!("{cur}/{name}")
+        };
         rt_h_exmk.spawn(async move {
-            let (ok, err) = workspace_op(&client, &base, "mkdir", serde_json::json!({ "path": path })).await;
+            let (ok, err) =
+                workspace_op(&client, &base, "mkdir", serde_json::json!({ "path": path })).await;
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = uw.upgrade() {
-                    if ok { ui.invoke_refresh_explorer(); }
-                    ui.set_status(if ok { format!("Created folder {name}") }
-                                  else   { format!("New folder failed: {err}") }.into());
+                    if ok {
+                        ui.invoke_refresh_explorer();
+                    }
+                    ui.set_status(
+                        if ok {
+                            format!("Created folder {name}")
+                        } else {
+                            format!("New folder failed: {err}")
+                        }
+                        .into(),
+                    );
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // rename: rename an entry in place (POST /api/workspace/rename {path, name}).
-    let rt_h_exrn    = rt.handle().clone();
-    let client_exrn  = Arc::clone(&http_client);
-    let base_exrn    = http_base.clone();
+    let rt_h_exrn = rt.handle().clone();
+    let client_exrn = Arc::clone(&http_client);
+    let base_exrn = http_base.clone();
     let ui_weak_exrn = ui.as_weak();
     ui.on_explorer_rename(move |path, name| {
-        let path   = path.to_string();
-        let name   = name.to_string();
+        let path = path.to_string();
+        let name = name.to_string();
         let client = Arc::clone(&client_exrn);
-        let base   = base_exrn.clone();
-        let uw     = ui_weak_exrn.clone();
+        let base = base_exrn.clone();
+        let uw = ui_weak_exrn.clone();
         rt_h_exrn.spawn(async move {
-            let (ok, err) = workspace_op(&client, &base, "rename", serde_json::json!({ "path": path, "name": name })).await;
+            let (ok, err) = workspace_op(
+                &client,
+                &base,
+                "rename",
+                serde_json::json!({ "path": path, "name": name }),
+            )
+            .await;
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = uw.upgrade() {
-                    if ok { ui.invoke_refresh_explorer(); }
-                    ui.set_status(if ok { format!("Renamed to {name}") }
-                                  else   { format!("Rename failed: {err}") }.into());
+                    if ok {
+                        ui.invoke_refresh_explorer();
+                    }
+                    ui.set_status(
+                        if ok {
+                            format!("Renamed to {name}")
+                        } else {
+                            format!("Rename failed: {err}")
+                        }
+                        .into(),
+                    );
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // delete: remove a file/folder (POST /api/workspace/delete {path}); clears the
     // preview if the deleted entry was the one on show.
-    let rt_h_exdl    = rt.handle().clone();
-    let client_exdl  = Arc::clone(&http_client);
-    let base_exdl    = http_base.clone();
+    let rt_h_exdl = rt.handle().clone();
+    let client_exdl = Arc::clone(&http_client);
+    let base_exdl = http_base.clone();
     let ui_weak_exdl = ui.as_weak();
     ui.on_explorer_delete(move |path| {
-        let path   = path.to_string();
-        let name   = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let path = path.to_string();
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
         let client = Arc::clone(&client_exdl);
-        let base   = base_exdl.clone();
-        let uw     = ui_weak_exdl.clone();
+        let base = base_exdl.clone();
+        let uw = ui_weak_exdl.clone();
         rt_h_exdl.spawn(async move {
-            let (ok, err) = workspace_op(&client, &base, "delete", serde_json::json!({ "path": path })).await;
+            let (ok, err) = workspace_op(
+                &client,
+                &base,
+                "delete",
+                serde_json::json!({ "path": path }),
+            )
+            .await;
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = uw.upgrade() {
                     if ok {
@@ -9810,49 +11139,74 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_explorer_can_attach(false);
                         }
                     }
-                    ui.set_status(if ok { format!("Deleted {name}") }
-                                  else   { format!("Delete failed: {err}") }.into());
+                    ui.set_status(
+                        if ok {
+                            format!("Deleted {name}")
+                        } else {
+                            format!("Delete failed: {err}")
+                        }
+                        .into(),
+                    );
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // paste: move (cut) or copy the clipboard entry into the current directory
     // (POST /api/workspace/{move,copy} {src, dest}). dest = the folder in view.
-    let rt_h_expt    = rt.handle().clone();
-    let client_expt  = Arc::clone(&http_client);
-    let base_expt    = http_base.clone();
+    let rt_h_expt = rt.handle().clone();
+    let client_expt = Arc::clone(&http_client);
+    let base_expt = http_base.clone();
     let ui_weak_expt = ui.as_weak();
     ui.on_explorer_paste(move |src, mode| {
-        let src      = src.to_string();
-        let mode     = mode.to_string();
-        let name     = src.rsplit('/').next().unwrap_or(&src).to_string();
-        let client   = Arc::clone(&client_expt);
-        let base     = base_expt.clone();
-        let uw        = ui_weak_expt.clone();
-        let dest     = uw.upgrade().map(|ui| ui.get_explorer_current_path().to_string()).unwrap_or_default();
+        let src = src.to_string();
+        let mode = mode.to_string();
+        let name = src.rsplit('/').next().unwrap_or(&src).to_string();
+        let client = Arc::clone(&client_expt);
+        let base = base_expt.clone();
+        let uw = ui_weak_expt.clone();
+        let dest = uw
+            .upgrade()
+            .map(|ui| ui.get_explorer_current_path().to_string())
+            .unwrap_or_default();
         let endpoint = if mode == "cut" { "move" } else { "copy" };
-        let verb     = if mode == "cut" { "Moved" } else { "Copied" };
+        let verb = if mode == "cut" { "Moved" } else { "Copied" };
         rt_h_expt.spawn(async move {
-            let (ok, err) = workspace_op(&client, &base, endpoint, serde_json::json!({ "src": src, "dest": dest })).await;
+            let (ok, err) = workspace_op(
+                &client,
+                &base,
+                endpoint,
+                serde_json::json!({ "src": src, "dest": dest }),
+            )
+            .await;
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = uw.upgrade() {
-                    if ok { ui.invoke_refresh_explorer(); }
-                    ui.set_status(if ok { format!("{verb} {name}") }
-                                  else   { format!("Paste failed: {err}") }.into());
+                    if ok {
+                        ui.invoke_refresh_explorer();
+                    }
+                    ui.set_status(
+                        if ok {
+                            format!("{verb} {name}")
+                        } else {
+                            format!("Paste failed: {err}")
+                        }
+                        .into(),
+                    );
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // drive-scan: (re)list the USB sticks "Use this drive" can adopt → the picker model.
-    let rt_h_exds    = rt.handle().clone();
-    let client_exds  = Arc::clone(&http_client);
-    let base_exds    = http_base.clone();
+    let rt_h_exds = rt.handle().clone();
+    let client_exds = Arc::clone(&http_client);
+    let base_exds = http_base.clone();
     ui.on_explorer_drive_scan(move |mode| {
         let client = Arc::clone(&client_exds);
-        let base   = base_exds.clone();
-        let mode   = mode.to_string();
+        let base = base_exds.clone();
+        let mode = mode.to_string();
         rt_h_exds.spawn(async move {
             let items = fetch_drive_candidates(&client, &base, &mode).await;
             slint::invoke_from_event_loop(move || replace_drive_candidates(items)).ok();
@@ -9862,60 +11216,69 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // drive-prep: adopt the picked stick as an exo-workspace (POST /api/media/prep,
     // relabel mode). Shows a busy state for the ≤25s prep; on success the picker
     // auto-closes (the view's `changed drive-result` handler), and we hop to media/.
-    let rt_h_exdp    = rt.handle().clone();
-    let client_exdp  = Arc::clone(&http_client);
-    let base_exdp    = http_base.clone();
+    let rt_h_exdp = rt.handle().clone();
+    let client_exdp = Arc::clone(&http_client);
+    let base_exdp = http_base.clone();
     let ui_weak_exdp = ui.as_weak();
     ui.on_explorer_drive_prep(move |dev, name, mode| {
-        let dev    = dev.to_string();
-        let name   = name.to_string();
-        let mode   = mode.to_string();
+        let dev = dev.to_string();
+        let name = name.to_string();
+        let mode = mode.to_string();
         let client = Arc::clone(&client_exdp);
-        let base   = base_exdp.clone();
-        let uw     = ui_weak_exdp.clone();
+        let base = base_exdp.clone();
+        let uw = ui_weak_exdp.clone();
         if let Some(ui) = uw.upgrade() {
             ui.set_explorer_drive_busy(true);
             ui.set_explorer_drive_result("".into());
         }
         rt_h_exdp.spawn(async move {
-            let resp: Value = match client.post(format!("{base}/api/media/prep"))
+            let resp: Value = match client
+                .post(format!("{base}/api/media/prep"))
                 .json(&serde_json::json!({ "dev": dev, "name": name, "mode": mode }))
                 .timeout(std::time::Duration::from_secs(35))
-                .send().await
+                .send()
+                .await
             {
                 Ok(r) => r.json().await.unwrap_or(Value::Null),
-                Err(e) => serde_json::json!({ "ok": false, "error": format!("request failed: {e}") }),
+                Err(e) => {
+                    serde_json::json!({ "ok": false, "error": format!("request failed: {e}") })
+                }
             };
-            let ok    = resp["ok"].as_bool().unwrap_or(false);
+            let ok = resp["ok"].as_bool().unwrap_or(false);
             let label = resp["label"].as_str().unwrap_or("").to_string();
-            let err   = resp["error"].as_str().unwrap_or("prep failed").to_string();
+            let err = resp["error"].as_str().unwrap_or("prep failed").to_string();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = uw.upgrade() {
                     ui.set_explorer_drive_busy(false);
                     if ok {
-                        ui.set_explorer_drive_result("ok".into());   // view auto-closes the picker + confirm
+                        ui.set_explorer_drive_result("ok".into()); // view auto-closes the picker + confirm
                         ui.set_status(format!("Drive ready: {label} (in media/)").into());
-                        ui.invoke_explorer_navigate("media".into());  // show the freshly-adopted stick
+                        ui.invoke_explorer_navigate("media".into()); // show the freshly-adopted stick
                     } else {
-                        ui.set_explorer_drive_result(format!("Couldn't set up the drive: {err}").into());
+                        ui.set_explorer_drive_result(
+                            format!("Couldn't set up the drive: {err}").into(),
+                        );
                     }
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // select: a file was clicked — load its preview (image from abs path; text via
     // the read endpoint; otherwise binary/no-preview).
-    let rt_h_exs    = rt.handle().clone();
-    let client_exs  = Arc::clone(&http_client);
-    let base_exs    = http_base.clone();
+    let rt_h_exs = rt.handle().clone();
+    let client_exs = Arc::clone(&http_client);
+    let base_exs = http_base.clone();
     let ui_weak_exs = ui.as_weak();
     ui.on_explorer_select(move |path, abs, ext| {
-        let p    = path.to_string();
-        let a    = abs.to_string();
-        let e    = ext.to_string();
+        let p = path.to_string();
+        let a = abs.to_string();
+        let e = ext.to_string();
         let name = p.rsplit('/').next().unwrap_or(&p).to_string();
-        let Some(ui) = ui_weak_exs.upgrade() else { return };
+        let Some(ui) = ui_weak_exs.upgrade() else {
+            return;
+        };
         ui.set_explorer_selected_path(path.clone());
         ui.set_explorer_selected_name(name.into());
 
@@ -9926,21 +11289,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let sz = img.size();
                     ui.set_explorer_preview_image(img);
                     ui.set_explorer_preview_kind("image".into());
-                    ui.set_explorer_selected_info(format!("{} · {}×{}", e.to_uppercase(), sz.width, sz.height).into());
+                    ui.set_explorer_selected_info(
+                        format!("{} · {}×{}", e.to_uppercase(), sz.width, sz.height).into(),
+                    );
                 }
                 Err(_) => {
                     ui.set_explorer_preview_kind("binary".into());
-                    ui.set_explorer_selected_info(format!("{} image (no preview)", e.to_uppercase()).into());
+                    ui.set_explorer_selected_info(
+                        format!("{} image (no preview)", e.to_uppercase()).into(),
+                    );
                 }
             }
             ui.set_explorer_preview_text("".into());
             ui.set_explorer_can_attach(true);
         } else {
             ui.set_explorer_can_attach(false);
-            ui.set_explorer_selected_info(if e.is_empty() { "file".into() } else { format!("{} file", e.to_uppercase()).into() });
+            ui.set_explorer_selected_info(if e.is_empty() {
+                "file".into()
+            } else {
+                format!("{} file", e.to_uppercase()).into()
+            });
             let client = Arc::clone(&client_exs);
-            let base   = base_exs.clone();
-            let uw     = ui_weak_exs.clone();
+            let base = base_exs.clone();
+            let uw = ui_weak_exs.clone();
             rt_h_exs.spawn(async move {
                 let (content, binary) = fetch_explorer_read(&client, &base, &p).await;
                 slint::invoke_from_event_loop(move || {
@@ -9953,7 +11324,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_explorer_preview_kind("text".into());
                         }
                     }
-                }).ok();
+                })
+                .ok();
             });
         }
     });
@@ -9964,7 +11336,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Some(ui) = ui_weak_exa.upgrade() {
             let path = ui.get_explorer_selected_path().to_string();
             let name = ui.get_explorer_selected_name().to_string();
-            if path.is_empty() { return; }
+            if path.is_empty() {
+                return;
+            }
             ui.set_staged_image_path(path.into());
             ui.set_staged_image_name(name.into());
             ui.set_current_view(0); // focus mode → chat (desktop shows the chip in-place)
@@ -9972,15 +11346,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let rt_h_nopen    = rt.handle().clone();
-    let client_nopen  = Arc::clone(&http_client);
-    let base_nopen    = http_base.clone();
+    let rt_h_nopen = rt.handle().clone();
+    let client_nopen = Arc::clone(&http_client);
+    let base_nopen = http_base.clone();
     let ui_weak_nopen = ui.as_weak();
     ui.on_open_note(move |name| {
         let client = Arc::clone(&client_nopen);
-        let base   = base_nopen.clone();
-        let ui_w   = ui_weak_nopen.clone();
-        let n      = name.to_string();
+        let base = base_nopen.clone();
+        let ui_w = ui_weak_nopen.clone();
+        let n = name.to_string();
         rt_h_nopen.spawn(async move {
             let content = fetch_note_content(&client, &base, &n).await;
             slint::invoke_from_event_loop(move || {
@@ -9988,23 +11362,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_notes_current_name(n.into());
                     ui.set_notes_current_text(content.into());
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
-    let rt_h_nsave   = rt.handle().clone();
+    let rt_h_nsave = rt.handle().clone();
     let client_nsave = Arc::clone(&http_client);
-    let base_nsave   = http_base.clone();
+    let base_nsave = http_base.clone();
     ui.on_save_note(move |name, text| {
-        let client  = Arc::clone(&client_nsave);
-        let base    = base_nsave.clone();
-        let n       = name.to_string();
+        let client = Arc::clone(&client_nsave);
+        let base = base_nsave.clone();
+        let n = name.to_string();
         let content = text.to_string();
         rt_h_nsave.spawn(async move {
-            let ok = client.post(format!("{base}/api/notes/write"))
+            let ok = client
+                .post(format!("{base}/api/notes/write"))
                 .json(&serde_json::json!({ "name": n, "content": content }))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
             if ok {
@@ -10018,25 +11395,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     });
 
-    let rt_h_ncreate    = rt.handle().clone();
-    let client_ncreate  = Arc::clone(&http_client);
-    let base_ncreate    = http_base.clone();
+    let rt_h_ncreate = rt.handle().clone();
+    let client_ncreate = Arc::clone(&http_client);
+    let base_ncreate = http_base.clone();
     let ui_weak_ncreate = ui.as_weak();
     ui.on_create_note(move |name| {
         let client = Arc::clone(&client_ncreate);
-        let base   = base_ncreate.clone();
-        let ui_w   = ui_weak_ncreate.clone();
-        let n      = name.to_string();
+        let base = base_ncreate.clone();
+        let ui_w = ui_weak_ncreate.clone();
+        let n = name.to_string();
         rt_h_ncreate.spawn(async move {
             // Create an empty note, then open it (server returns the sanitized name).
-            let created = client.post(format!("{base}/api/notes/write"))
+            let created = client
+                .post(format!("{base}/api/notes/write"))
                 .json(&serde_json::json!({ "name": n, "content": "" }))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .ok()
                 .filter(|r| r.status().is_success());
             let saved_name = match created {
-                Some(r) => r.json::<Value>().await.ok()
+                Some(r) => r
+                    .json::<Value>()
+                    .await
+                    .ok()
                     .and_then(|v| v["name"].as_str().map(|s| s.to_string())),
                 None => None,
             };
@@ -10049,7 +11431,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             ui.set_notes_current_name(sn.into());
                             ui.set_notes_current_text("".into());
                         }
-                    }).ok();
+                    })
+                    .ok();
                 }
                 None => notify(ToastKind::Error, "Failed to create note"),
             }
@@ -10059,12 +11442,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── Sketchpad callbacks ─────────────────────────────────────────────────────
     // Drawing is pure Slint-thread state; only "send" touches the network.
     ui.on_sketch_down(|x, y| {
-        if SKETCH_TOOL.with(|t| t.get()) == 0 { sketch_begin_stroke(x, y); }
-        else { sketch_begin_shape(x, y); }
+        if SKETCH_TOOL.with(|t| t.get()) == 0 {
+            sketch_begin_stroke(x, y);
+        } else {
+            sketch_begin_shape(x, y);
+        }
     });
     ui.on_sketch_move(|x, y| {
-        if SKETCH_TOOL.with(|t| t.get()) == 0 { sketch_extend_stroke(x, y); }
-        else { sketch_update_shape(x, y); }
+        if SKETCH_TOOL.with(|t| t.get()) == 0 {
+            sketch_extend_stroke(x, y);
+        } else {
+            sketch_update_shape(x, y);
+        }
     });
     ui.on_sketch_up(|| { /* stroke/shape complete; nothing to finalise */ });
     ui.on_sketch_clear(sketch_clear_all);
@@ -10078,20 +11467,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rt_h_url = rt.handle().clone();
     ui.on_open_url(move |url| {
         let u = url.to_string();
-        if u.is_empty() { return; }
+        if u.is_empty() {
+            return;
+        }
         // Never toast the raw token (Lucida URLs carry ?token=).
         let shown = redact_ws_url(&u);
         notify(ToastKind::Info, format!("Opening {shown}…"));
-        let prog = std::env::var("BROWSER").ok().filter(|s| !s.is_empty())
+        let prog = std::env::var("BROWSER")
+            .ok()
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "xdg-open".into());
         // Run + reap on the blocking pool so we neither block the UI nor leave a zombie.
-        rt_h_url.spawn_blocking(move || {
-            match std::process::Command::new(&prog).arg(&u).spawn() {
-                Ok(mut child) => { let _ = child.wait(); }
-                Err(_) => notify(ToastKind::Warn,
-                    format!("No browser here — open {shown} on another device")),
-            }
-        });
+        rt_h_url.spawn_blocking(
+            move || match std::process::Command::new(&prog).arg(&u).spawn() {
+                Ok(mut child) => {
+                    let _ = child.wait();
+                }
+                Err(_) => notify(
+                    ToastKind::Warn,
+                    format!("No browser here — open {shown} on another device"),
+                ),
+            },
+        );
     });
 
     // ── Calculator: feed a key to the Rust state machine, show the result ───────
@@ -10099,14 +11496,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let ui_w = ui.as_weak();
         ui.on_calc_key(move |k| {
             let disp = CALC.with(|c| c.borrow_mut().key(&k));
-            if let Some(ui) = ui_w.upgrade() { ui.set_calc_display(disp.into()); }
+            if let Some(ui) = ui_w.upgrade() {
+                ui.set_calc_display(disp.into());
+            }
         });
     }
 
-    let rt_h_sk     = rt.handle().clone();
-    let client_sk   = Arc::clone(&http_client);
-    let base_sk     = http_base.clone();
-    let tx_sk       = tx.clone();
+    let rt_h_sk = rt.handle().clone();
+    let client_sk = Arc::clone(&http_client);
+    let base_sk = http_base.clone();
+    let tx_sk = tx.clone();
     ui.on_sketch_send(move |w, h| {
         // Send carries the exact canvas px — refresh the agent-draw scale too
         // (report-canvas only fires from pointer events now, see the view).
@@ -10153,29 +11552,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     // ── save-soul callback ────────────────────────────────────────────────────
-    let rt_h_soul   = rt.handle().clone();
+    let rt_h_soul = rt.handle().clone();
     let client_soul = Arc::clone(&http_client);
-    let base_soul   = http_base.clone();
+    let base_soul = http_base.clone();
     ui.on_save_soul(move |text| {
-        let client  = Arc::clone(&client_soul);
-        let base    = base_soul.clone();
+        let client = Arc::clone(&client_soul);
+        let base = base_soul.clone();
         let content = text.to_string();
         rt_h_soul.spawn(async move {
-            let ok = client.post(format!("{base}/api/soul"))
+            let ok = client
+                .post(format!("{base}/api/soul"))
                 .json(&serde_json::json!({"content": content}))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Success, "Soul saved"); }
-            else  { notify(ToastKind::Error, "Failed to save soul"); }
+            if ok {
+                notify(ToastKind::Success, "Soul saved");
+            } else {
+                notify(ToastKind::Error, "Failed to save soul");
+            }
         });
     });
 
     // ── set-policy callback ───────────────────────────────────────────────────
-    let rt_h_pol    = rt.handle().clone();
-    let client_pol  = Arc::clone(&http_client);
-    let base_pol    = http_base.clone();
+    let rt_h_pol = rt.handle().clone();
+    let client_pol = Arc::clone(&http_client);
+    let base_pol = http_base.clone();
     let ui_weak_pol = ui.as_weak();
     ui.on_set_policy(move |mode| {
         let mode_str = mode.to_string();
@@ -10184,23 +11588,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_settings_policy(mode_str.clone().into());
         }
         let client = Arc::clone(&client_pol);
-        let base   = base_pol.clone();
+        let base = base_pol.clone();
         rt_h_pol.spawn(async move {
-            let ok = client.post(format!("{base}/api/policy"))
+            let ok = client
+                .post(format!("{base}/api/policy"))
                 .json(&serde_json::json!({"mode": mode_str}))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "Policy updated"); }
-            else  { notify(ToastKind::Error, "Failed to update policy"); }
+            if ok {
+                notify(ToastKind::Info, "Policy updated");
+            } else {
+                notify(ToastKind::Error, "Failed to update policy");
+            }
         });
     });
 
     // ── set-model callback ────────────────────────────────────────────────────
-    let rt_h_mod    = rt.handle().clone();
-    let client_mod  = Arc::clone(&http_client);
-    let base_mod    = http_base.clone();
+    let rt_h_mod = rt.handle().clone();
+    let client_mod = Arc::clone(&http_client);
+    let base_mod = http_base.clone();
     let ui_weak_mod = ui.as_weak();
     ui.on_set_model(move |model_id| {
         let id = model_id.to_string();
@@ -10209,16 +11618,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_settings_model(id.clone().into());
         }
         let client = Arc::clone(&client_mod);
-        let base   = base_mod.clone();
+        let base = base_mod.clone();
         rt_h_mod.spawn(async move {
-            let ok = client.post(format!("{base}/api/model"))
+            let ok = client
+                .post(format!("{base}/api/model"))
                 .json(&serde_json::json!({"model": id}))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "Model switched"); }
-            else  { notify(ToastKind::Error, "Failed to switch model"); }
+            if ok {
+                notify(ToastKind::Info, "Model switched");
+            } else {
+                notify(ToastKind::Error, "Failed to switch model");
+            }
         });
     });
 
@@ -10226,9 +11640,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Chip tap → POST /api/backend (live next turn, persisted server-side). The
     // server pins openrouter/xai canonical URLs itself; a full settings refetch then
     // pulls the new backend's model catalog into the picker.
-    let rt_h_be    = rt.handle().clone();
-    let client_be  = Arc::clone(&http_client);
-    let base_be    = http_base.clone();
+    let rt_h_be = rt.handle().clone();
+    let client_be = Arc::clone(&http_client);
+    let base_be = http_base.clone();
     let ui_weak_be = ui.as_weak();
     ui.on_set_backend(move |backend| {
         let b = backend.to_string();
@@ -10236,67 +11650,80 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_settings_backend(b.clone().into());
         }
         let client = Arc::clone(&client_be);
-        let base   = base_be.clone();
-        let ui_w   = ui_weak_be.clone();
+        let base = base_be.clone();
+        let ui_w = ui_weak_be.clone();
         rt_h_be.spawn(async move {
-            let ok = client.post(format!("{base}/api/backend"))
+            let ok = client
+                .post(format!("{base}/api/backend"))
                 .json(&serde_json::json!({"backend": b}))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "Backend switched"); }
-            else  { notify(ToastKind::Error, "Failed to switch backend"); }
+            if ok {
+                notify(ToastKind::Info, "Backend switched");
+            } else {
+                notify(ToastKind::Error, "Failed to switch backend");
+            }
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
                     ui.invoke_refresh_settings();
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // ── apply-endpoint callback ───────────────────────────────────────────────
     // A typed URL (APPLY) or a discovered endpoint row → adopt backend + URL.
-    let rt_h_ep    = rt.handle().clone();
-    let client_ep  = Arc::clone(&http_client);
-    let base_ep    = http_base.clone();
+    let rt_h_ep = rt.handle().clone();
+    let client_ep = Arc::clone(&http_client);
+    let base_ep = http_base.clone();
     let ui_weak_ep = ui.as_weak();
     ui.on_apply_endpoint(move |url, kind| {
         let (u, k) = (url.to_string(), kind.to_string());
         let client = Arc::clone(&client_ep);
-        let base   = base_ep.clone();
-        let ui_w   = ui_weak_ep.clone();
+        let base = base_ep.clone();
+        let ui_w = ui_weak_ep.clone();
         rt_h_ep.spawn(async move {
-            let ok = client.post(format!("{base}/api/backend"))
+            let ok = client
+                .post(format!("{base}/api/backend"))
                 .json(&serde_json::json!({"backend": k, "oai_base_url": u}))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "Endpoint adopted"); }
-            else  { notify(ToastKind::Error, "Failed to set endpoint"); }
+            if ok {
+                notify(ToastKind::Info, "Endpoint adopted");
+            } else {
+                notify(ToastKind::Error, "Failed to set endpoint");
+            }
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
                     ui.invoke_refresh_settings();
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // ── save-oai-key callback ─────────────────────────────────────────────────
     // Writes the active backend's key-ring slot (oai | openrouter | xai) so cloud
     // keys coexist — no more overwriting OpenRouter when pasting an xAI key.
-    let rt_h_key    = rt.handle().clone();
-    let client_key  = Arc::clone(&http_client);
-    let base_key    = http_base.clone();
+    let rt_h_key = rt.handle().clone();
+    let client_key = Arc::clone(&http_client);
+    let base_key = http_base.clone();
     let ui_weak_key = ui.as_weak();
     ui.on_save_oai_key(move |key| {
         let k = key.to_string();
         let client = Arc::clone(&client_key);
-        let base   = base_key.clone();
-        let ui_w   = ui_weak_key.clone();
+        let base = base_key.clone();
+        let ui_w = ui_weak_key.clone();
         // Read the live Settings backend so we hit the right ring slot.
-        let backend = ui_w.upgrade()
+        let backend = ui_w
+            .upgrade()
             .map(|ui| ui.get_settings_backend().to_string())
             .unwrap_or_else(|| "oai".into());
         let slot = match backend.as_str() {
@@ -10306,10 +11733,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         rt_h_key.spawn(async move {
             let body = serde_json::json!({ slot: k });
-            let ok = client.post(format!("{base}/api/keys"))
+            let ok = client
+                .post(format!("{base}/api/keys"))
                 .json(&body)
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
             if ok {
@@ -10319,32 +11748,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
-                    if ok { ui.set_settings_oai_key_set(true); }
+                    if ok {
+                        ui.set_settings_oai_key_set(true);
+                    }
                 }
-            }).ok();
+            })
+            .ok();
         });
     });
 
     // ── scan-compute callback ─────────────────────────────────────────────────
     // Operator-triggered LAN sweep (GET /api/compute/discover, a few seconds).
-    let rt_h_scan    = rt.handle().clone();
-    let client_scan  = Arc::clone(&http_client);
-    let base_scan    = http_base.clone();
+    let rt_h_scan = rt.handle().clone();
+    let client_scan = Arc::clone(&http_client);
+    let base_scan = http_base.clone();
     let ui_weak_scan = ui.as_weak();
     ui.on_scan_compute(move || {
         if let Some(ui) = ui_weak_scan.upgrade() {
             ui.set_settings_scan_busy(true);
         }
         let client = Arc::clone(&client_scan);
-        let base   = base_scan.clone();
-        let ui_w   = ui_weak_scan.clone();
+        let base = base_scan.clone();
+        let ui_w = ui_weak_scan.clone();
         rt_h_scan.spawn(async move {
-            let resp = client.get(format!("{base}/api/compute/discover"))
+            let resp = client
+                .get(format!("{base}/api/compute/discover"))
                 .timeout(std::time::Duration::from_secs(30))
-                .send().await;
+                .send()
+                .await;
             let body = match resp {
-                Ok(r) if r.status().is_success() =>
-                    r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null),
+                Ok(r) if r.status().is_success() => r
+                    .json::<serde_json::Value>()
+                    .await
+                    .unwrap_or(serde_json::Value::Null),
                 _ => serde_json::Value::Null,
             };
             let found: Vec<EndpointItem> = body["endpoints"]
@@ -10352,7 +11788,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .unwrap_or(&vec![])
                 .iter()
                 .map(|e| EndpointItem {
-                    url:  e["url"].as_str().unwrap_or("").into(),
+                    url: e["url"].as_str().unwrap_or("").into(),
                     kind: e["kind"].as_str().unwrap_or("").into(),
                     host: e["host"].as_str().unwrap_or("").into(),
                     model_count: e["models"].as_array().map(|m| m.len() as i32).unwrap_or(0),
@@ -10366,9 +11802,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     )));
                     ui.set_settings_scan_busy(false);
                 }
-            }).ok();
-            if n == 0 { notify(ToastKind::Info, "No LAN compute found"); }
-            else      { notify(ToastKind::Success, format!("{n} endpoint{} found", if n == 1 {""} else {"s"})); }
+            })
+            .ok();
+            if n == 0 {
+                notify(ToastKind::Info, "No LAN compute found");
+            } else {
+                notify(
+                    ToastKind::Success,
+                    format!("{n} endpoint{} found", if n == 1 { "" } else { "s" }),
+                );
+            }
         });
     });
 
@@ -10380,9 +11823,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── set-cache callback ────────────────────────────────────────────────────
     // (enabled, cache_conversation, ttl) → POST /api/cache. Takes effect next turn.
-    let rt_h_cache    = rt.handle().clone();
-    let client_cache  = Arc::clone(&http_client);
-    let base_cache    = http_base.clone();
+    let rt_h_cache = rt.handle().clone();
+    let client_cache = Arc::clone(&http_client);
+    let base_cache = http_base.clone();
     let ui_weak_cache = ui.as_weak();
     ui.on_set_cache(move |enabled, conversation, ttl| {
         let ttl_s = ttl.to_string();
@@ -10393,53 +11836,65 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_settings_cache_ttl(ttl_s.clone().into());
         }
         let client = Arc::clone(&client_cache);
-        let base   = base_cache.clone();
+        let base = base_cache.clone();
         rt_h_cache.spawn(async move {
-            let ok = client.post(format!("{base}/api/cache"))
+            let ok = client
+                .post(format!("{base}/api/cache"))
                 .json(&serde_json::json!({
                     "enabled": enabled,
                     "cache_conversation": conversation,
                     "ttl": ttl_s,
                 }))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "Cache settings updated"); }
-            else  { notify(ToastKind::Error, "Failed to update cache settings"); }
+            if ok {
+                notify(ToastKind::Info, "Cache settings updated");
+            } else {
+                notify(ToastKind::Error, "Failed to update cache settings");
+            }
         });
     });
 
     // ── set-history-budget callback ───────────────────────────────────────────
     // Settings label → POST /api/history {budget}. Effective on the next turn
     // (the router reads the atomic per prompt); persisted to history_config.json.
-    let rt_h_hist    = rt.handle().clone();
-    let client_hist  = Arc::clone(&http_client);
-    let base_hist    = http_base.clone();
+    let rt_h_hist = rt.handle().clone();
+    let client_hist = Arc::clone(&http_client);
+    let base_hist = http_base.clone();
     let ui_weak_hist = ui.as_weak();
     ui.on_set_history_budget(move |label| {
-        let Some(budget) = history_label_tokens(label.as_str()) else { return };
+        let Some(budget) = history_label_tokens(label.as_str()) else {
+            return;
+        };
         // Optimistic: reflect the new choice immediately.
         if let Some(ui) = ui_weak_hist.upgrade() {
             ui.set_settings_history_budget(label.clone());
         }
         let client = Arc::clone(&client_hist);
-        let base   = base_hist.clone();
+        let base = base_hist.clone();
         rt_h_hist.spawn(async move {
-            let ok = client.post(format!("{base}/api/history"))
+            let ok = client
+                .post(format!("{base}/api/history"))
                 .json(&serde_json::json!({ "budget": budget }))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "History window budget updated"); }
-            else  { notify(ToastKind::Error, "Failed to update history budget"); }
+            if ok {
+                notify(ToastKind::Info, "History window budget updated");
+            } else {
+                notify(ToastKind::Error, "Failed to update history budget");
+            }
         });
     });
 
-    let rt_h_sensor    = rt.handle().clone();
-    let client_sensor  = Arc::clone(&http_client);
-    let base_sensor    = http_base.clone();
+    let rt_h_sensor = rt.handle().clone();
+    let client_sensor = Arc::clone(&http_client);
+    let base_sensor = http_base.clone();
     let ui_weak_sensor = ui.as_weak();
     ui.on_set_sensor_profile(move |profile| {
         let p = profile.to_string();
@@ -10448,23 +11903,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_settings_sensor_profile(p.clone().into());
         }
         let client = Arc::clone(&client_sensor);
-        let base   = base_sensor.clone();
+        let base = base_sensor.clone();
         rt_h_sensor.spawn(async move {
-            let ok = client.post(format!("{base}/api/sensors/config"))
+            let ok = client
+                .post(format!("{base}/api/sensors/config"))
                 .json(&serde_json::json!({ "profile": p }))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "Sensor profile updated"); }
-            else  { notify(ToastKind::Error, "Failed to update sensor profile"); }
+            if ok {
+                notify(ToastKind::Info, "Sensor profile updated");
+            } else {
+                notify(ToastKind::Error, "Failed to update sensor profile");
+            }
         });
     });
 
     // ── voice-backend callback ────────────────────────────────────────────────
-    let rt_h_voice    = rt.handle().clone();
-    let client_voice  = Arc::clone(&http_client);
-    let base_voice    = http_base.clone();
+    let rt_h_voice = rt.handle().clone();
+    let client_voice = Arc::clone(&http_client);
+    let base_voice = http_base.clone();
     let ui_weak_voice = ui.as_weak();
     ui.on_set_voice_backend(move |backend| {
         let b = backend.to_string();
@@ -10473,38 +11933,52 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.set_settings_voice_backend(b.clone().into());
         }
         let client = Arc::clone(&client_voice);
-        let base   = base_voice.clone();
+        let base = base_voice.clone();
         rt_h_voice.spawn(async move {
             // One chip drives both TTS + STT backends (the common case); power users
             // can split them via /api/voice's tts_api/stt_api fields directly.
-            let ok = client.post(format!("{base}/api/voice"))
+            let ok = client
+                .post(format!("{base}/api/voice"))
                 .json(&serde_json::json!({ "voice_backend": b, "stt_backend": b }))
                 .timeout(std::time::Duration::from_secs(8))
-                .send().await
+                .send()
+                .await
                 .map(|r| r.status().is_success())
                 .unwrap_or(false);
-            if ok { notify(ToastKind::Info, "Voice backend updated"); }
-            else  { notify(ToastKind::Error, "Failed to update voice backend"); }
+            if ok {
+                notify(ToastKind::Info, "Voice backend updated");
+            } else {
+                notify(ToastKind::Error, "Failed to update voice backend");
+            }
         });
     });
 
     // ── power-action callback ─────────────────────────────────────────────────
-    let rt_h_pwr   = rt.handle().clone();
+    let rt_h_pwr = rt.handle().clone();
     let client_pwr = Arc::clone(&http_client);
-    let base_pwr   = http_base.clone();
+    let base_pwr = http_base.clone();
     ui.on_power_action(move |action| {
         let action_str = action.to_string();
         // Callback runs on the Slint thread → toast directly. The box may go
         // down before the POST returns, so confirm optimistically on click.
-        toast(ToastKind::Warn,
-            if action_str == "reboot" { "Rebooting…" } else { "Shutting down…" });
+        toast(
+            ToastKind::Warn,
+            if action_str == "reboot" {
+                "Rebooting…"
+            } else {
+                "Shutting down…"
+            },
+        );
         let client = Arc::clone(&client_pwr);
-        let base   = base_pwr.clone();
+        let base = base_pwr.clone();
         rt_h_pwr.spawn(async move {
-            client.post(format!("{base}/api/power"))
+            client
+                .post(format!("{base}/api/power"))
                 .json(&serde_json::json!({"action": action_str}))
                 .timeout(std::time::Duration::from_secs(10))
-                .send().await.ok();
+                .send()
+                .await
+                .ok();
         });
     });
 
@@ -10562,66 +12036,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let start = std::time::Instant::now();
         let geom_weak = ui.as_weak();
         let mut face_gl: Option<face_gl::FaceGl> = None;
-        let res = ui.window().set_rendering_notifier(move |state, api| match state {
-            slint::RenderingState::RenderingSetup => {
-                if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
-                    match face_gl::FaceGl::new(get_proc_address) {
-                        Ok(f) => {
-                            eprintln!("[face-gl] GL face initialised");
-                            face_gl = Some(f);
+        let res = ui
+            .window()
+            .set_rendering_notifier(move |state, api| match state {
+                slint::RenderingState::RenderingSetup => {
+                    if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
+                        match face_gl::FaceGl::new(get_proc_address) {
+                            Ok(f) => {
+                                eprintln!("[face-gl] GL face initialised");
+                                face_gl = Some(f);
+                            }
+                            Err(e) => eprintln!("[face-gl] setup failed: {e}"),
                         }
-                        Err(e) => eprintln!("[face-gl] setup failed: {e}"),
                     }
                 }
-            }
-            slint::RenderingState::AfterRendering => {
-                // Only paint when a face window is open & visible — the FaceGl
-                // global keeps stale geometry after it closes.
-                if let (Some(f), Some(ui)) = (&face_gl, geom_weak.upgrade()) {
-                    if !face_window_visible() {
-                        return;
+                slint::RenderingState::AfterRendering => {
+                    // Only paint when a face window is open & visible — the FaceGl
+                    // global keeps stale geometry after it closes.
+                    if let (Some(f), Some(ui)) = (&face_gl, geom_weak.upgrade()) {
+                        if !face_window_visible() {
+                            return;
+                        }
+                        let sf = ui.window().scale_factor();
+                        let win = ui.window().size();
+                        let g = ui.global::<FaceGl>();
+                        let a = g.get_accent();
+                        let expr = face_gl::FaceExpr {
+                            accent: [
+                                a.red() as f32 / 255.0,
+                                a.green() as f32 / 255.0,
+                                a.blue() as f32 / 255.0,
+                            ],
+                            eye_l: g.get_eye_l(),
+                            eye_r: g.get_eye_r(),
+                            brow: g.get_brow(),
+                            brow_skew: g.get_brow_skew(),
+                            brow_angle: g.get_brow_angle(),
+                            mouth: g.get_mouth(),
+                            open: g.get_mouth_open(),
+                            gaze: [g.get_gaze_x(), g.get_gaze_y()],
+                            intensity: g.get_intensity(),
+                            blush: g.get_blush(),
+                            talk: g.get_talk(),
+                            head_roll: g.get_head_roll(),
+                            head_pitch: g.get_head_pitch(),
+                            tear: g.get_tear(),
+                            cheek: g.get_cheek(),
+                        };
+                        f.draw(
+                            start.elapsed().as_secs_f32(),
+                            win.width as f32,
+                            win.height as f32,
+                            g.get_x() * sf,
+                            g.get_y() * sf,
+                            g.get_w() * sf,
+                            g.get_h() * sf,
+                            &expr,
+                        );
                     }
-                    let sf = ui.window().scale_factor();
-                    let win = ui.window().size();
-                    let g = ui.global::<FaceGl>();
-                    let a = g.get_accent();
-                    let expr = face_gl::FaceExpr {
-                        accent: [
-                            a.red() as f32 / 255.0,
-                            a.green() as f32 / 255.0,
-                            a.blue() as f32 / 255.0,
-                        ],
-                        eye_l: g.get_eye_l(),
-                        eye_r: g.get_eye_r(),
-                        brow: g.get_brow(),
-                        brow_skew: g.get_brow_skew(),
-                        brow_angle: g.get_brow_angle(),
-                        mouth: g.get_mouth(),
-                        open: g.get_mouth_open(),
-                        gaze: [g.get_gaze_x(), g.get_gaze_y()],
-                        intensity: g.get_intensity(),
-                        blush: g.get_blush(),
-                        talk: g.get_talk(),
-                        head_roll: g.get_head_roll(),
-                        head_pitch: g.get_head_pitch(),
-                        tear: g.get_tear(),
-                        cheek: g.get_cheek(),
-                    };
-                    f.draw(
-                        start.elapsed().as_secs_f32(),
-                        win.width as f32,
-                        win.height as f32,
-                        g.get_x() * sf,
-                        g.get_y() * sf,
-                        g.get_w() * sf,
-                        g.get_h() * sf,
-                        &expr,
-                    );
                 }
-            }
-            slint::RenderingState::RenderingTeardown => face_gl = None,
-            _ => {}
-        });
+                slint::RenderingState::RenderingTeardown => face_gl = None,
+                _ => {}
+            });
         match res {
             Ok(()) => {
                 // Tell FaceView to publish its rect (gates its sample Timer).
@@ -10715,9 +12191,9 @@ fn dispatch_event(
         // (with full history). Rust agentd: type="session_init".
         // Python agentd: type="hello". Handle both for compatibility.
         "session_init" | "hello" => {
-            let id      = ev["session_id"].as_u64();
+            let id = ev["session_id"].as_u64();
             let history = ev["history"].as_array().cloned().unwrap_or_default();
-            let items   = replay_history(&history);
+            let items = replay_history(&history);
             let has_history = !items.is_empty();
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
@@ -10770,7 +12246,7 @@ fn dispatch_event(
         // own session (agentd routes it there); surface a global, click-to-open
         // notification so the user sees it from any active session.
         "mesh_message" => {
-            let from    = ev["from_node"].as_str().unwrap_or("peer");
+            let from = ev["from_node"].as_str().unwrap_or("peer");
             let session = ev["session"].as_u64().unwrap_or(0) as i32;
             let preview = ev["preview"].as_str().unwrap_or("");
             let body = if preview.is_empty() {
@@ -10811,18 +12287,30 @@ fn dispatch_event(
                     // Lazily create an agent bubble if none is in progress.
                     // The Rust agentd has no TurnStarted event; Python agentd does.
                     let needs_bubble = MESSAGES.with(|m| {
-                        m.borrow().as_ref().map(|model| {
-                            let len = model.row_count();
-                            len == 0 || model.row_data(len - 1)
-                                .map(|last| last.role.as_str() != "agent" || !last.streaming)
-                                .unwrap_or(true)
-                        }).unwrap_or(true)
+                        m.borrow()
+                            .as_ref()
+                            .map(|model| {
+                                let len = model.row_count();
+                                len == 0
+                                    || model
+                                        .row_data(len - 1)
+                                        .map(|last| {
+                                            last.role.as_str() != "agent" || !last.streaming
+                                        })
+                                        .unwrap_or(true)
+                            })
+                            .unwrap_or(true)
                     });
                     if needs_bubble {
                         push_message(MessageItem {
-                            role: "agent".into(), text: "".into(), streaming: true,
-                            call_id: "".into(), tool_name: "".into(), tool_args: "".into(),
-                            tool_output: "".into(), tool_status: "".into(),
+                            role: "agent".into(),
+                            text: "".into(),
+                            streaming: true,
+                            call_id: "".into(),
+                            tool_name: "".into(),
+                            tool_args: "".into(),
+                            tool_output: "".into(),
+                            tool_status: "".into(),
                             awaiting_approval: false,
                         });
                         ui.set_agent_busy(true);
@@ -10874,12 +12362,12 @@ fn dispatch_event(
         }
 
         Event::TurnComplete { session } => {
-            let tts    = ctx.tts_enabled.load(Ordering::SeqCst);
-            let rt_h   = ctx.rt_handle.clone();
+            let tts = ctx.tts_enabled.load(Ordering::SeqCst);
+            let rt_h = ctx.rt_handle.clone();
             let client = Arc::clone(&ctx.http_client);
-            let base   = ctx.http_base.clone();
-            let sess   = Some(session.0);
-            let st     = state.clone();
+            let base = ctx.http_base.clone();
+            let sess = Some(session.0);
+            let st = state.clone();
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
@@ -10887,14 +12375,20 @@ fn dispatch_event(
                     if let Some(s) = sess {
                         let remaining = {
                             let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
-                            if g.subagents.remove(&s) { Some(g.subagents.len() as i32) } else { None }
+                            if g.subagents.remove(&s) {
+                                Some(g.subagents.len() as i32)
+                            } else {
+                                None
+                            }
                         };
-                        if let Some(n) = remaining { ui.set_subagent_count(n); }
+                        if let Some(n) = remaining {
+                            ui.set_subagent_count(n);
+                        }
                         // Work Board: a sub-agent finishing clears its card; a main-session
                         // turn finishing closes the Active card into RECENT.
                         match remaining {
                             Some(_) => board_remove_subagent(s),
-                            None    => board_turn_done(),
+                            None => board_turn_done(),
                         }
                     }
                     finish_last_agent_message();
@@ -10903,18 +12397,24 @@ fn dispatch_event(
                     UI_TURN_MUTATIONS.with(|m| m.set(0));
                     // Turn done — restore APEX's held emote if it set one this turn,
                     // else a calm idle (unless mic is live; see below).
-                    if !ui.get_recording() { face_rest(&ui); }
+                    if !ui.get_recording() {
+                        face_rest(&ui);
+                    }
                     if tts {
                         // Grab last agent bubble text for TTS
                         let text = MESSAGES.with(|m| {
-                            m.borrow().as_ref().and_then(|model| {
-                                let len = model.row_count();
-                                (0..len).rev().find_map(|i| {
-                                    model.row_data(i)
-                                        .filter(|item| item.role.as_str() == "agent")
-                                        .map(|item| item.text.to_string())
+                            m.borrow()
+                                .as_ref()
+                                .and_then(|model| {
+                                    let len = model.row_count();
+                                    (0..len).rev().find_map(|i| {
+                                        model
+                                            .row_data(i)
+                                            .filter(|item| item.role.as_str() == "agent")
+                                            .map(|item| item.text.to_string())
+                                    })
                                 })
-                            }).unwrap_or_default()
+                                .unwrap_or_default()
                         });
                         if !text.is_empty() {
                             rt_h.spawn(async move {
@@ -10927,7 +12427,13 @@ fn dispatch_event(
             .ok();
         }
 
-        Event::SensorAlert { node_id, kind, value, threshold, .. } => {
+        Event::SensorAlert {
+            node_id,
+            kind,
+            value,
+            threshold,
+            ..
+        } => {
             // The persistence-filtered "this is real" signal — surface it as a
             // warn toast (lands in the notif center too). Any staging is the
             // reflex layer's job (the chokepoint above fired before this arm);
@@ -10945,9 +12451,9 @@ fn dispatch_event(
 
         Event::WakeTriggered => {
             // Wake word detected — switch to chat and auto-start recording
-            let rt_h   = ctx.rt_handle.clone();
-            let ui_w1  = ui_weak.clone();
-            let ui_w2  = ui_weak.clone();
+            let rt_h = ctx.rt_handle.clone();
+            let ui_w1 = ui_weak.clone();
+            let ui_w2 = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w1.upgrade() {
                     ui.set_face_state("listening".into());
@@ -10957,13 +12463,18 @@ fn dispatch_event(
                             let ok = mic_record_start();
                             slint::invoke_from_event_loop(move || {
                                 if let Some(ui) = ui_w2.upgrade() {
-                                    if ok { ui.set_recording(true); ui.set_face_state("listening".into()); }
+                                    if ok {
+                                        ui.set_recording(true);
+                                        ui.set_face_state("listening".into());
+                                    }
                                 }
-                            }).ok();
+                            })
+                            .ok();
                         });
                     }
                 }
-            }).ok();
+            })
+            .ok();
         }
 
         Event::ToolRequested { call, .. } => {
@@ -10994,8 +12505,8 @@ fn dispatch_event(
             if tool_name == "display_face" {
                 let a = &call.args;
                 let fstate = a["state"].as_str().unwrap_or("neutral").to_string();
-                let fgaze  = a["gaze"].as_str().unwrap_or("center").to_string();
-                let fint   = a["intensity"].as_f64().unwrap_or(0.7).clamp(0.0, 1.0) as f32;
+                let fgaze = a["gaze"].as_str().unwrap_or("center").to_string();
+                let fint = a["intensity"].as_f64().unwrap_or(0.7).clamp(0.0, 1.0) as f32;
                 let w = ui_weak.clone();
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = w.upgrade() {
@@ -11007,23 +12518,27 @@ fn dispatch_event(
                 // APEX drawing on the canvas — apply to the live stroke models and
                 // persist a composite PNG (so sketch_snapshot reflects it). No tool
                 // card; the canvas IS the feedback.
-                let clear  = call.args["clear"].as_bool().unwrap_or(false);
+                let clear = call.args["clear"].as_bool().unwrap_or(false);
                 let parsed = parse_agent_strokes(&call.args);
-                let w      = ui_weak.clone();
-                let rt_h   = ctx.rt_handle.clone();
+                let w = ui_weak.clone();
+                let rt_h = ctx.rt_handle.clone();
                 let client = Arc::clone(&ctx.http_client);
-                let base   = ctx.http_base.clone();
+                let base = ctx.http_base.clone();
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = w.upgrade() {
                         if let Some(payload) = apply_agent_sketch(&ui, clear, &parsed) {
-                            let empty = payload["strokes"].as_array()
-                                .map(|a| a.is_empty()).unwrap_or(true);
+                            let empty = payload["strokes"]
+                                .as_array()
+                                .map(|a| a.is_empty())
+                                .unwrap_or(true);
                             if !empty {
                                 rt_h.spawn(async move {
-                                    let _ = client.post(format!("{base}/api/sketch"))
+                                    let _ = client
+                                        .post(format!("{base}/api/sketch"))
                                         .json(&payload)
                                         .timeout(std::time::Duration::from_secs(10))
-                                        .send().await;
+                                        .send()
+                                        .await;
                                 });
                             }
                             notify(ToastKind::Success, "🎨 APEX drew on the Sketchpad");
@@ -11054,8 +12569,7 @@ fn dispatch_event(
                         UI_TURN_MUTATIONS.with(|m| m.set(spent + 1));
                         match verb.as_str() {
                             "ui_arrange" => {
-                                let layout =
-                                    args["layout"].as_str().unwrap_or("").to_string();
+                                let layout = args["layout"].as_str().unwrap_or("").to_string();
                                 let apps: Vec<String> = args["apps"]
                                     .as_array()
                                     .map(|a| {
@@ -11081,7 +12595,7 @@ fn dispatch_event(
                 })
                 .ok();
             } else {
-                let call_id   = call.id.0.to_string();
+                let call_id = call.id.0.to_string();
                 let tool_args = if call.args.is_null() {
                     String::new()
                 } else {
@@ -11115,18 +12629,24 @@ fn dispatch_event(
             }
         }
 
-        Event::ToolResult { call, output: out, .. } => {
+        Event::ToolResult {
+            call, output: out, ..
+        } => {
             // Work Board: a tool finished — clear its approval card (if any), keep Active alive.
             {
                 let cid = call.0.to_string();
-                slint::invoke_from_event_loop(move || { board_clear_blocked(&cid); board_active("working…"); }).ok();
+                slint::invoke_from_event_loop(move || {
+                    board_clear_blocked(&cid);
+                    board_active("working…");
+                })
+                .ok();
             }
             // `call` is the bare action-id (ActionId.0); output nests { ok, content }.
             let call_id = call.0.to_string();
-            let ok      = out.ok;
-            let output  = match &out.content {
+            let ok = out.ok;
+            let output = match &out.content {
                 serde_json::Value::String(s) => s.clone(),
-                serde_json::Value::Null      => String::new(),
+                serde_json::Value::Null => String::new(),
                 other => serde_json::to_string_pretty(other).unwrap_or_default(),
             };
             let status = if ok { "done" } else { "error" };
@@ -11180,11 +12700,12 @@ fn dispatch_event(
                 slint::invoke_from_event_loop(move || {
                     board_add_blocked(&cid, &tool, &preview);
                     board_active("waiting for approval");
-                }).ok();
+                })
+                .ok();
             }
             // Same nesting as tool_requested. Normally a tool_requested arrives
             // first (card exists); the else-branch is a fallback.
-            let call_id   = call.id.0.to_string();
+            let call_id = call.id.0.to_string();
             let tool_name = call.tool.clone();
             let tool_args = if call.args.is_null() {
                 String::new()
@@ -11212,7 +12733,7 @@ fn dispatch_event(
                 // an existing one flipped to awaiting-approval (e.g. 3 at once).
                 if let Some(ui) = w.upgrade() {
                     ui.set_face_state("alert".into());
-                    ui.set_agent_busy(true);   // a tool awaiting approval = a turn in flight
+                    ui.set_agent_busy(true); // a tool awaiting approval = a turn in flight
                     bump_scroll(&ui);
                 }
             })
@@ -11220,62 +12741,80 @@ fn dispatch_event(
         }
 
         // Sensor bridge events: BME688 (air_quality) + MLX90640 (thermal_frame)
-        Event::SensorReading { reading, .. } => {
-            match reading {
-                SensorReading::AirQuality { iaq, temperature_c, humidity_pct, .. } => {
-                    let temp  = temperature_c;
-                    let humid = humidity_pct;
-                    let label = iaq_label(iaq).to_string();
-                    let w = ui_weak.clone();
-                    slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = w.upgrade() {
-                            let mut s = ui.get_sys_stats();
-                            s.iaq_score    = iaq;
-                            s.iaq_label    = label.into();
-                            s.temp_c       = temp;
-                            s.humidity_pct = humid;
-                            ui.set_sys_stats(s);
-                        }
-                    })
-                    .ok();
-                }
-                SensorReading::ThermalFrame { min_c, max_c, mean_c, .. } => {
-                    let w = ui_weak.clone();
-                    slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = w.upgrade() {
-                            let mut s = ui.get_sys_stats();
-                            s.thermal_min_c  = min_c;
-                            s.thermal_max_c  = max_c;
-                            s.thermal_mean_c = mean_c;
-                            s.thermal_active = true;
-                            ui.set_sys_stats(s);
-                        }
-                    })
-                    .ok();
-                }
-                _ => {}
+        Event::SensorReading { reading, .. } => match reading {
+            SensorReading::AirQuality {
+                iaq,
+                temperature_c,
+                humidity_pct,
+                ..
+            } => {
+                let temp = temperature_c;
+                let humid = humidity_pct;
+                let label = iaq_label(iaq).to_string();
+                let w = ui_weak.clone();
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        let mut s = ui.get_sys_stats();
+                        s.iaq_score = iaq;
+                        s.iaq_label = label.into();
+                        s.temp_c = temp;
+                        s.humidity_pct = humid;
+                        ui.set_sys_stats(s);
+                    }
+                })
+                .ok();
             }
-        }
+            SensorReading::ThermalFrame {
+                min_c,
+                max_c,
+                mean_c,
+                ..
+            } => {
+                let w = ui_weak.clone();
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        let mut s = ui.get_sys_stats();
+                        s.thermal_min_c = min_c;
+                        s.thermal_max_c = max_c;
+                        s.thermal_mean_c = mean_c;
+                        s.thermal_active = true;
+                        ui.set_sys_stats(s);
+                    }
+                })
+                .ok();
+            }
+            _ => {}
+        },
 
         // ── Council (G3d) ──────────────────────────────────────────────
         Event::CouncilStarted { topic, agents, .. } => {
-            let agents: Vec<CouncilAgent> = agents.iter().enumerate().map(|(i, a)| {
-                let id = a.id.as_str();
-                let persona = a.persona.as_str();
-                CouncilAgent {
-                    id: id.into(),
-                    persona: if persona.is_empty() { id.into() } else { persona.into() },
-                    accent: council_accent(a.color.as_deref(), i),
-                    text: "".into(),
-                    done: false,
-                }
-            }).collect();
+            let agents: Vec<CouncilAgent> = agents
+                .iter()
+                .enumerate()
+                .map(|(i, a)| {
+                    let id = a.id.as_str();
+                    let persona = a.persona.as_str();
+                    CouncilAgent {
+                        id: id.into(),
+                        persona: if persona.is_empty() {
+                            id.into()
+                        } else {
+                            persona.into()
+                        },
+                        accent: council_accent(a.color.as_deref(), i),
+                        text: "".into(),
+                        done: false,
+                    }
+                })
+                .collect();
             let topic2 = topic.clone();
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
                     COUNCIL.with(|c| {
-                        if let Some(model) = c.borrow().as_ref() { model.set_vec(agents); }
+                        if let Some(model) = c.borrow().as_ref() {
+                            model.set_vec(agents);
+                        }
                     });
                     ui.set_council_topic(topic2.into());
                     ui.set_council_round(0);
@@ -11286,7 +12825,8 @@ fn dispatch_event(
                     let t = ui.get_council_scroll_tick();
                     ui.set_council_scroll_tick(t.wrapping_add(1));
                 }
-            }).ok();
+            })
+            .ok();
             notify(ToastKind::Info, format!("Council convened: {topic}"));
         }
 
@@ -11309,11 +12849,16 @@ fn dispatch_event(
                         }
                     });
                 }
-            }).ok();
+            })
+            .ok();
         }
 
-        Event::CouncilAgentDelta { agent_id, delta, .. } => {
-            if delta.is_empty() { return; }
+        Event::CouncilAgentDelta {
+            agent_id, delta, ..
+        } => {
+            if delta.is_empty() {
+                return;
+            }
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
@@ -11325,32 +12870,50 @@ fn dispatch_event(
                     let t = ui.get_council_scroll_tick();
                     ui.set_council_scroll_tick(t.wrapping_add(1));
                 }
-            }).ok();
+            })
+            .ok();
         }
 
-        Event::CouncilAgentDone { agent_id, full_text, .. } => {
+        Event::CouncilAgentDone {
+            agent_id,
+            full_text,
+            ..
+        } => {
             slint::invoke_from_event_loop(move || {
                 council_update(&agent_id, |a| {
-                    if !full_text.is_empty() { a.text = full_text.into(); }
+                    if !full_text.is_empty() {
+                        a.text = full_text.into();
+                    }
                     a.done = true;
                 });
-            }).ok();
+            })
+            .ok();
         }
 
-        Event::CouncilRoundDone { convergence: conv, .. } => {
+        Event::CouncilRoundDone {
+            convergence: conv, ..
+        } => {
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
-                if let Some(ui) = w.upgrade() { ui.set_council_convergence(conv); }
-            }).ok();
+                if let Some(ui) = w.upgrade() {
+                    ui.set_council_convergence(conv);
+                }
+            })
+            .ok();
         }
 
-        Event::CouncilComplete { reason, synthesis, rounds, .. } => {
+        Event::CouncilComplete {
+            reason,
+            synthesis,
+            rounds,
+            ..
+        } => {
             let rounds = rounds as i32;
             let status = match reason.as_str() {
-                "consensus"  => "consensus",
+                "consensus" => "consensus",
                 "max_rounds" => "max rounds",
-                "stopped"    => "stopped",
-                _            => "complete",
+                "stopped" => "stopped",
+                _ => "complete",
             };
             let syn2 = synthesis.clone();
             let w = ui_weak.clone();
@@ -11363,12 +12926,15 @@ fn dispatch_event(
                     let t = ui.get_council_scroll_tick();
                     ui.set_council_scroll_tick(t.wrapping_add(1));
                 }
-            }).ok();
+            })
+            .ok();
             notify(ToastKind::Success, format!("Council {status}"));
         }
 
         Event::CouncilButtIn { message: msg, .. } => {
-            if !msg.is_empty() { notify(ToastKind::Info, format!("Council: {msg}")); }
+            if !msg.is_empty() {
+                notify(ToastKind::Info, format!("Council: {msg}"));
+            }
         }
 
         Event::SubAgentStarted { child, prompt, .. } => {
@@ -11385,7 +12951,8 @@ fn dispatch_event(
                     ui.set_subagent_count(n);
                     board_add_subagent(cid, &prompt);
                 }
-            }).ok();
+            })
+            .ok();
             notify(ToastKind::Info, "Sub-agent started");
         }
 
@@ -11395,34 +12962,68 @@ fn dispatch_event(
             let s = patch_summary.clone();
             slint::invoke_from_event_loop(move || {
                 board_push_recent("Evolved".into(), s, "EVO", board_color(52, 211, 153));
-            }).ok();
+            })
+            .ok();
         }
 
-        Event::MeshMessage { from_node, preview, .. } => {
+        Event::MeshMessage {
+            from_node, preview, ..
+        } => {
             let (from, prev) = (from_node.clone(), preview.clone());
             slint::invoke_from_event_loop(move || {
-                board_push_recent(format!("Mesh ← {from}"), prev, "MESH", board_color(45, 212, 191));
-            }).ok();
+                board_push_recent(
+                    format!("Mesh ← {from}"),
+                    prev,
+                    "MESH",
+                    board_color(45, 212, 191),
+                );
+            })
+            .ok();
         }
 
         // Downtime beacon: a peer crossed the up↔down boundary → board notification.
-        Event::MeshNodeStatus { node_id, status, last_seen_secs } => {
+        Event::MeshNodeStatus {
+            node_id,
+            status,
+            last_seen_secs,
+        } => {
             let dark = status == "dark";
-            let title = format!("Node {} {}", node_id, if dark { "DARK" } else { "back online" });
-            let detail = if dark { format!("no heartbeat for ~{last_seen_secs}s") } else { "heartbeat restored".into() };
-            let (badge, c) = if dark { ("DARK", board_color(239, 68, 68)) } else { ("UP", board_color(52, 211, 153)) };
+            let title = format!(
+                "Node {} {}",
+                node_id,
+                if dark { "DARK" } else { "back online" }
+            );
+            let detail = if dark {
+                format!("no heartbeat for ~{last_seen_secs}s")
+            } else {
+                "heartbeat restored".into()
+            };
+            let (badge, c) = if dark {
+                ("DARK", board_color(239, 68, 68))
+            } else {
+                ("UP", board_color(52, 211, 153))
+            };
             slint::invoke_from_event_loop(move || board_push_recent(title, detail, badge, c)).ok();
         }
 
         // Work Board: an autonomous goal advanced → upsert its card in the GOALS lane.
-        Event::GoalStateChanged { goal, objective, state, step, max_steps, detail, yolo, .. } => {
+        Event::GoalStateChanged {
+            goal,
+            objective,
+            state,
+            step,
+            max_steps,
+            detail,
+            yolo,
+            ..
+        } => {
             let (badge, c) = match state {
-                GoalState::Acting    => ("RUN",   board_color(96, 165, 250)),
-                GoalState::Done      => ("DONE",  board_color(52, 211, 153)),
-                GoalState::Failed    => ("FAIL",  board_color(239, 68, 68)),
-                GoalState::Blocked   => ("BLOCK", board_color(251, 191, 36)),
-                GoalState::Cancelled => ("STOP",  board_color(148, 163, 184)),
-                _                    => ("…",     board_color(148, 163, 184)),
+                GoalState::Acting => ("RUN", board_color(96, 165, 250)),
+                GoalState::Done => ("DONE", board_color(52, 211, 153)),
+                GoalState::Failed => ("FAIL", board_color(239, 68, 68)),
+                GoalState::Blocked => ("BLOCK", board_color(251, 191, 36)),
+                GoalState::Cancelled => ("STOP", board_color(148, 163, 184)),
+                _ => ("…", board_color(148, 163, 184)),
             };
             let gid = goal.0;
             let title: String = objective.chars().take(60).collect();
@@ -11433,7 +13034,11 @@ fn dispatch_event(
             };
             // Goal-scoped yolo: mark the card AUTO (text + ⚡ — the glyph renders mono on
             // the kiosk, so the word carries it if the emoji tofus). (#3)
-            let subtitle = if yolo { format!("⚡ AUTO · {base}") } else { base };
+            let subtitle = if yolo {
+                format!("⚡ AUTO · {base}")
+            } else {
+                base
+            };
             slint::invoke_from_event_loop(move || board_goal(gid, title, subtitle, badge, c)).ok();
         }
 
@@ -11441,16 +13046,25 @@ fn dispatch_event(
         // WORKERS lane (Fabrica W1a). Typed arm ONLY — never add a string-keyed
         // "worker_state_changed" shortcut in the early dispatch, or whichever arm
         // lands second goes silently dead (the mesh_message lesson).
-        Event::WorkerStateChanged { worker, batch, state, task, detail, yolo, node, .. } => {
+        Event::WorkerStateChanged {
+            worker,
+            batch,
+            state,
+            task,
+            detail,
+            yolo,
+            node,
+            ..
+        } => {
             let (badge, c) = match state {
-                WorkerState::Queued    => ("QUEUE", board_color(148, 163, 184)),
-                WorkerState::Running   => ("RUN",   board_color(34, 211, 238)),
-                WorkerState::Blocked   => ("BLOCK", board_color(251, 191, 36)),
-                WorkerState::Parked    => ("PARK",  board_color(125, 145, 175)),
-                WorkerState::Idle      => ("IDLE",  board_color(148, 163, 184)),
-                WorkerState::Done      => ("DONE",  board_color(52, 211, 153)),
-                WorkerState::Failed    => ("FAIL",  board_color(239, 68, 68)),
-                WorkerState::Cancelled => ("STOP",  board_color(148, 163, 184)),
+                WorkerState::Queued => ("QUEUE", board_color(148, 163, 184)),
+                WorkerState::Running => ("RUN", board_color(34, 211, 238)),
+                WorkerState::Blocked => ("BLOCK", board_color(251, 191, 36)),
+                WorkerState::Parked => ("PARK", board_color(125, 145, 175)),
+                WorkerState::Idle => ("IDLE", board_color(148, 163, 184)),
+                WorkerState::Done => ("DONE", board_color(52, 211, 153)),
+                WorkerState::Failed => ("FAIL", board_color(239, 68, 68)),
+                WorkerState::Cancelled => ("STOP", board_color(148, 163, 184)),
             };
             let wid = worker.0;
             let title: String = task.chars().take(60).collect();
@@ -11464,13 +13078,18 @@ fn dispatch_event(
                 base = format!("@{n} · {base}");
             }
             // Batch-inherited yolo renders AUTO like goals (word carries if ⚡ tofus).
-            let subtitle = if yolo { format!("⚡ AUTO · {base}") } else { base };
+            let subtitle = if yolo {
+                format!("⚡ AUTO · {base}")
+            } else {
+                base
+            };
             // Approval digest bookkeeping: one card per batch with a count.
             let awaiting = state == WorkerState::Blocked && detail.starts_with("awaiting approval");
             slint::invoke_from_event_loop(move || {
                 board_worker(wid, title, subtitle, badge, c);
                 board_worker_approval(batch, wid, awaiting);
-            }).ok();
+            })
+            .ok();
         }
 
         // Work Board: a batch reported (all-terminal or deadline) → drop a card
@@ -11478,15 +13097,20 @@ fn dispatch_event(
         // dead-handler lesson).
         Event::TaskBatchDone { batch, rows, .. } => {
             let (done, failed, timed_out) = rows.iter().fold((0, 0, 0), |(d, f, t), r| {
-                if r.timed_out { (d, f, t + 1) }
-                else if r.state == WorkerState::Done { (d + 1, f, t) }
-                else { (d, f + 1, t) }
+                if r.timed_out {
+                    (d, f, t + 1)
+                } else if r.state == WorkerState::Done {
+                    (d + 1, f, t)
+                } else {
+                    (d, f + 1, t)
+                }
             });
             let title = format!("Batch {batch} reported");
             let subtitle = format!("{done} done · {failed} failed · {timed_out} timed out");
             slint::invoke_from_event_loop(move || {
                 board_push_recent(title, subtitle, "BATCH", board_color(34, 211, 238));
-            }).ok();
+            })
+            .ok();
         }
 
         _ => {}

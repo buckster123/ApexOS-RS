@@ -34,11 +34,17 @@ impl SessionStore {
     /// Mark `id` retired. Subsequent [`append`] is a no-op; callers must also
     /// refuse in-memory history reinsert.
     pub fn tombstone(&self, id: SessionId) {
-        self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).insert(id.0);
+        self.tombstones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.0);
     }
 
     pub fn is_tombstoned(&self, id: SessionId) -> bool {
-        self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).contains(&id.0)
+        self.tombstones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&id.0)
     }
 
     /// Delete the live JSONL. Missing file → false (same as today's handler).
@@ -55,11 +61,15 @@ impl SessionStore {
     /// Move the live JSONL into `sessions/archive/`. Recoverable.
     pub async fn archive_file(&self, id: SessionId) -> Result<bool, String> {
         let archive_dir = self.sessions_dir.join("archive");
-        fs::create_dir_all(&archive_dir).await.map_err(|e| format!("archive dir: {e}"))?;
+        fs::create_dir_all(&archive_dir)
+            .await
+            .map_err(|e| format!("archive dir: {e}"))?;
         Ok(fs::rename(
             self.session_path(id),
             archive_dir.join(format!("{}.jsonl", id.0)),
-        ).await.is_ok())
+        )
+        .await
+        .is_ok())
     }
 
     pub async fn init(&self) -> std::io::Result<()> {
@@ -81,14 +91,21 @@ impl SessionStore {
     /// Ephemeral spawn sessions are not persisted. A tombstoned session is a
     /// no-op — `create(true)` here is what resurrected deleted JSONLs (SA-8).
     pub async fn append(&self, session_id: SessionId, msg: &Message) {
-        if apexos_core::is_spawn_session(session_id.0) { return; }
-        if self.is_tombstoned(session_id) { return; }
+        if apexos_core::is_spawn_session(session_id.0) {
+            return;
+        }
+        if self.is_tombstoned(session_id) {
+            return;
+        }
         let line = match serde_json::to_string(msg) {
             Ok(s) => s + "\n",
             Err(_) => return,
         };
         if let Ok(mut file) = fs::OpenOptions::new()
-            .create(true).append(true).open(self.session_path(session_id)).await
+            .create(true)
+            .append(true)
+            .open(self.session_path(session_id))
+            .await
         {
             if file.write_all(line.as_bytes()).await.is_ok() {
                 if let Some(idx) = self.index() {
@@ -112,22 +129,30 @@ impl SessionStore {
             Ok(t) => t,
             Err(_) => {
                 let gz = apexos_core::session_gzip::gz_path(&path);
-                tokio::task::spawn_blocking(move || apexos_core::session_gzip::read_gz_to_string(&gz).ok())
-                    .await
-                    .ok()
-                    .flatten()?
+                tokio::task::spawn_blocking(move || {
+                    apexos_core::session_gzip::read_gz_to_string(&gz).ok()
+                })
+                .await
+                .ok()
+                .flatten()?
             }
         };
-        let mut messages: Vec<Message> = text.lines()
+        let mut messages: Vec<Message> = text
+            .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
         if apexos_core::history::repair_history(&mut messages) {
             eprintln!(
                 "[session] repaired {} on revive ({} messages) — restored tool pairing/ordering",
-                id.0, messages.len()
+                id.0,
+                messages.len()
             );
         }
-        if messages.is_empty() { None } else { Some(messages) }
+        if messages.is_empty() {
+            None
+        } else {
+            Some(messages)
+        }
     }
 
     /// Load all persisted sessions into memory on daemon startup.
@@ -139,18 +164,32 @@ impl SessionStore {
         };
         while let Ok(Some(entry)) = rd.next_entry().await {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") { continue; }
-            let id: u64 = match path.file_stem().and_then(|s| s.to_str())
-                .and_then(|s| s.parse().ok()) { Some(n) => n, None => continue };
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let id: u64 = match path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse().ok())
+            {
+                Some(n) => n,
+                None => continue,
+            };
             // Worker sessions (Fabrica W tier) are NOT hydrated at boot: Parked
             // means not memory-resident — on a Pi-class node, eagerly loading
             // every parked worker's history would silently repeal that law. The
             // file stays on disk as truth; W1b's revive-on-send loads it on
             // demand (through repair_history, same as here).
-            if apexos_core::is_worker_session(id) { continue; }
+            if apexos_core::is_worker_session(id) {
+                continue;
+            }
 
-            let text = match fs::read_to_string(&path).await { Ok(t) => t, Err(_) => continue };
-            let mut messages: Vec<Message> = text.lines()
+            let text = match fs::read_to_string(&path).await {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let mut messages: Vec<Message> = text
+                .lines()
                 .filter_map(|line| serde_json::from_str(line).ok())
                 .collect();
             // Self-heal: a file written under the old racing persist path (or
@@ -175,10 +214,13 @@ impl SessionStore {
     }
 
     /// Gzip idle `.jsonl` files (not loaded, not root, not worker). Index stays.
-    pub fn gzip_idle(&self, loaded: &std::collections::HashSet<u64>, ttl: std::time::Duration) -> Result<u32, String> {
+    pub fn gzip_idle(
+        &self,
+        loaded: &std::collections::HashSet<u64>,
+        ttl: std::time::Duration,
+    ) -> Result<u32, String> {
         apexos_core::session_gzip::gzip_idle_dir(&self.sessions_dir, loaded, ttl)
     }
-
 }
 
 #[cfg(test)]
@@ -187,14 +229,17 @@ mod tests {
     use apexos_core::ContentBlock;
 
     fn tmp_store(tag: &str) -> SessionStore {
-        let dir = std::env::temp_dir().join(format!("apexos-sstore-test-{tag}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("apexos-sstore-test-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
         SessionStore::new(&dir)
     }
 
     fn user_msg(text: &str) -> Message {
-        Message::User { content: vec![ContentBlock::Text { text: text.into() }] }
+        Message::User {
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
     }
 
     #[tokio::test]
@@ -205,7 +250,10 @@ mod tests {
         store.append(wid, &user_msg("more context")).await;
         let loaded = store.load_one(wid).await.expect("history on disk");
         assert_eq!(loaded.len(), 2);
-        assert!(store.load_one(SessionId(apexos_core::WORKER_SESSION_BASE + 99)).await.is_none());
+        assert!(store
+            .load_one(SessionId(apexos_core::WORKER_SESSION_BASE + 99))
+            .await
+            .is_none());
         let _ = std::fs::remove_dir_all(store.sessions_dir.parent().unwrap());
     }
 
@@ -220,8 +268,14 @@ mod tests {
         store.append(worker, &user_msg("task")).await;
         let all = store.load_all().await;
         assert!(all.contains_key(&normal));
-        assert!(!all.contains_key(&worker), "worker JSONL must not hydrate at boot");
-        assert!(store.load_one(worker).await.is_some(), "revive edge must still read it");
+        assert!(
+            !all.contains_key(&worker),
+            "worker JSONL must not hydrate at boot"
+        );
+        assert!(
+            store.load_one(worker).await.is_some(),
+            "revive edge must still read it"
+        );
         let _ = std::fs::remove_dir_all(store.sessions_dir.parent().unwrap());
     }
 
@@ -234,8 +288,13 @@ mod tests {
         store.tombstone(sid);
         assert!(store.remove_file(sid).await);
         assert!(!store.exists(sid));
-        store.append(sid, &user_msg("late persist after delete")).await;
-        assert!(!store.exists(sid), "tombstoned append must not recreate the JSONL");
+        store
+            .append(sid, &user_msg("late persist after delete"))
+            .await;
+        assert!(
+            !store.exists(sid),
+            "tombstoned append must not recreate the JSONL"
+        );
         let _ = std::fs::remove_dir_all(store.sessions_dir.parent().unwrap());
     }
 
@@ -280,9 +339,14 @@ mod tests {
         std::fs::write(store.sessions_dir.join("4.jsonl"), "{}\n").unwrap();
         let mut loaded = std::collections::HashSet::new();
         loaded.insert(0);
-        assert_eq!(store.gzip_idle(&loaded, std::time::Duration::ZERO).unwrap(), 0);
         assert_eq!(
-            store.gzip_idle(&loaded, std::time::Duration::from_secs(0)).unwrap(),
+            store.gzip_idle(&loaded, std::time::Duration::ZERO).unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .gzip_idle(&loaded, std::time::Duration::from_secs(0))
+                .unwrap(),
             0
         );
         // age is ~0 so even a 1ns ttl may not fire; just assert root/live skip via should_gzip

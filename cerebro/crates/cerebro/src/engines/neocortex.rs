@@ -11,7 +11,9 @@ impl Default for SchemaEngine {
 }
 
 impl SchemaEngine {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// Extract integer from a `"prefix:N"` tag. Returns `default` if not found.
     pub fn get_tag_int(tags: &[String], prefix: &str, default: i64) -> i64 {
@@ -29,7 +31,8 @@ impl SchemaEngine {
     /// Set a `"prefix:N"` tag, replacing any existing one with the same prefix.
     pub fn set_tag_int(tags: &[String], prefix: &str, value: i64) -> Vec<String> {
         let key = format!("{prefix}:");
-        let mut new_tags: Vec<String> = tags.iter()
+        let mut new_tags: Vec<String> = tags
+            .iter()
             .filter(|t| !t.starts_with(&key))
             .cloned()
             .collect();
@@ -72,7 +75,16 @@ mod tests {
         let tags = vec!["support_count:2".to_string(), "other:x".to_string()];
         let result = SchemaEngine::set_tag_int(&tags, "support_count", 9);
         assert!(result.contains(&"support_count:9".to_string()));
-        assert!(!result.contains(&"support_count:2".to_string()), "old value should be gone");
-        assert_eq!(result.iter().filter(|t| t.starts_with("support_count:")).count(), 1);
+        assert!(
+            !result.contains(&"support_count:2".to_string()),
+            "old value should be gone"
+        );
+        assert_eq!(
+            result
+                .iter()
+                .filter(|t| t.starts_with("support_count:"))
+                .count(),
+            1
+        );
     }
 }

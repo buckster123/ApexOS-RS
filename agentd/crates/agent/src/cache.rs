@@ -61,12 +61,19 @@ pub struct CacheConfig {
 
 impl Default for CacheConfig {
     fn default() -> Self {
-        Self { enabled: true, cache_conversation: true, ttl: CacheTtl::OneHour }
+        Self {
+            enabled: true,
+            cache_conversation: true,
+            ttl: CacheTtl::OneHour,
+        }
     }
 }
 
 fn env_off(v: &str) -> bool {
-    matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no")
+    matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "0" | "false" | "off" | "no"
+    )
 }
 
 impl CacheConfig {
@@ -121,22 +128,42 @@ mod tests {
     fn default_is_on_conversation_1h() {
         let c = CacheConfig::default();
         assert!(c.enabled && c.cache_conversation);
-        assert_eq!(c.ttl, CacheTtl::OneHour, "gappy-workload default — see CacheTtl docs");
+        assert_eq!(
+            c.ttl,
+            CacheTtl::OneHour,
+            "gappy-workload default — see CacheTtl docs"
+        );
     }
 
     #[test]
     fn control_omits_ttl_for_5m_and_sets_it_for_1h() {
-        let five = CacheConfig { ttl: CacheTtl::FiveMin, ..Default::default() };
+        let five = CacheConfig {
+            ttl: CacheTtl::FiveMin,
+            ..Default::default()
+        };
         assert_eq!(five.control(), serde_json::json!({ "type": "ephemeral" }));
-        let hour = CacheConfig { ttl: CacheTtl::OneHour, ..Default::default() };
-        assert_eq!(hour.control(), serde_json::json!({ "type": "ephemeral", "ttl": "1h" }));
+        let hour = CacheConfig {
+            ttl: CacheTtl::OneHour,
+            ..Default::default()
+        };
+        assert_eq!(
+            hour.control(),
+            serde_json::json!({ "type": "ephemeral", "ttl": "1h" })
+        );
     }
 
     #[test]
     fn summary_reads_clearly() {
-        assert_eq!(CacheConfig::default().summary(), "on · conversation=yes · ttl=1h");
         assert_eq!(
-            CacheConfig { enabled: false, ..Default::default() }.summary(),
+            CacheConfig::default().summary(),
+            "on · conversation=yes · ttl=1h"
+        );
+        assert_eq!(
+            CacheConfig {
+                enabled: false,
+                ..Default::default()
+            }
+            .summary(),
             "off"
         );
     }

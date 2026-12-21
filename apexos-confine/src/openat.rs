@@ -237,7 +237,12 @@ impl Beneath {
 
     pub fn read_dir(&self, rel: &Path) -> io::Result<Vec<DirEnt>> {
         let rel = normalize_rel(rel)?;
-        let dir_fd = openat2(self.raw(), &rel, libc::O_DIRECTORY | libc::O_RDONLY | libc::O_CLOEXEC, 0)?;
+        let dir_fd = openat2(
+            self.raw(),
+            &rel,
+            libc::O_DIRECTORY | libc::O_RDONLY | libc::O_CLOEXEC,
+            0,
+        )?;
         // fdopendir takes ownership; dup so Drop of OwnedFd is not a double-close.
         let dup = unsafe { libc::dup(dir_fd.as_raw_fd()) };
         if dup < 0 {
@@ -398,7 +403,10 @@ pub fn confine_beneath(
             }
             match open_root(&root) {
                 Ok((b, file_prefix)) => {
-                    let full = match (file_prefix.as_os_str().is_empty(), rel.as_os_str().is_empty()) {
+                    let full = match (
+                        file_prefix.as_os_str().is_empty(),
+                        rel.as_os_str().is_empty(),
+                    ) {
                         (true, true) => PathBuf::from("."),
                         (true, false) => rel,
                         (false, true) => file_prefix,
@@ -463,7 +471,8 @@ mod tests {
 
     fn mktmp(tag: &str) -> PathBuf {
         let n = N.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("apexos-beneath-{}-{tag}-{n}", std::process::id()));
+        let p =
+            std::env::temp_dir().join(format!("apexos-beneath-{}-{tag}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         std::fs::canonicalize(&p).unwrap()
@@ -472,8 +481,8 @@ mod tests {
     #[test]
     fn write_and_read_roundtrip() {
         let ws = mktmp("ws");
-        let (root, rel) = confine_beneath(&ws.join("notes/hi.txt"), Access::Write, &ws, &[], |_| false)
-            .unwrap();
+        let (root, rel) =
+            confine_beneath(&ws.join("notes/hi.txt"), Access::Write, &ws, &[], |_| false).unwrap();
         root.write(&rel, b"hello", false).unwrap();
         assert_eq!(root.read(&rel).unwrap(), b"hello");
     }
@@ -492,7 +501,8 @@ mod tests {
         let outside = mktmp("out");
         std::fs::write(outside.join("secret"), b"x").unwrap();
         symlink(outside.join("secret"), ws.join("link")).unwrap();
-        let (root, rel) = confine_beneath(&ws.join("link"), Access::Read, &ws, &[], |_| false).unwrap();
+        let (root, rel) =
+            confine_beneath(&ws.join("link"), Access::Read, &ws, &[], |_| false).unwrap();
         let err = root.read(&rel).unwrap_err();
         assert_eq!(err.raw_os_error(), Some(libc::ELOOP));
     }
@@ -518,7 +528,10 @@ mod tests {
         );
         // And a write must not create /etc/file.
         assert!(root.write(&rel, b"pwn", false).is_err());
-        assert!(!Path::new("/etc/file").exists() || std::fs::read("/etc/file").ok() != Some(b"pwn".to_vec()));
+        assert!(
+            !Path::new("/etc/file").exists()
+                || std::fs::read("/etc/file").ok() != Some(b"pwn".to_vec())
+        );
     }
 
     #[test]

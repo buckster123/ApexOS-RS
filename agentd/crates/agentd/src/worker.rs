@@ -90,9 +90,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use apexos_core::{ActionId, BatchWorkerRow, BusHandle, Event, GoalState, GoalYoloSessions, SessionId, ToolOutput, ToolSpec, WorkerId, WorkerModels, WorkerState};
+use apexos_core::{
+    ActionId, BatchWorkerRow, BusHandle, Event, GoalState, GoalYoloSessions, SessionId, ToolOutput,
+    ToolSpec, WorkerId, WorkerModels, WorkerState,
+};
 
-use crate::mandala::{self, Addr, BudgetVec, CellForm, CellRecord, Invariant, Lattice, MandalaRecord};
+use crate::mandala::{
+    self, Addr, BudgetVec, CellForm, CellRecord, Invariant, Lattice, MandalaRecord,
+};
 use crate::remote::{self, RemoteWorker};
 use crate::review::{self, Posture, Remediation, Word};
 use apexos_gateway::{LivenessMap, PeerRegistry, WorkerMeshKind, WorkerMeshReq};
@@ -160,24 +165,31 @@ const EPOCH_PERIOD: Duration = Duration::from_secs(600);
 /// M1c: verdicts may carry a MEASURE (an R-cell's lap reading — command-
 /// computed by the worker, recorded on the cell, judged by the driver).
 enum Verdict {
-    Continue { steer: Option<String>, measure: Option<u64> },
-    Done { summary: String, artifacts: Vec<String>, measure: Option<u64> }, // summary required; artifacts confined
-    Blocked(String),          // reason; sits awaiting input, slot-free
-    Yield,                    // go Idle awaiting input, wake free
+    Continue {
+        steer: Option<String>,
+        measure: Option<u64>,
+    },
+    Done {
+        summary: String,
+        artifacts: Vec<String>,
+        measure: Option<u64>,
+    }, // summary required; artifacts confined
+    Blocked(String), // reason; sits awaiting input, slot-free
+    Yield,           // go Idle awaiting input, wake free
 }
 
 struct Worker {
-    batch:   u64,
-    parent:  u64,   // conductor session that fanned this worker out
-    session: u64,   // dedicated session in the WORKER_SESSION_BASE range (persisted)
-    task:    String,
-    state:   WorkerState,
-    step:    u32,   // in-flight step, 1-indexed (the goal driver's convention)
-    summary: Option<String>,   // the done-verdict summary (persisted — the human-facing line)
-    artifacts: Vec<String>,    // done-declared, workspace-confined paths (W1c)
-    episode: Option<String>,   // Cerebro episode id wrapping this run (W1c, best-effort)
-    started: Instant,          // stall clock while Running; idle/TTL clock otherwise
-    pending: Option<Verdict>,  // the worker_report verdict, applied on TurnComplete
+    batch: u64,
+    parent: u64,  // conductor session that fanned this worker out
+    session: u64, // dedicated session in the WORKER_SESSION_BASE range (persisted)
+    task: String,
+    state: WorkerState,
+    step: u32,                // in-flight step, 1-indexed (the goal driver's convention)
+    summary: Option<String>,  // the done-verdict summary (persisted — the human-facing line)
+    artifacts: Vec<String>,   // done-declared, workspace-confined paths (W1c)
+    episode: Option<String>,  // Cerebro episode id wrapping this run (W1c, best-effort)
+    started: Instant,         // stall clock while Running; idle/TTL clock otherwise
+    pending: Option<Verdict>, // the worker_report verdict, applied on TurnComplete
     /// Whether a turn is live on this session right now. Distinguishes the two
     /// Blocked flavors: an approval-suspended turn (inflight — holds a slot, the
     /// human's clock) vs a verdict-blocked worker (no turn — slot-free, TTL clock).
@@ -215,59 +227,76 @@ struct Worker {
 /// survives a restart — a parked-by-restart batch still reports, else the
 /// conductor's AwaitingBatch posture would wait forever.
 struct BatchMeta {
-    parent:        u64,
+    parent: u64,
     created_epoch: u64, // unix seconds (Instant doesn't survive restarts)
-    deadline_s:    u64,
-    reported:      bool,
+    deadline_s: u64,
+    reported: bool,
     /// Inline mode (W1d): the blocked task_fanout call awaiting the report as
     /// its ToolResult. Transient — a restart demotes the batch to async (the
     /// caller's turn died with the daemon; there is no one left to unblock).
-    inline_ack:    Option<(u64, u64)>, // (session, action id)
+    inline_ack: Option<(u64, u64)>, // (session, action id)
     /// W2: a batch HOSTED for a remote conductor — (its node_id, its batch id).
     /// When this batch reports, the rows also POST home to the origin node.
     /// Persisted: a restart must not orphan the report edge.
-    origin:        Option<(String, u64)>,
+    origin: Option<(String, u64)>,
 }
 
 /// W2 mesh-worker wiring handed to the driver by main.rs: the gateway request
 /// arm, the conductor-side mirror file, peer resolution, beacon liveness, the
 /// kill switch, and the capabilities load gauges.
 pub struct MeshDeps {
-    pub mesh_rx:      mpsc::Receiver<WorkerMeshReq>,
+    pub mesh_rx: mpsc::Receiver<WorkerMeshReq>,
     pub remotes_path: PathBuf,
-    pub peers:        Arc<RwLock<PeerRegistry>>,
-    pub liveness:     LivenessMap,
-    pub node_id:      Arc<String>,
-    pub enabled:      bool,
-    pub slots_gauge:  Arc<AtomicUsize>,
+    pub peers: Arc<RwLock<PeerRegistry>>,
+    pub liveness: LivenessMap,
+    pub node_id: Arc<String>,
+    pub enabled: bool,
+    pub slots_gauge: Arc<AtomicUsize>,
     pub queued_gauge: Arc<AtomicUsize>,
-    pub mesh_hops:    apexos_core::MeshHops,
+    pub mesh_hops: apexos_core::MeshHops,
 }
 
 /// Internal outcomes of spawned mesh HTTP calls (assigns + polls) — the
 /// driver never blocks its select loop on the network; spawned tasks answer
 /// here. `wids` echoes the conductor-side row ids the call was made for.
 enum MeshOutcome {
-    Assign { batch: u64, node: String, wids: Vec<u64>, result: Result<serde_json::Value, String> },
-    Poll   { batch: u64, node: String, result: Result<serde_json::Value, String> },
+    Assign {
+        batch: u64,
+        node: String,
+        wids: Vec<u64>,
+        result: Result<serde_json::Value, String>,
+    },
+    Poll {
+        batch: u64,
+        node: String,
+        result: Result<serde_json::Value, String>,
+    },
 }
 
 /// One (batch, node) poll target — supervision across the wire rides the
 /// review cadence: golden offsets, fib backoff on an unchanged snapshot,
 /// dark peers skipped (the beacon owns dark detection).
 struct PollTarget {
-    next:        Instant,
-    attempt:     u32,
+    next: Instant,
+    attempt: u32,
     fingerprint: u64,
-    inflight:    bool,
+    inflight: bool,
 }
 
 /// Resolve a peer's HTTP base + token from the registry (the supervisor's
 /// ws→http rewrite, registry-backed instead of a per-call file read).
-async fn peer_http(peers: &Arc<RwLock<PeerRegistry>>, node: &str) -> Option<(String, Option<String>)> {
+async fn peer_http(
+    peers: &Arc<RwLock<PeerRegistry>>,
+    node: &str,
+) -> Option<(String, Option<String>)> {
     let reg = peers.read().await;
     reg.peers.iter().find(|p| p.node_id == node).map(|p| {
-        (p.ws_url.replacen("ws://", "http://", 1).replacen("wss://", "https://", 1), p.token.clone())
+        (
+            p.ws_url
+                .replacen("ws://", "http://", 1)
+                .replacen("wss://", "https://", 1),
+            p.token.clone(),
+        )
     })
 }
 
@@ -286,9 +315,14 @@ async fn mesh_post(
         .timeout(Duration::from_secs(remote::MESH_HTTP_TIMEOUT_S))
         .header("x-mesh-hops", hops.to_string())
         .json(body);
-    if let Some(t) = token { req = req.bearer_auth(t); }
+    if let Some(t) = token {
+        req = req.bearer_auth(t);
+    }
     match req.send().await {
-        Ok(resp) => resp.json::<serde_json::Value>().await.map_err(|e| format!("bad reply: {e}")),
+        Ok(resp) => resp
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("bad reply: {e}")),
         Err(e) => Err(format!("{e}")),
     }
 }
@@ -296,15 +330,18 @@ async fn mesh_post(
 /// Read one terminal worker's evidence doc back for a report/query payload
 /// (peer side — the doc travels inline so the conductor mirrors in one hop).
 fn read_evidence_doc(agents_dir: &Path, worker_id: u64) -> Option<serde_json::Value> {
-    std::fs::read_to_string(evidence_path(agents_dir, worker_id)).ok()
+    std::fs::read_to_string(evidence_path(agents_dir, worker_id))
+        .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
 }
 
 /// Refresh the capabilities load gauges (W2) — called at the driver's
 /// persistence points, so the snapshot is current to within a tick.
 fn update_gauges(workers: &HashMap<u64, Worker>, mesh: &MeshDeps) {
-    mesh.slots_gauge.store(slots_used(workers), Ordering::Relaxed);
-    let queued = workers.values()
+    mesh.slots_gauge
+        .store(slots_used(workers), Ordering::Relaxed);
+    let queued = workers
+        .values()
         .filter(|w| w.state == WorkerState::Queued && !w.barrier_held)
         .count();
     mesh.queued_gauge.store(queued, Ordering::Relaxed);
@@ -315,14 +352,14 @@ fn update_gauges(workers: &HashMap<u64, Worker>, mesh: &MeshDeps) {
 /// workers.json still loads (the PersistedGoal discipline).
 #[derive(Serialize, Deserialize)]
 struct PersistedWorker {
-    id:      u64,
-    batch:   u64,
-    parent:  u64,
+    id: u64,
+    batch: u64,
+    parent: u64,
     session: u64,
-    task:    String,
-    state:   WorkerState,
+    task: String,
+    state: WorkerState,
     #[serde(default = "default_step")]
-    step:    u32,
+    step: u32,
     #[serde(default)]
     summary: Option<String>,
     #[serde(default)]
@@ -337,12 +374,18 @@ struct PersistedWorker {
     step_ceiling: u32,
 }
 
-fn default_step() -> u32 { 1 }
+fn default_step() -> u32 {
+    1
+}
 
 /// A worker's live step ceiling: its own (cell budget / renewals) or the
 /// env global when unset (the 0 sentinel — plain workers).
 fn effective_ceiling(w: &Worker, max_steps: u32) -> u32 {
-    if w.step_ceiling > 0 { w.step_ceiling } else { max_steps }
+    if w.step_ceiling > 0 {
+        w.step_ceiling
+    } else {
+        max_steps
+    }
 }
 
 /// The mint hold rule (M1c refinement): pure-J cells (GATE/DIAMOND) barrier-
@@ -377,27 +420,35 @@ fn remote_cell_veto(
     if repo_mandala {
         // Mandala-level: worktrees/repos don't teleport — a code cell works
         // a repo on THIS node's disk; the peer has no such path.
-        Some("code mandalas keep every cell local — the repo lives on this node's disk and \
+        Some(
+            "code mandalas keep every cell local — the repo lives on this node's disk and \
               worktrees don't teleport; run code rings here, or open a repo-less mandala for \
-              remote work")
+              remote work",
+        )
     } else if is_gate {
         // Barriers are conductor machinery (barrier_held, open_descendants,
         // check_barriers all read the local tree) — the bindu on the spine.
-        Some("the join/gate stays on this node — barriers are conductor machinery (the bindu \
-              on the spine); give node to ring cells, never the gate")
+        Some(
+            "the join/gate stays on this node — barriers are conductor machinery (the bindu \
+              on the spine); give node to ring cells, never the gate",
+        )
     } else if has_measure {
         // The measure law fires at the lap boundary in advance() — the lap
         // boundary lives where turns complete, and remote turns complete on
         // the peer. Relaying laps by poll would make the wire carry state.
-        Some("a measured (R) cell cannot go remote — the lap boundary lives where turns \
+        Some(
+            "a measured (R) cell cannot go remote — the lap boundary lives where turns \
               complete, and the wire never carries state; measure on this node or drop the \
-              measure")
+              measure",
+        )
     } else if has_voucher {
         // Structurally impossible peer-side anyway (a hosted worker has no
         // cell binding, so its task_fanout refuses) — refuse HERE so the
         // conductor learns before minting, not from a stuck sub-conductor.
-        Some("a vouchered cell cannot go remote — sub-conduction needs the tree, and the \
-              tree stays on this node")
+        Some(
+            "a vouchered cell cannot go remote — sub-conduction needs the tree, and the \
+              tree stays on this node",
+        )
     } else {
         None
     }
@@ -405,20 +456,23 @@ fn remote_cell_veto(
 
 #[derive(Serialize, Deserialize)]
 struct PersistedBatch {
-    batch:         u64,
-    parent:        u64,
+    batch: u64,
+    parent: u64,
     created_epoch: u64,
-    deadline_s:    u64,
-    reported:      bool,
+    deadline_s: u64,
+    reported: bool,
     /// W2: set on batches hosted for a remote conductor (its node, its batch).
     #[serde(default)]
-    origin_node:   Option<String>,
+    origin_node: Option<String>,
     #[serde(default)]
-    origin_batch:  Option<u64>,
+    origin_batch: Option<u64>,
 }
 
 fn epoch_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 // ── Tool specs ───────────────────────────────────────────────────────────────
@@ -447,7 +501,8 @@ pub fn task_fanout_spec() -> ToolSpec {
                       peer. Mandala rings ship out the same way (M2): the ring cells' BODIES \
                       run on the peer while the tree, the gate and its barrier stay here — \
                       the gate reads the evidence mirrors when the ring settles. \
-                      mesh_capabilities shows each peer's worker load.".into(),
+                      mesh_capabilities shows each peer's worker load."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -496,12 +551,14 @@ pub fn task_fanout_spec() -> ToolSpec {
 pub fn mandala_close_spec() -> ToolSpec {
     ToolSpec {
         name: "mandala_close".into(),
-        description: "Close a MANDALA whose work is finished: marks the root cell done (open_cells \
+        description:
+            "Close a MANDALA whose work is finished: marks the root cell done (open_cells \
                       reaches 0, honestly) and the mandala closed — the tree stays on disk, \
                       browsable via mandala_status. Refuses while any non-root cell is still open: \
                       finish or worker_cancel{batch} them first — closing is bookkeeping, never a \
                       kill switch. Goal-driven conductors get this automatically when their goal \
-                      ends; interactive conductors call it themselves.".into(),
+                      ends; interactive conductors call it themselves."
+                .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -515,14 +572,16 @@ pub fn mandala_close_spec() -> ToolSpec {
 pub fn worker_report_spec() -> ToolSpec {
     ToolSpec {
         name: "worker_report".into(),
-        description: "Report the outcome of the CURRENT worker step — only meaningful while running \
+        description:
+            "Report the outcome of the CURRENT worker step — only meaningful while running \
                       as a fanned-out worker. `done`: the task is complete — REQUIRES a `summary` \
                       (one paragraph: what was delivered and where); your summary + final text are \
                       what the conductor reads. `continue`: take another step, optionally steering \
                       it via `next`. `yield`: pause Idle awaiting input (a send wakes you). \
                       `blocked`: an unresolvable dependency — park awaiting help with a `reason`. \
                       Not calling this at all also completes the task, with your final text as the \
-                      deliverable. The driver applies your verdict when this turn completes.".into(),
+                      deliverable. The driver applies your verdict when this turn completes."
+                .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -545,7 +604,8 @@ pub fn list_workers_spec() -> ToolSpec {
         name: "list_workers".into(),
         description: "List fanned-out workers and their live state (worker id, batch, state \
                       queued/running/blocked/parked/done/failed, task) plus the admission cap — \
-                      check on a batch from anywhere, without the Work Board open.".into(),
+                      check on a batch from anywhere, without the Work Board open."
+            .into(),
         input_schema: serde_json::json!({ "type": "object", "properties": {} }),
     }
 }
@@ -557,7 +617,8 @@ pub fn worker_cancel_spec() -> ToolSpec {
                       revivable. Aborts any in-flight turn, frees the slot, and leaves the \
                       normal terminal trail (evidence file + episode) so the batch report \
                       stays honest. The kill switch for a runaway or no-longer-wanted fan; \
-                      cancelling a conductor GOAL cascades to its batch automatically.".into(),
+                      cancelling a conductor GOAL cascades to its batch automatically."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -606,7 +667,8 @@ pub fn mandala_status_spec() -> ToolSpec {
         name: "mandala_status".into(),
         description: "Read a mandala's live tree: every cell's address, state, worker, budget and \
                       evidence path, plus the geometry picture (open cells vs the 64-cell budget). \
-                      Omit `mandala` to list all mandalas.".into(),
+                      Omit `mandala` to list all mandalas."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": { "mandala": { "type": "integer", "description": "A mandala id from mandala_create." } }
@@ -652,8 +714,17 @@ fn directive_first(worker_id: u64, batch: u64, max_steps: u32, task: &str) -> St
 }
 
 /// The continue-step work order (`worker_report{{continue}}` took another step).
-fn directive_continue(worker_id: u64, batch: u64, step: u32, max_steps: u32, task: &str, steer: Option<&str>) -> String {
-    let head = format!("Continue WORKER {worker_id} (batch {batch}) — step {step}/{max_steps}. TASK: {task}");
+fn directive_continue(
+    worker_id: u64,
+    batch: u64,
+    step: u32,
+    max_steps: u32,
+    task: &str,
+    steer: Option<&str>,
+) -> String {
+    let head = format!(
+        "Continue WORKER {worker_id} (batch {batch}) — step {step}/{max_steps}. TASK: {task}"
+    );
     match steer {
         Some(s) => format!("{head}\n\nFocus this step on: {s}\n\nCall `worker_report{{status:\"done\", summary:\"…\"}}` when complete."),
         None    => format!("{head}\n\nKeep making concrete progress. Call `worker_report{{status:\"done\", summary:\"…\"}}` when complete."),
@@ -669,14 +740,17 @@ fn directive_continue(worker_id: u64, batch: u64, step: u32, max_steps: u32, tas
 /// Sane configs keep this ≤ the turn-engine semaphore (16) — the cap is
 /// residency, not a provider-call guarantee.
 pub fn worker_cap_from_env(raw: Option<&str>, tier: &str) -> usize {
-    if let Some(n) = raw.and_then(|s| s.parse::<usize>().ok()).filter(|&n| n >= 1) {
+    if let Some(n) = raw
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+    {
         return n;
     }
     match tier {
-        "micro"    => 2,
+        "micro" => 2,
         "standard" => 4,
-        "pro"      => 8,
-        _          => 1, // nano, unknown — the conservative floor
+        "pro" => 8,
+        _ => 1, // nano, unknown — the conservative floor
     }
 }
 
@@ -732,25 +806,37 @@ fn parse_verdict(args: &serde_json::Value) -> Verdict {
             artifacts: artifact_strings(args),
             measure,
         },
-        Some("blocked") => Verdict::Blocked(args["reason"].as_str().unwrap_or("blocked").to_string()),
-        Some("yield")   => Verdict::Yield,
-        _               => Verdict::Continue { steer: args["next"].as_str().map(str::to_owned), measure },
+        Some("blocked") => {
+            Verdict::Blocked(args["reason"].as_str().unwrap_or("blocked").to_string())
+        }
+        Some("yield") => Verdict::Yield,
+        _ => Verdict::Continue {
+            steer: args["next"].as_str().map(str::to_owned),
+            measure,
+        },
     }
 }
 
 fn artifact_strings(args: &serde_json::Value) -> Vec<String> {
-    args["artifacts"].as_array().map(|a| {
-        a.iter().filter_map(|v| v.as_str())
-            .map(str::trim).filter(|s| !s.is_empty())
-            .map(str::to_owned).collect()
-    }).unwrap_or_default()
+    args["artifacts"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Pure batch-deadline resolver: absent → 3600s; anything given clamps to
 /// 60s–24h (a deadline of zero would report the batch before it runs; no
 /// deadline at all is the forever-wedged-conductor the charter forbids).
 fn parse_batch_deadline(args: &serde_json::Value) -> u64 {
-    args["batch_deadline_s"].as_u64()
+    args["batch_deadline_s"]
+        .as_u64()
         .map(|n| n.clamp(60, 86_400))
         .unwrap_or(DEFAULT_BATCH_DEADLINE_S)
 }
@@ -770,10 +856,17 @@ fn confine_artifacts(paths: &[String], workspace: &Path) -> Result<Vec<String>, 
         // Declarations point at files a confined tool already wrote inside the
         // workspace, so no read-roots and no secret filter apply here — the
         // only question is "is it inside the workspace".
-        match apexos_confine::confine_fs(&requested, apexos_confine::Access::Read, workspace, &[], |_| false) {
+        match apexos_confine::confine_fs(
+            &requested,
+            apexos_confine::Access::Read,
+            workspace,
+            &[],
+            |_| false,
+        ) {
             Ok(canon) => out.push(canon.to_string_lossy().into_owned()),
             Err(_) => return Err(format!(
-                "artifact path '{p}' is outside the agent workspace — declare workspace paths only")),
+                "artifact path '{p}' is outside the agent workspace — declare workspace paths only"
+            )),
         }
     }
     Ok(out)
@@ -801,28 +894,58 @@ struct TaskSpecItem {
 /// batch-level `model`/`node`. Errors are conductor-facing strings (the tool
 /// result), not panics.
 fn parse_tasks(args: &serde_json::Value) -> Result<Vec<TaskSpecItem>, String> {
-    let items = args["tasks"].as_array().ok_or("tasks must be an array of task strings or {prompt} objects")?;
-    if items.is_empty() { return Err("tasks is empty — nothing to fan out".into()); }
+    let items = args["tasks"]
+        .as_array()
+        .ok_or("tasks must be an array of task strings or {prompt} objects")?;
+    if items.is_empty() {
+        return Err("tasks is empty — nothing to fan out".into());
+    }
     if items.len() > MAX_BATCH_TASKS {
         return Err(format!("{} tasks exceeds the {MAX_BATCH_TASKS}-per-batch ceiling — split into sequential batches", items.len()));
     }
-    let batch_model = args["model"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64);
-    let batch_node = args["node"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64);
+    let batch_model = args["model"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64);
+    let batch_node = args["node"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64);
     let mut tasks = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
-        let prompt = item.as_str().or_else(|| item["prompt"].as_str()).unwrap_or("").trim();
-        if prompt.is_empty() { return Err(format!("task {} has no prompt", i + 1)); }
-        let model = item["model"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64)
+        let prompt = item
+            .as_str()
+            .or_else(|| item["prompt"].as_str())
+            .unwrap_or("")
+            .trim();
+        if prompt.is_empty() {
+            return Err(format!("task {} has no prompt", i + 1));
+        }
+        let model = item["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
             .or(batch_model)
             .map(str::to_owned);
-        let measure = item["measure"].as_str().map(str::trim)
+        let measure = item["measure"]
+            .as_str()
+            .map(str::trim)
             .filter(|s| !s.is_empty() && s.len() <= 200)
             .map(str::to_owned);
         let voucher = item["voucher"].as_bool().unwrap_or(false);
-        let node = item["node"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64)
+        let node = item["node"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
             .or(batch_node)
             .map(str::to_owned);
-        tasks.push(TaskSpecItem { prompt: prompt.to_string(), model, measure, voucher, node });
+        tasks.push(TaskSpecItem {
+            prompt: prompt.to_string(),
+            model,
+            measure,
+            voucher,
+            node,
+        });
     }
     Ok(tasks)
 }
@@ -855,7 +978,8 @@ fn slots_used(workers: &HashMap<u64, Worker>) -> usize {
 /// Barrier-held gates are invisible here — a gate enters the queue's view
 /// only when its barrier opens (M1b).
 fn next_queued(workers: &HashMap<u64, Worker>) -> Option<u64> {
-    workers.iter()
+    workers
+        .iter()
         .filter(|(_, w)| w.state == WorkerState::Queued && !w.barrier_held)
         .map(|(id, _)| *id)
         .min()
@@ -868,7 +992,9 @@ fn posture_of(w: &Worker) -> Posture {
         Posture::Terminal
     } else if w.barrier_held && w.state == WorkerState::Queued {
         Posture::BarrierWait
-    } else if w.state == WorkerState::Running || (w.state == WorkerState::Blocked && w.turn_inflight) {
+    } else if w.state == WorkerState::Running
+        || (w.state == WorkerState::Blocked && w.turn_inflight)
+    {
         Posture::Live
     } else {
         Posture::Waiting
@@ -886,29 +1012,47 @@ const WORKER_TXN_VERSION: u32 = 1;
 #[derive(Serialize, Deserialize)]
 struct WorkerTxn {
     version: u32,
-    seq:     u64,
+    seq: u64,
     workers: Vec<PersistedWorker>,
     batches: Vec<PersistedBatch>,
 }
 
 fn snapshot_workers(workers: &HashMap<u64, Worker>) -> Vec<PersistedWorker> {
-    let mut snapshot: Vec<PersistedWorker> = workers.iter().map(|(id, w)| PersistedWorker {
-        id: *id, batch: w.batch, parent: w.parent, session: w.session,
-        task: w.task.clone(), state: w.state, step: w.step, summary: w.summary.clone(),
-        artifacts: w.artifacts.clone(), episode: w.episode.clone(),
-        yolo: w.yolo, model: w.model.clone(), step_ceiling: w.step_ceiling,
-    }).collect();
+    let mut snapshot: Vec<PersistedWorker> = workers
+        .iter()
+        .map(|(id, w)| PersistedWorker {
+            id: *id,
+            batch: w.batch,
+            parent: w.parent,
+            session: w.session,
+            task: w.task.clone(),
+            state: w.state,
+            step: w.step,
+            summary: w.summary.clone(),
+            artifacts: w.artifacts.clone(),
+            episode: w.episode.clone(),
+            yolo: w.yolo,
+            model: w.model.clone(),
+            step_ceiling: w.step_ceiling,
+        })
+        .collect();
     snapshot.sort_by_key(|w| w.id);
     snapshot
 }
 
 fn snapshot_batches(batches: &HashMap<u64, BatchMeta>) -> Vec<PersistedBatch> {
-    let mut snapshot: Vec<PersistedBatch> = batches.iter().map(|(id, b)| PersistedBatch {
-        batch: *id, parent: b.parent, created_epoch: b.created_epoch,
-        deadline_s: b.deadline_s, reported: b.reported,
-        origin_node: b.origin.as_ref().map(|(n, _)| n.clone()),
-        origin_batch: b.origin.as_ref().map(|(_, ob)| *ob),
-    }).collect();
+    let mut snapshot: Vec<PersistedBatch> = batches
+        .iter()
+        .map(|(id, b)| PersistedBatch {
+            batch: *id,
+            parent: b.parent,
+            created_epoch: b.created_epoch,
+            deadline_s: b.deadline_s,
+            reported: b.reported,
+            origin_node: b.origin.as_ref().map(|(n, _)| n.clone()),
+            origin_batch: b.origin.as_ref().map(|(_, ob)| *ob),
+        })
+        .collect();
     snapshot.sort_by_key(|b| b.batch);
     snapshot
 }
@@ -930,16 +1074,16 @@ fn worker_txn_path(workers_path: &Path) -> PathBuf {
 /// Persist workers and batches as one versioned transaction. The txn file is
 /// the commit; split files are a best-effort mirror. Returns the new seq.
 fn persist_worker_txn(
-    workers:      &HashMap<u64, Worker>,
-    batches:      &HashMap<u64, BatchMeta>,
+    workers: &HashMap<u64, Worker>,
+    batches: &HashMap<u64, BatchMeta>,
     workers_path: &Path,
     batches_path: &Path,
-    seq:          &mut u64,
+    seq: &mut u64,
 ) -> Result<u64, String> {
     *seq = seq.saturating_add(1);
     let txn = WorkerTxn {
         version: WORKER_TXN_VERSION,
-        seq:     *seq,
+        seq: *seq,
         workers: snapshot_workers(workers),
         batches: snapshot_batches(batches),
     };
@@ -947,19 +1091,29 @@ fn persist_worker_txn(
     atomic_write(&worker_txn_path(workers_path), json.as_bytes())?;
     // Mirrors for grep/health — never the commit. A torn mirror is recovered
     // from the txn on the next boot.
-    let _ = atomic_write(workers_path, serde_json::to_string_pretty(&txn.workers).unwrap_or_default().as_bytes());
-    let _ = atomic_write(batches_path, serde_json::to_string_pretty(&txn.batches).unwrap_or_default().as_bytes());
+    let _ = atomic_write(
+        workers_path,
+        serde_json::to_string_pretty(&txn.workers)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    let _ = atomic_write(
+        batches_path,
+        serde_json::to_string_pretty(&txn.batches)
+            .unwrap_or_default()
+            .as_bytes(),
+    );
     Ok(*seq)
 }
 
 /// Best-effort persist used on the tick/cancel path. Fanout acks go through
 /// [`persist_worker_txn`] and fail closed.
 fn save_worker_state(
-    workers:      &HashMap<u64, Worker>,
-    batches:      &HashMap<u64, BatchMeta>,
+    workers: &HashMap<u64, Worker>,
+    batches: &HashMap<u64, BatchMeta>,
     workers_path: &Path,
     batches_path: &Path,
-    seq:          &mut u64,
+    seq: &mut u64,
 ) {
     if let Err(e) = persist_worker_txn(workers, batches, workers_path, batches_path, seq) {
         eprintln!("[worker] persist failed (state still in RAM): {e}");
@@ -976,13 +1130,15 @@ fn load_worker_txn(workers_path: &Path) -> Option<WorkerTxn> {
 }
 
 fn load_workers(path: &PathBuf) -> Vec<PersistedWorker> {
-    std::fs::read_to_string(path).ok()
+    std::fs::read_to_string(path)
+        .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
 
 fn load_batches(path: &PathBuf) -> Vec<PersistedBatch> {
-    std::fs::read_to_string(path).ok()
+    std::fs::read_to_string(path)
+        .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
@@ -990,19 +1146,30 @@ fn load_batches(path: &PathBuf) -> Vec<PersistedBatch> {
 /// SA-9 boot reconcile: a worker whose batch row is missing can never fire
 /// `TaskBatchDone`. Synthesize a placeholder batch from the worker so the
 /// report path still closes.
-fn reconcile_batches(workers: &HashMap<u64, Worker>, batches: &mut HashMap<u64, BatchMeta>) -> usize {
+fn reconcile_batches(
+    workers: &HashMap<u64, Worker>,
+    batches: &mut HashMap<u64, BatchMeta>,
+) -> usize {
     let mut synthesized = 0usize;
     for w in workers.values() {
-        if batches.contains_key(&w.batch) { continue; }
-        let all_terminal = workers.values().filter(|x| x.batch == w.batch).all(|x| is_terminal(x.state));
-        batches.insert(w.batch, BatchMeta {
-            parent:        w.parent,
-            created_epoch: epoch_now(),
-            deadline_s:    DEFAULT_BATCH_DEADLINE_S,
-            reported:      all_terminal,
-            inline_ack:    None,
-            origin:        None,
-        });
+        if batches.contains_key(&w.batch) {
+            continue;
+        }
+        let all_terminal = workers
+            .values()
+            .filter(|x| x.batch == w.batch)
+            .all(|x| is_terminal(x.state));
+        batches.insert(
+            w.batch,
+            BatchMeta {
+                parent: w.parent,
+                created_epoch: epoch_now(),
+                deadline_s: DEFAULT_BATCH_DEADLINE_S,
+                reported: all_terminal,
+                inline_ack: None,
+                origin: None,
+            },
+        );
         synthesized += 1;
         eprintln!(
             "[worker] reconcile: synthesized batch {} for orphan worker (parent {})",
@@ -1040,7 +1207,7 @@ fn write_evidence(agents_dir: &Path, worker_id: u64, w: &Worker) {
     });
     if let Ok(json) = serde_json::to_string_pretty(&doc) {
         let path = evidence_path(agents_dir, worker_id);
-        let tmp  = path.with_extension("json.tmp");
+        let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, &json).is_ok() {
             let _ = std::fs::rename(&tmp, path);
         }
@@ -1050,14 +1217,34 @@ fn write_evidence(agents_dir: &Path, worker_id: u64, w: &Worker) {
 /// Start a Cerebro episode wrapping this worker's run (best-effort — None if
 /// unreachable; never blocks admission). Attributed to the node agent, the
 /// goal driver's convention.
-async fn episode_start_worker(proxy: &ToolProxy, wid: u64, batch: u64, task: &str) -> Option<String> {
-    let title = format!("worker {wid} (batch {batch}): {}", task.chars().take(80).collect::<String>());
-    match proxy.call("episode_start", serde_json::json!({
-        "title": title, "agent_id": apexos_core::node_agent_id(), "tags": ["worker"]
-    })).await {
+async fn episode_start_worker(
+    proxy: &ToolProxy,
+    wid: u64,
+    batch: u64,
+    task: &str,
+) -> Option<String> {
+    let title = format!(
+        "worker {wid} (batch {batch}): {}",
+        task.chars().take(80).collect::<String>()
+    );
+    match proxy
+        .call(
+            "episode_start",
+            serde_json::json!({
+                "title": title, "agent_id": apexos_core::node_agent_id(), "tags": ["worker"]
+            }),
+        )
+        .await
+    {
         Ok(out) if out.ok => crate::parse_cerebro_id(&out, "episode_id"),
-        Ok(out) => { eprintln!("[worker] episode_start not ok: {:?}", out.content); None }
-        Err(e)  => { eprintln!("[worker] episode_start: {e}"); None }
+        Ok(out) => {
+            eprintln!("[worker] episode_start not ok: {:?}", out.content);
+            None
+        }
+        Err(e) => {
+            eprintln!("[worker] episode_start: {e}");
+            None
+        }
     }
 }
 
@@ -1065,18 +1252,27 @@ async fn episode_start_worker(proxy: &ToolProxy, wid: u64, batch: u64, task: &st
 /// a recallable, dream-able memory.
 async fn episode_end_worker(proxy: &ToolProxy, episode_id: &str, w: &Worker, step: u32) {
     let (outcome, valence) = match w.state {
-        WorkerState::Done      => ("completed", "positive"),
-        WorkerState::Failed    => ("failed",    "negative"),
+        WorkerState::Done => ("completed", "positive"),
+        WorkerState::Failed => ("failed", "negative"),
         WorkerState::Cancelled => ("cancelled", "neutral"),
-        _                      => ("ended",     "neutral"),
+        _ => ("ended", "neutral"),
     };
     let summary = match &w.summary {
         Some(s) => format!("worker {outcome} at step {step}: {s}"),
-        None    => format!("worker {outcome} at step {step}: {}", w.task.chars().take(120).collect::<String>()),
+        None => format!(
+            "worker {outcome} at step {step}: {}",
+            w.task.chars().take(120).collect::<String>()
+        ),
     };
-    if let Err(e) = proxy.call("episode_end", serde_json::json!({
-        "episode_id": episode_id, "summary": summary, "valence": valence
-    })).await {
+    if let Err(e) = proxy
+        .call(
+            "episode_end",
+            serde_json::json!({
+                "episode_id": episode_id, "summary": summary, "valence": valence
+            }),
+        )
+        .await
+    {
         eprintln!("[worker] episode_end: {e}");
     }
 }
@@ -1096,16 +1292,17 @@ async fn finalize_terminal(proxy: &ToolProxy, agents_dir: &Path, wid: u64, w: &W
 /// truncated for the wire — cards render a title, not the carry.
 async fn emit_state(bus: &BusHandle, id: u64, w: &Worker, detail: &str) {
     bus.emit(Event::WorkerStateChanged {
-        worker:  WorkerId(id),
-        batch:   w.batch,
-        parent:  SessionId(w.parent),
+        worker: WorkerId(id),
+        batch: w.batch,
+        parent: SessionId(w.parent),
         session: SessionId(w.session),
-        task:    w.task.chars().take(80).collect(),
-        state:   w.state,
-        detail:  detail.into(),
-        yolo:    w.yolo,
-        node:    None, // local workers; remote rows emit via emit_remote_state
-    }).await;
+        task: w.task.chars().take(80).collect(),
+        state: w.state,
+        detail: detail.into(),
+        yolo: w.yolo,
+        node: None, // local workers; remote rows emit via emit_remote_state
+    })
+    .await;
 }
 
 /// Arm/disarm helpers for the shared per-session state a live worker holds:
@@ -1114,16 +1311,24 @@ async fn emit_state(bus: &BusHandle, id: u64, w: &Worker, detail: &str) {
 /// the invariant auditable: shared state exactly mirrors live residency.
 fn arm_worker(yolo_set: &GoalYoloSessions, models: &WorkerModels, w: &Worker) {
     if w.yolo {
-        if let Ok(mut s) = yolo_set.lock() { s.insert(w.session); }
+        if let Ok(mut s) = yolo_set.lock() {
+            s.insert(w.session);
+        }
     }
     if let Some(m) = &w.model {
-        if let Ok(mut mm) = models.lock() { mm.insert(w.session, m.clone()); }
+        if let Ok(mut mm) = models.lock() {
+            mm.insert(w.session, m.clone());
+        }
     }
 }
 
 fn disarm_worker(yolo_set: &GoalYoloSessions, models: &WorkerModels, session: u64) {
-    if let Ok(mut s) = yolo_set.lock() { s.remove(&session); }
-    if let Ok(mut mm) = models.lock() { mm.remove(&session); }
+    if let Ok(mut s) = yolo_set.lock() {
+        s.remove(&session);
+    }
+    if let Ok(mut mm) = models.lock() {
+        mm.remove(&session);
+    }
 }
 
 // ── The driver ───────────────────────────────────────────────────────────────
@@ -1135,27 +1340,27 @@ fn disarm_worker(yolo_set: &GoalYoloSessions, models: &WorkerModels, session: u6
 /// touches worker state.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_worker_driver(
-    bus:          BusHandle,
+    bus: BusHandle,
     mut bcast_rx: broadcast::Receiver<Event>,
-    mut req_rx:   mpsc::Receiver<(SessionId, ActionId, String, serde_json::Value)>,
+    mut req_rx: mpsc::Receiver<(SessionId, ActionId, String, serde_json::Value)>,
     workers_path: PathBuf,
     batches_path: PathBuf,
-    agents_dir:   PathBuf,
+    agents_dir: PathBuf,
     mandalas_path: PathBuf,
     worktrees_dir: PathBuf,
-    cap:          usize,
-    proxy:        ToolProxy,
-    yolo_set:     GoalYoloSessions,
-    models:       WorkerModels,
-    mesh:         MeshDeps,
-    council_tx:   mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
+    cap: usize,
+    proxy: ToolProxy,
+    yolo_set: GoalYoloSessions,
+    models: WorkerModels,
+    mesh: MeshDeps,
+    council_tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
 ) {
     tokio::spawn(async move {
         let mut mesh = mesh;
         // M1d: per-mandala epoch clocks — seeded lazily in the tick (covers
         // create, reload, and post-restart uniformly, no special cases).
         let mut next_epoch: HashMap<u64, Instant> = HashMap::new();
-        let mut workers: HashMap<u64, Worker>   = HashMap::new();
+        let mut workers: HashMap<u64, Worker> = HashMap::new();
         let mut batches: HashMap<u64, BatchMeta> = HashMap::new();
         // Mandala state (M1a): records + per-mandala cell trees + worker→cell
         // binding. THE FILESYSTEM IS THE TREE — these maps are rebuilt from
@@ -1177,31 +1382,57 @@ pub fn spawn_worker_driver(
         // blind-reset like the spawn counter (safe there only because spawns
         // never persist). Remote rows spend the SAME worker-id counter, so the
         // remotes file re-seeds it too.
-        let mut next_worker_id:  u64 = 1;
-        let mut next_batch_id:   u64 = 1;
+        let mut next_worker_id: u64 = 1;
+        let mut next_batch_id: u64 = 1;
         let mut next_worker_sid: u64 = apexos_core::WORKER_SESSION_BASE;
-        let mut txn_seq:         u64 = 0;
+        let mut txn_seq: u64 = 0;
 
         if let Some(txn) = load_worker_txn(&workers_path) {
             txn_seq = txn.seq;
-            hydrate_workers(&mut workers, txn.workers,
-                &mut next_worker_id, &mut next_batch_id, &mut next_worker_sid);
+            hydrate_workers(
+                &mut workers,
+                txn.workers,
+                &mut next_worker_id,
+                &mut next_batch_id,
+                &mut next_worker_sid,
+            );
             hydrate_batches(&mut batches, txn.batches, &mut next_batch_id);
             eprintln!("[worker] loaded worker_txn.json seq {txn_seq}");
             emit_reloaded_workers(&workers, &bus).await;
         } else {
-            reload_workers(&mut workers, &bus, &workers_path,
-                           &mut next_worker_id, &mut next_batch_id, &mut next_worker_sid).await;
+            reload_workers(
+                &mut workers,
+                &bus,
+                &workers_path,
+                &mut next_worker_id,
+                &mut next_batch_id,
+                &mut next_worker_sid,
+            )
+            .await;
             reload_batches(&mut batches, &batches_path, &mut next_batch_id);
         }
         let n = reconcile_batches(&workers, &mut batches);
         if n > 0 {
             eprintln!("[worker] reconciled {n} orphan worker(s) onto synthesized batches");
         }
-        reload_mandalas(&mut mandalas, &mut trees, &mut cell_by_worker,
-                        &mandalas_path, &worktrees_dir, &mut next_mandala_id);
-        reload_remotes(&mut remotes, &mut polls, &batches, &bus, &mesh.remotes_path,
-                       &mut next_worker_id, &mut next_batch_id).await;
+        reload_mandalas(
+            &mut mandalas,
+            &mut trees,
+            &mut cell_by_worker,
+            &mandalas_path,
+            &worktrees_dir,
+            &mut next_mandala_id,
+        );
+        reload_remotes(
+            &mut remotes,
+            &mut polls,
+            &batches,
+            &bus,
+            &mesh.remotes_path,
+            &mut next_worker_id,
+            &mut next_batch_id,
+        )
+        .await;
         update_gauges(&workers, &mesh);
 
         // Artifact confinement root: the node agent's workspace (workers run
@@ -1209,8 +1440,8 @@ pub fn spawn_worker_driver(
         let workspace = apexos_core::agent_workspace_root(&apexos_core::node_agent_id());
 
         let step_timeout = step_timeout_from_env();
-        let idle_ttl     = idle_ttl_from_env();
-        let max_steps    = max_steps_from_env();
+        let idle_ttl = idle_ttl_from_env();
+        let max_steps = max_steps_from_env();
         // PB-1 tracking: recent local agent_spawn timestamps per parent session.
         let mut spawn_log: HashMap<u64, Vec<Instant>> = HashMap::new();
         // Review censuses (M1b): per-mandala histogram of review words — the
@@ -1575,15 +1806,24 @@ fn reload_batches(batches: &mut HashMap<u64, BatchMeta>, path: &PathBuf, next_ba
     hydrate_batches(batches, load_batches(path), next_batch_id);
 }
 
-fn hydrate_batches(batches: &mut HashMap<u64, BatchMeta>, loaded: Vec<PersistedBatch>, next_batch_id: &mut u64) {
+fn hydrate_batches(
+    batches: &mut HashMap<u64, BatchMeta>,
+    loaded: Vec<PersistedBatch>,
+    next_batch_id: &mut u64,
+) {
     for pb in loaded {
         *next_batch_id = (*next_batch_id).max(pb.batch + 1);
-        batches.insert(pb.batch, BatchMeta {
-            parent: pb.parent, created_epoch: pb.created_epoch,
-            deadline_s: pb.deadline_s, reported: pb.reported,
-            inline_ack: None, // the blocked caller died with the old process
-            origin: pb.origin_node.zip(pb.origin_batch),
-        });
+        batches.insert(
+            pb.batch,
+            BatchMeta {
+                parent: pb.parent,
+                created_epoch: pb.created_epoch,
+                deadline_s: pb.deadline_s,
+                reported: pb.reported,
+                inline_ack: None, // the blocked caller died with the old process
+                origin: pb.origin_node.zip(pb.origin_batch),
+            },
+        );
     }
 }
 
@@ -1591,37 +1831,70 @@ fn hydrate_batches(batches: &mut HashMap<u64, BatchMeta>, loaded: Vec<PersistedB
 /// survives, nothing auto-runs (revive-on-send lands in W1b). Re-seeds all
 /// three counters past the loaded maxima.
 async fn reload_workers(
-    workers: &mut HashMap<u64, Worker>, bus: &BusHandle, path: &PathBuf,
-    next_worker_id: &mut u64, next_batch_id: &mut u64, next_worker_sid: &mut u64,
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    path: &PathBuf,
+    next_worker_id: &mut u64,
+    next_batch_id: &mut u64,
+    next_worker_sid: &mut u64,
 ) {
     let loaded = load_workers(path);
-    if loaded.is_empty() { return; }
-    hydrate_workers(workers, loaded, next_worker_id, next_batch_id, next_worker_sid);
+    if loaded.is_empty() {
+        return;
+    }
+    hydrate_workers(
+        workers,
+        loaded,
+        next_worker_id,
+        next_batch_id,
+        next_worker_sid,
+    );
     emit_reloaded_workers(workers, bus).await;
-    eprintln!("[worker] reloaded workers from {} (non-terminal ones parked)", path.display());
+    eprintln!(
+        "[worker] reloaded workers from {} (non-terminal ones parked)",
+        path.display()
+    );
 }
 
 fn hydrate_workers(
-    workers: &mut HashMap<u64, Worker>, loaded: Vec<PersistedWorker>,
-    next_worker_id: &mut u64, next_batch_id: &mut u64, next_worker_sid: &mut u64,
+    workers: &mut HashMap<u64, Worker>,
+    loaded: Vec<PersistedWorker>,
+    next_worker_id: &mut u64,
+    next_batch_id: &mut u64,
+    next_worker_sid: &mut u64,
 ) {
     for pw in loaded {
-        *next_worker_id  = (*next_worker_id).max(pw.id + 1);
-        *next_batch_id   = (*next_batch_id).max(pw.batch + 1);
+        *next_worker_id = (*next_worker_id).max(pw.id + 1);
+        *next_batch_id = (*next_batch_id).max(pw.batch + 1);
         *next_worker_sid = (*next_worker_sid).max(pw.session + 1);
         let state = parked_form(pw.state);
-        workers.insert(pw.id, Worker {
-            batch: pw.batch, parent: pw.parent, session: pw.session,
-            task: pw.task, state, step: pw.step, summary: pw.summary,
-            artifacts: pw.artifacts, episode: pw.episode,
-            started: Instant::now(), pending: None, turn_inflight: false,
-            yolo: pw.yolo, model: pw.model, errored: false,
-            step_ceiling: pw.step_ceiling,
-            // Parked/terminal reloads are inert — the review schedule picks a
-            // worker up again at wake/revive (never-auto-resume, M1b too).
-            barrier_held: false, next_review: None,
-            last_review_key: None, review_attempt: 0,
-        });
+        workers.insert(
+            pw.id,
+            Worker {
+                batch: pw.batch,
+                parent: pw.parent,
+                session: pw.session,
+                task: pw.task,
+                state,
+                step: pw.step,
+                summary: pw.summary,
+                artifacts: pw.artifacts,
+                episode: pw.episode,
+                started: Instant::now(),
+                pending: None,
+                turn_inflight: false,
+                yolo: pw.yolo,
+                model: pw.model,
+                errored: false,
+                step_ceiling: pw.step_ceiling,
+                // Parked/terminal reloads are inert — the review schedule picks a
+                // worker up again at wake/revive (never-auto-resume, M1b too).
+                barrier_held: false,
+                next_review: None,
+                last_review_key: None,
+                review_attempt: 0,
+            },
+        );
     }
 }
 
@@ -1630,7 +1903,11 @@ async fn emit_reloaded_workers(workers: &HashMap<u64, Worker>, bus: &BusHandle) 
     ids.sort_unstable();
     for id in ids {
         let w = &workers[&id];
-        let detail = if w.state == WorkerState::Parked { "parked by daemon restart" } else { "" };
+        let detail = if w.state == WorkerState::Parked {
+            "parked by daemon restart"
+        } else {
+            ""
+        };
         emit_state(bus, id, w, detail).await;
     }
 }
@@ -1643,16 +1920,21 @@ async fn emit_reloaded_workers(workers: &HashMap<u64, Worker>, bus: &BusHandle) 
 /// sentinel can never evict anything) plus `node: Some(..)`.
 async fn emit_remote_state(bus: &BusHandle, id: u64, r: &RemoteWorker, detail: &str) {
     bus.emit(Event::WorkerStateChanged {
-        worker:  WorkerId(id),
-        batch:   r.batch,
-        parent:  SessionId(r.parent),
+        worker: WorkerId(id),
+        batch: r.batch,
+        parent: SessionId(r.parent),
         session: SessionId(0),
-        task:    r.task.chars().take(80).collect(),
-        state:   remote::row_state(&r.state_raw),
-        detail:  if detail.is_empty() { format!("{} @ {}", r.state_raw, r.node) } else { detail.into() },
-        yolo:    false,
-        node:    Some(r.node.clone()),
-    }).await;
+        task: r.task.chars().take(80).collect(),
+        state: remote::row_state(&r.state_raw),
+        detail: if detail.is_empty() {
+            format!("{} @ {}", r.state_raw, r.node)
+        } else {
+            detail.into()
+        },
+        yolo: false,
+        node: Some(r.node.clone()),
+    })
+    .await;
 }
 
 /// Boot: reload conductor-side mirror rows, re-seed the shared counters, and
@@ -1663,21 +1945,39 @@ async fn reload_remotes(
     remotes: &mut HashMap<u64, RemoteWorker>,
     polls: &mut HashMap<(u64, String), PollTarget>,
     batches: &HashMap<u64, BatchMeta>,
-    bus: &BusHandle, path: &Path,
-    next_worker_id: &mut u64, next_batch_id: &mut u64,
+    bus: &BusHandle,
+    path: &Path,
+    next_worker_id: &mut u64,
+    next_batch_id: &mut u64,
 ) {
     let loaded = remote::load_remotes(path);
-    if loaded.is_empty() { return; }
+    if loaded.is_empty() {
+        return;
+    }
     for pr in loaded {
         *next_worker_id = (*next_worker_id).max(pr.id + 1);
-        *next_batch_id  = (*next_batch_id).max(pr.batch + 1);
-        remotes.insert(pr.id, RemoteWorker {
-            batch: pr.batch, parent: pr.parent, node: pr.node, task: pr.task,
-            model: pr.model, remote_batch: pr.remote_batch, remote_worker: pr.remote_worker,
-            remote_session: pr.remote_session,
-            state_raw: if pr.state_raw.is_empty() { remote::STATE_ASSIGNING.into() } else { pr.state_raw },
-            summary: pr.summary, evidence: pr.evidence, assigned_epoch: pr.assigned_epoch,
-        });
+        *next_batch_id = (*next_batch_id).max(pr.batch + 1);
+        remotes.insert(
+            pr.id,
+            RemoteWorker {
+                batch: pr.batch,
+                parent: pr.parent,
+                node: pr.node,
+                task: pr.task,
+                model: pr.model,
+                remote_batch: pr.remote_batch,
+                remote_worker: pr.remote_worker,
+                remote_session: pr.remote_session,
+                state_raw: if pr.state_raw.is_empty() {
+                    remote::STATE_ASSIGNING.into()
+                } else {
+                    pr.state_raw
+                },
+                summary: pr.summary,
+                evidence: pr.evidence,
+                assigned_epoch: pr.assigned_epoch,
+            },
+        );
     }
     let mut ids: Vec<u64> = remotes.keys().copied().collect();
     ids.sort_unstable();
@@ -1687,18 +1987,28 @@ async fn reload_remotes(
     // Resume polling any (batch, node) group that was accepted and is not yet
     // settled+reported — golden offsets de-phase the groups like reviews.
     for (id, r) in remotes.iter() {
-        if r.remote_batch.is_none() { continue; }
-        let unsettled = !r.is_terminal()
-            || batches.get(&r.batch).map(|b| !b.reported).unwrap_or(false);
+        if r.remote_batch.is_none() {
+            continue;
+        }
+        let unsettled =
+            !r.is_terminal() || batches.get(&r.batch).map(|b| !b.reported).unwrap_or(false);
         if unsettled {
-            polls.entry((r.batch, r.node.clone())).or_insert_with(|| PollTarget {
-                next: Instant::now() + review::golden_offset(*id, REVIEW_PERIOD),
-                attempt: 0, fingerprint: 0, inflight: false,
-            });
+            polls
+                .entry((r.batch, r.node.clone()))
+                .or_insert_with(|| PollTarget {
+                    next: Instant::now() + review::golden_offset(*id, REVIEW_PERIOD),
+                    attempt: 0,
+                    fingerprint: 0,
+                    inflight: false,
+                });
         }
     }
-    eprintln!("[worker] reloaded {} remote row(s) from {} ({} poll target(s) resumed)",
-              remotes.len(), path.display(), polls.len());
+    eprintln!(
+        "[worker] reloaded {} remote row(s) from {} ({} poll target(s) resumed)",
+        remotes.len(),
+        path.display(),
+        polls.len()
+    );
 }
 
 /// Fail a set of remote rows honestly (assign refused / transport dead / peer
@@ -1706,21 +2016,31 @@ async fn reload_remotes(
 /// state card — so batch math and integration never see a silent hole.
 async fn fail_remote_rows(
     remotes: &mut HashMap<u64, RemoteWorker>,
-    bus: &BusHandle, agents_dir: &Path,
-    wids: &[u64], cause: &str,
+    bus: &BusHandle,
+    agents_dir: &Path,
+    wids: &[u64],
+    cause: &str,
 ) {
     for wid in wids {
-        let Some(r) = remotes.get_mut(wid) else { continue };
-        if r.is_terminal() { continue; }
+        let Some(r) = remotes.get_mut(wid) else {
+            continue;
+        };
+        if r.is_terminal() {
+            continue;
+        }
         r.state_raw = "failed".into();
         r.summary = Some(format!("remote assignment failed: {cause}"));
         let mirror = remote::fold_remote_evidence(
-            remote::compose_mirror_doc(*wid, r, &chrono::Utc::now().to_rfc3339()), None);
+            remote::compose_mirror_doc(*wid, r, &chrono::Utc::now().to_rfc3339()),
+            None,
+        );
         let path = evidence_path(agents_dir, *wid);
         let _ = std::fs::create_dir_all(agents_dir);
         if let Ok(json) = serde_json::to_string_pretty(&mirror) {
             let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, &json).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+            if std::fs::write(&tmp, &json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
         }
         r.evidence = Some(path.to_string_lossy().into_owned());
         let r = &remotes[wid];
@@ -1736,29 +2056,55 @@ async fn fail_remote_rows(
 async fn handle_assign_outcome(
     remotes: &mut HashMap<u64, RemoteWorker>,
     polls: &mut HashMap<(u64, String), PollTarget>,
-    bus: &BusHandle, agents_dir: &Path,
-    batch: u64, node: &str, wids: Vec<u64>,
+    bus: &BusHandle,
+    agents_dir: &Path,
+    batch: u64,
+    node: &str,
+    wids: Vec<u64>,
     result: Result<serde_json::Value, String>,
 ) {
     let accept = result.and_then(|v| remote::parse_fanout_accept(&v));
     match accept {
         Ok((peer_batch, rows)) => {
             for ar in rows {
-                let Some(wid) = wids.get(ar.index) else { continue };
+                let Some(wid) = wids.get(ar.index) else {
+                    continue;
+                };
                 if let Some(r) = remotes.get_mut(wid) {
                     r.remote_batch = Some(peer_batch);
                     r.remote_worker = Some(ar.worker);
                     r.remote_session = Some(ar.session);
                     r.state_raw = "queued".into();
                     let r = &remotes[wid];
-                    emit_remote_state(bus, *wid, r, &format!("assigned to {node} (worker {}, session {})", ar.worker, ar.session)).await;
+                    emit_remote_state(
+                        bus,
+                        *wid,
+                        r,
+                        &format!(
+                            "assigned to {node} (worker {}, session {})",
+                            ar.worker, ar.session
+                        ),
+                    )
+                    .await;
                 }
             }
-            polls.insert((batch, node.to_string()), PollTarget {
-                next: Instant::now() + review::golden_offset(wids.first().copied().unwrap_or(batch), REVIEW_PERIOD),
-                attempt: 0, fingerprint: 0, inflight: false,
-            });
-            eprintln!("[worker] batch {batch}: {} task(s) assigned to {node} (peer batch {peer_batch})", wids.len());
+            polls.insert(
+                (batch, node.to_string()),
+                PollTarget {
+                    next: Instant::now()
+                        + review::golden_offset(
+                            wids.first().copied().unwrap_or(batch),
+                            REVIEW_PERIOD,
+                        ),
+                    attempt: 0,
+                    fingerprint: 0,
+                    inflight: false,
+                },
+            );
+            eprintln!(
+                "[worker] batch {batch}: {} task(s) assigned to {node} (peer batch {peer_batch})",
+                wids.len()
+            );
         }
         Err(e) => {
             fail_remote_rows(remotes, bus, agents_dir, &wids, &e).await;
@@ -1773,29 +2119,45 @@ async fn handle_assign_outcome(
 /// changed (the poll ladder's reset signal).
 async fn apply_wire_rows(
     remotes: &mut HashMap<u64, RemoteWorker>,
-    bus: &BusHandle, agents_dir: &Path,
-    batch: u64, node: &str, rows: &[remote::WireRow],
+    bus: &BusHandle,
+    agents_dir: &Path,
+    batch: u64,
+    node: &str,
+    rows: &[remote::WireRow],
 ) -> bool {
     let mut changed = false;
     for wire in rows {
-        let hit = remotes.iter()
-            .find(|(_, r)| r.batch == batch && r.node == node && r.remote_worker == Some(wire.worker))
+        let hit = remotes
+            .iter()
+            .find(|(_, r)| {
+                r.batch == batch && r.node == node && r.remote_worker == Some(wire.worker)
+            })
             .map(|(id, _)| *id);
         let Some(wid) = hit else { continue };
         let r = remotes.get_mut(&wid).unwrap();
         let state_changed = r.state_raw != wire.state;
-        if state_changed { r.state_raw = wire.state.clone(); }
-        if wire.summary.is_some() && r.summary != wire.summary { r.summary = wire.summary.clone(); changed = true; }
-        if state_changed { changed = true; }
+        if state_changed {
+            r.state_raw = wire.state.clone();
+        }
+        if wire.summary.is_some() && r.summary != wire.summary {
+            r.summary = wire.summary.clone();
+            changed = true;
+        }
+        if state_changed {
+            changed = true;
+        }
         if r.is_terminal() && r.evidence.is_none() {
             let mirror = remote::fold_remote_evidence(
                 remote::compose_mirror_doc(wid, r, &chrono::Utc::now().to_rfc3339()),
-                wire.evidence_doc.as_ref());
+                wire.evidence_doc.as_ref(),
+            );
             let path = evidence_path(agents_dir, wid);
             let _ = std::fs::create_dir_all(agents_dir);
             if let Ok(json) = serde_json::to_string_pretty(&mirror) {
                 let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, &json).is_ok() { let _ = std::fs::rename(&tmp, &path); }
+                if std::fs::write(&tmp, &json).is_ok() {
+                    let _ = std::fs::rename(&tmp, &path);
+                }
             }
             r.evidence = Some(path.to_string_lossy().into_owned());
             changed = true;
@@ -1815,8 +2177,10 @@ async fn apply_wire_rows(
 async fn handle_poll_outcome(
     remotes: &mut HashMap<u64, RemoteWorker>,
     polls: &mut HashMap<(u64, String), PollTarget>,
-    bus: &BusHandle, agents_dir: &Path,
-    batch: u64, node: &str,
+    bus: &BusHandle,
+    agents_dir: &Path,
+    batch: u64,
+    node: &str,
     result: Result<serde_json::Value, String>,
 ) -> bool {
     let mut changed = false;
@@ -1829,8 +2193,13 @@ async fn handle_poll_outcome(
                 changed = apply_wire_rows(remotes, bus, agents_dir, batch, node, &rows).await;
                 let fp_changed = fp != t.fingerprint;
                 t.fingerprint = fp;
-                t.attempt = if fp_changed || changed { 0 } else { t.attempt.saturating_add(1) };
-                t.next = Instant::now() + remote::next_poll_in(t.attempt, fp_changed || changed, REVIEW_PERIOD);
+                t.attempt = if fp_changed || changed {
+                    0
+                } else {
+                    t.attempt.saturating_add(1)
+                };
+                t.next = Instant::now()
+                    + remote::next_poll_in(t.attempt, fp_changed || changed, REVIEW_PERIOD);
             }
             Err(e) => {
                 t.attempt = t.attempt.saturating_add(1);
@@ -1853,13 +2222,15 @@ async fn run_due_polls(
     mesh_out_tx: &mpsc::Sender<MeshOutcome>,
 ) {
     let now = Instant::now();
-    let due: Vec<(u64, String)> = polls.iter()
+    let due: Vec<(u64, String)> = polls
+        .iter()
         .filter(|(_, t)| !t.inflight && t.next <= now)
         .map(|(k, _)| k.clone())
         .collect();
     for key in due {
         let (batch, node) = key.clone();
-        let group: Vec<&RemoteWorker> = remotes.values()
+        let group: Vec<&RemoteWorker> = remotes
+            .values()
             .filter(|r| r.batch == batch && r.node == node)
             .collect();
         let all_terminal = !group.is_empty() && group.iter().all(|r| r.is_terminal());
@@ -1873,7 +2244,11 @@ async fn run_due_polls(
             polls.remove(&key);
             continue;
         };
-        if apexos_gateway::beacon::peer_liveness(&mesh.liveness, &node).await.0 == "dark" {
+        if apexos_gateway::beacon::peer_liveness(&mesh.liveness, &node)
+            .await
+            .0
+            == "dark"
+        {
             let t = polls.get_mut(&key).unwrap();
             t.attempt = t.attempt.saturating_add(1);
             t.next = now + remote::next_poll_in(t.attempt, false, REVIEW_PERIOD);
@@ -1891,7 +2266,13 @@ async fn run_due_polls(
         let tx = mesh_out_tx.clone();
         tokio::spawn(async move {
             let result = mesh_post(&base, "/api/worker/query", token.as_deref(), &body, 1).await;
-            let _ = tx.send(MeshOutcome::Poll { batch, node, result }).await;
+            let _ = tx
+                .send(MeshOutcome::Poll {
+                    batch,
+                    node,
+                    result,
+                })
+                .await;
         });
     }
 }
@@ -1899,7 +2280,10 @@ async fn run_due_polls(
 /// Push a settled hosted batch home to its origin conductor (peer role).
 /// Fire-and-forget with a short retry ladder — a conductor that stays dark
 /// reconciles by its own polls; its batch deadline is the final net.
-async fn spawn_report_home(mesh: &MeshDeps, reports: Vec<(String, u64, u64, Vec<remote::WireRow>)>) {
+async fn spawn_report_home(
+    mesh: &MeshDeps,
+    reports: Vec<(String, u64, u64, Vec<remote::WireRow>)>,
+) {
     for (node, origin_batch, local_batch, rows) in reports {
         let Some((base, token)) = peer_http(&mesh.peers, &node).await else {
             eprintln!("[worker] report-home: origin peer '{node}' no longer registered — its polls must reconcile");
@@ -1907,15 +2291,26 @@ async fn spawn_report_home(mesh: &MeshDeps, reports: Vec<(String, u64, u64, Vec<
         };
         let body = remote::build_rows_body(&mesh.node_id, origin_batch, local_batch, &rows);
         tokio::spawn(async move {
-            for (i, delay) in std::iter::once(0u64).chain(remote::REPORT_RETRY_DELAYS_S).enumerate() {
-                if delay > 0 { tokio::time::sleep(Duration::from_secs(delay)).await; }
+            for (i, delay) in std::iter::once(0u64)
+                .chain(remote::REPORT_RETRY_DELAYS_S)
+                .enumerate()
+            {
+                if delay > 0 {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                }
                 match mesh_post(&base, "/api/worker/report", token.as_deref(), &body, 1).await {
                     Ok(v) if v["ok"].as_bool() == Some(true) => {
                         eprintln!("[worker] batch {local_batch} reported home to {node} (origin batch {origin_batch})");
                         return;
                     }
-                    Ok(v) => eprintln!("[worker] report-home to {node} refused (try {}): {}", i + 1, v["error"].as_str().unwrap_or("?")),
-                    Err(e) => eprintln!("[worker] report-home to {node} failed (try {}): {e}", i + 1),
+                    Ok(v) => eprintln!(
+                        "[worker] report-home to {node} refused (try {}): {}",
+                        i + 1,
+                        v["error"].as_str().unwrap_or("?")
+                    ),
+                    Err(e) => {
+                        eprintln!("[worker] report-home to {node} failed (try {}): {e}", i + 1)
+                    }
                 }
             }
             eprintln!("[worker] report-home to {node} gave up — the conductor's polls reconcile");
@@ -1928,23 +2323,34 @@ async fn spawn_report_home(mesh: &MeshDeps, reports: Vec<(String, u64, u64, Vec<
 /// poll/report; a peer that never answers is bounded by the batch deadline).
 async fn relay_remote_cancels(
     remotes: &mut HashMap<u64, RemoteWorker>,
-    bus: &BusHandle, mesh: &MeshDeps,
+    bus: &BusHandle,
+    mesh: &MeshDeps,
     ids: &[u64],
 ) {
     // Group by (batch, node) — one POST per hosting peer batch.
     let mut groups: HashMap<(u64, String), (Option<u64>, Vec<u64>)> = HashMap::new();
     for id in ids {
-        let Some(r) = remotes.get_mut(id) else { continue };
-        if r.is_terminal() { continue; }
+        let Some(r) = remotes.get_mut(id) else {
+            continue;
+        };
+        if r.is_terminal() {
+            continue;
+        }
         r.state_raw = remote::STATE_CANCEL_REQUESTED.into();
-        let entry = groups.entry((r.batch, r.node.clone())).or_insert((r.remote_batch, Vec::new()));
-        if let Some(rw) = r.remote_worker { entry.1.push(rw); }
+        let entry = groups
+            .entry((r.batch, r.node.clone()))
+            .or_insert((r.remote_batch, Vec::new()));
+        if let Some(rw) = r.remote_worker {
+            entry.1.push(rw);
+        }
         let r = &remotes[id];
         emit_remote_state(bus, *id, r, &format!("cancel relayed to {}", r.node)).await;
     }
     for ((_batch, node), (remote_batch, workers)) in groups {
         let Some(rb) = remote_batch else { continue }; // never accepted — assign path already failed it
-        let Some((base, token)) = peer_http(&mesh.peers, &node).await else { continue };
+        let Some((base, token)) = peer_http(&mesh.peers, &node).await else {
+            continue;
+        };
         let body = serde_json::json!({
             "from": *mesh.node_id, "batch": rb,
             "workers": workers,
@@ -1952,8 +2358,13 @@ async fn relay_remote_cancels(
         tokio::spawn(async move {
             match mesh_post(&base, "/api/worker/cancel", token.as_deref(), &body, 1).await {
                 Ok(v) if v["ok"].as_bool() == Some(true) => {}
-                Ok(v) => eprintln!("[worker] cancel relay to {node} refused: {}", v["error"].as_str().unwrap_or("?")),
-                Err(e) => eprintln!("[worker] cancel relay to {node} failed: {e} (deadline is the net)"),
+                Ok(v) => eprintln!(
+                    "[worker] cancel relay to {node} refused: {}",
+                    v["error"].as_str().unwrap_or("?")
+                ),
+                Err(e) => {
+                    eprintln!("[worker] cancel relay to {node} failed: {e} (deadline is the net)")
+                }
             }
         });
     }
@@ -1967,21 +2378,38 @@ async fn handle_mesh_req(
     remotes: &mut HashMap<u64, RemoteWorker>,
     batches: &mut HashMap<u64, BatchMeta>,
     polls: &mut HashMap<(u64, String), PollTarget>,
-    bus: &BusHandle, proxy: &ToolProxy, agents_dir: &Path,
-    yolo_set: &GoalYoloSessions, models: &WorkerModels,
-    cap: usize, max_steps: u32,
+    bus: &BusHandle,
+    proxy: &ToolProxy,
+    agents_dir: &Path,
+    yolo_set: &GoalYoloSessions,
+    models: &WorkerModels,
+    cap: usize,
+    max_steps: u32,
     mesh: &MeshDeps,
-    next_worker_id: &mut u64, next_batch_id: &mut u64, next_worker_sid: &mut u64,
-    workers_path: &Path, batches_path: &Path, txn_seq: &mut u64,
+    next_worker_id: &mut u64,
+    next_batch_id: &mut u64,
+    next_worker_sid: &mut u64,
+    workers_path: &Path,
+    batches_path: &Path,
+    txn_seq: &mut u64,
     req: WorkerMeshReq,
 ) -> bool {
-    let WorkerMeshReq { kind, from, body, parent, hops, reply } = req;
+    let WorkerMeshReq {
+        kind,
+        from,
+        body,
+        parent,
+        hops,
+        reply,
+    } = req;
     match kind {
         // ── peer role: host a batch for a remote conductor ──
         WorkerMeshKind::Fanout => {
             let origin_batch = body["origin_batch"].as_u64().unwrap_or(0);
             let Some(parent) = parent else {
-                let _ = reply.send(serde_json::json!({ "ok": false, "error": "no landing session resolved" }));
+                let _ = reply.send(
+                    serde_json::json!({ "ok": false, "error": "no landing session resolved" }),
+                );
                 return false;
             };
             let items = body["tasks"].as_array().cloned().unwrap_or_default();
@@ -1993,38 +2421,71 @@ async fn handle_mesh_req(
             for it in &items {
                 let prompt = it["prompt"].as_str().map(str::trim).unwrap_or("");
                 if prompt.is_empty() {
-                    let _ = reply.send(serde_json::json!({ "ok": false, "error": "a task has no prompt" }));
+                    let _ = reply
+                        .send(serde_json::json!({ "ok": false, "error": "a task has no prompt" }));
                     return false;
                 }
-                let model = it["model"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64).map(str::to_owned);
+                let model = it["model"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .map(str::to_owned);
                 // M2: an assignment may carry a step ceiling (a remote CELL's
                 // budget — the contract crosses as assignment data). Absent =
                 // 0, the env-global sentinel: exactly a W2 plain task.
                 let ceiling = remote::hosted_step_ceiling(it["steps"].as_u64());
-                tasks.push((remote::provenance_prefix(&from, origin_batch, prompt), model, ceiling));
+                tasks.push((
+                    remote::provenance_prefix(&from, origin_batch, prompt),
+                    model,
+                    ceiling,
+                ));
             }
-            let deadline_s = body["deadline_s"].as_u64().map(|n| n.clamp(60, 86_400)).unwrap_or(DEFAULT_BATCH_DEADLINE_S);
-            let batch = *next_batch_id; *next_batch_id += 1;
-            batches.insert(batch, BatchMeta {
-                parent: parent.0, created_epoch: epoch_now(), deadline_s, reported: false,
-                inline_ack: None,
-                origin: Some((from.clone(), origin_batch)),
-            });
+            let deadline_s = body["deadline_s"]
+                .as_u64()
+                .map(|n| n.clamp(60, 86_400))
+                .unwrap_or(DEFAULT_BATCH_DEADLINE_S);
+            let batch = *next_batch_id;
+            *next_batch_id += 1;
+            batches.insert(
+                batch,
+                BatchMeta {
+                    parent: parent.0,
+                    created_epoch: epoch_now(),
+                    deadline_s,
+                    reported: false,
+                    inline_ack: None,
+                    origin: Some((from.clone(), origin_batch)),
+                },
+            );
             let mut minted_rows: Vec<serde_json::Value> = Vec::with_capacity(tasks.len());
             let mut minted_ids: Vec<u64> = Vec::with_capacity(tasks.len());
             for (i, (task, model, ceiling)) in tasks.into_iter().enumerate() {
                 // Ordinary local workers: this node's cap/FIFO/policy/review
                 // all apply. yolo is ALWAYS false — it never crosses the wire.
-                let (wid, sid) = mint_local_worker(workers, next_worker_id, next_worker_sid,
-                    batch, parent.0, task, model, false, false, ceiling);
+                let (wid, sid) = mint_local_worker(
+                    workers,
+                    next_worker_id,
+                    next_worker_sid,
+                    batch,
+                    parent.0,
+                    task,
+                    model,
+                    false,
+                    false,
+                    ceiling,
+                );
                 apexos_core::mesh_hops_set(&mesh.mesh_hops, SessionId(sid), hops);
                 minted_rows.push(serde_json::json!({ "index": i, "worker": wid, "session": sid }));
                 minted_ids.push(wid);
             }
             // SA-9: persist before the HTTP accept — a crash after reply
             // used to orphan the conductor's assign with no local batch.
-            if let Err(e) = persist_worker_txn(workers, batches, workers_path, batches_path, txn_seq) {
-                for id in &minted_ids { workers.remove(id); }
+            if let Err(e) =
+                persist_worker_txn(workers, batches, workers_path, batches_path, txn_seq)
+            {
+                for id in &minted_ids {
+                    workers.remove(id);
+                }
                 batches.remove(&batch);
                 let _ = reply.send(serde_json::json!({
                     "ok": false, "error": format!("could not persist hosted batch: {e}"),
@@ -2035,7 +2496,10 @@ async fn handle_mesh_req(
                 emit_state(bus, *wid, &workers[wid], "queued (mesh)").await;
             }
             admit_queued(workers, bus, proxy, yolo_set, models, cap, max_steps).await;
-            let admitted = minted_ids.iter().filter(|id| workers[id].state == WorkerState::Running).count();
+            let admitted = minted_ids
+                .iter()
+                .filter(|id| workers[id].state == WorkerState::Running)
+                .count();
             eprintln!("[worker] hosting batch {batch} for {from} (origin batch {origin_batch}): {} task(s), {admitted} admitted", minted_ids.len());
             let _ = reply.send(serde_json::json!({
                 "ok": true, "batch": batch, "workers": minted_rows,
@@ -2049,17 +2513,28 @@ async fn handle_mesh_req(
                 let _ = reply.send(serde_json::json!({ "ok": false, "error": "missing batch" }));
                 return false;
             };
-            let owned = batches.get(&batch)
+            let owned = batches
+                .get(&batch)
                 .and_then(|b| b.origin.as_ref())
                 .map(|(n, _)| n == &from)
                 .unwrap_or(false);
             if !owned {
-                let _ = reply.send(serde_json::json!({ "ok": false, "error": "not your hosted batch" }));
+                let _ = reply
+                    .send(serde_json::json!({ "ok": false, "error": "not your hosted batch" }));
                 return false;
             }
-            let origin_batch = batches[&batch].origin.as_ref().map(|(_, ob)| *ob).unwrap_or(0);
+            let origin_batch = batches[&batch]
+                .origin
+                .as_ref()
+                .map(|(_, ob)| *ob)
+                .unwrap_or(0);
             let rows = wire_rows_for_batch(workers, batch, agents_dir);
-            let _ = reply.send(remote::build_rows_body(&mesh.node_id, origin_batch, batch, &rows));
+            let _ = reply.send(remote::build_rows_body(
+                &mesh.node_id,
+                origin_batch,
+                batch,
+                &rows,
+            ));
             false
         }
         // ── peer role: the origin conductor cancelling its hosted batch ──
@@ -2068,37 +2543,51 @@ async fn handle_mesh_req(
                 let _ = reply.send(serde_json::json!({ "ok": false, "error": "missing batch" }));
                 return false;
             };
-            let owned = batches.get(&batch)
+            let owned = batches
+                .get(&batch)
                 .and_then(|b| b.origin.as_ref())
                 .map(|(n, _)| n == &from)
                 .unwrap_or(false);
             if !owned {
-                let _ = reply.send(serde_json::json!({ "ok": false, "error": "not your hosted batch" }));
+                let _ = reply
+                    .send(serde_json::json!({ "ok": false, "error": "not your hosted batch" }));
                 return false;
             }
-            let asked: Option<Vec<u64>> = body["workers"].as_array()
+            let asked: Option<Vec<u64>> = body["workers"]
+                .as_array()
                 .map(|a| a.iter().filter_map(|v| v.as_u64()).collect());
-            let ids: Vec<u64> = workers.iter()
-                .filter(|(id, w)| w.batch == batch && !is_terminal(w.state)
-                    && asked.as_ref().map(|a| a.contains(id)).unwrap_or(true))
-                .map(|(id, _)| *id).collect();
+            let ids: Vec<u64> = workers
+                .iter()
+                .filter(|(id, w)| {
+                    w.batch == batch
+                        && !is_terminal(w.state)
+                        && asked.as_ref().map(|a| a.contains(id)).unwrap_or(true)
+                })
+                .map(|(id, _)| *id)
+                .collect();
             if !ids.is_empty() {
                 cancel_workers(workers, bus, proxy, agents_dir, yolo_set, models, &ids).await;
                 admit_queued(workers, bus, proxy, yolo_set, models, cap, max_steps).await;
             }
-            eprintln!("[worker] mesh cancel from {from}: batch {batch}, {} worker(s)", ids.len());
-            let _ = reply.send(serde_json::json!({ "ok": true, "cancelled": ids, "count": ids.len() }));
+            eprintln!(
+                "[worker] mesh cancel from {from}: batch {batch}, {} worker(s)",
+                ids.len()
+            );
+            let _ =
+                reply.send(serde_json::json!({ "ok": true, "cancelled": ids, "count": ids.len() }));
             !ids.is_empty()
         }
         // ── conductor role: a hosting peer pushing its settled batch home ──
         WorkerMeshKind::Report => {
             let Some(batch) = body["origin_batch"].as_u64() else {
-                let _ = reply.send(serde_json::json!({ "ok": false, "error": "missing origin_batch" }));
+                let _ =
+                    reply.send(serde_json::json!({ "ok": false, "error": "missing origin_batch" }));
                 return false;
             };
             let known = remotes.values().any(|r| r.batch == batch && r.node == from);
             if !known {
-                let _ = reply.send(serde_json::json!({ "ok": false, "error": "no such remote batch here" }));
+                let _ = reply
+                    .send(serde_json::json!({ "ok": false, "error": "no such remote batch here" }));
                 return false;
             }
             let rows = remote::parse_rows(&body);
@@ -2109,7 +2598,10 @@ async fn handle_mesh_req(
                 t.attempt = 0;
                 t.next = Instant::now() + REVIEW_PERIOD;
             }
-            eprintln!("[worker] report-home received from {from}: batch {batch}, {} row(s)", rows.len());
+            eprintln!(
+                "[worker] report-home received from {from}: batch {batch}, {} row(s)",
+                rows.len()
+            );
             let _ = reply.send(serde_json::json!({ "ok": true, "applied": rows.len() }));
             changed
         }
@@ -2119,19 +2611,31 @@ async fn handle_mesh_req(
 /// Build the wire rows for a hosted batch (peer role): every worker of the
 /// batch, terminal rows carrying their evidence DOC inline (one hop — the
 /// conductor mirrors it; artifacts stay in this node's workspace).
-fn wire_rows_for_batch(workers: &HashMap<u64, Worker>, batch: u64, agents_dir: &Path) -> Vec<remote::WireRow> {
-    let mut rows: Vec<(u64, remote::WireRow)> = workers.iter()
+fn wire_rows_for_batch(
+    workers: &HashMap<u64, Worker>,
+    batch: u64,
+    agents_dir: &Path,
+) -> Vec<remote::WireRow> {
+    let mut rows: Vec<(u64, remote::WireRow)> = workers
+        .iter()
         .filter(|(_, w)| w.batch == batch)
         .map(|(id, w)| {
             let terminal = is_terminal(w.state);
-            (*id, remote::WireRow {
-                worker: *id,
-                session: w.session,
-                state: remote::state_str(w.state),
-                timed_out: false,
-                summary: w.summary.clone(),
-                evidence_doc: if terminal { read_evidence_doc(agents_dir, *id) } else { None },
-            })
+            (
+                *id,
+                remote::WireRow {
+                    worker: *id,
+                    session: w.session,
+                    state: remote::state_str(w.state),
+                    timed_out: false,
+                    summary: w.summary.clone(),
+                    evidence_doc: if terminal {
+                        read_evidence_doc(agents_dir, *id)
+                    } else {
+                        None
+                    },
+                },
+            )
         })
         .collect();
     rows.sort_by_key(|(id, _)| *id);
@@ -2144,26 +2648,51 @@ fn wire_rows_for_batch(workers: &HashMap<u64, Worker>, batch: u64, agents_dir: &
 #[allow(clippy::too_many_arguments)]
 fn mint_local_worker(
     workers: &mut HashMap<u64, Worker>,
-    next_worker_id: &mut u64, next_worker_sid: &mut u64,
-    batch: u64, parent: u64,
-    task: String, model: Option<String>, yolo: bool, held: bool, ceiling: u32,
+    next_worker_id: &mut u64,
+    next_worker_sid: &mut u64,
+    batch: u64,
+    parent: u64,
+    task: String,
+    model: Option<String>,
+    yolo: bool,
+    held: bool,
+    ceiling: u32,
 ) -> (u64, u64) {
-    let wid = *next_worker_id;  *next_worker_id  += 1;
-    let sid = *next_worker_sid; *next_worker_sid += 1;
-    workers.insert(wid, Worker {
-        batch, parent, session: sid,
-        task, state: WorkerState::Queued, step: 1, summary: None,
-        artifacts: Vec::new(), episode: None,
-        started: Instant::now(), pending: None, turn_inflight: false,
-        yolo, model, errored: false, step_ceiling: ceiling,
-        barrier_held: held,
-        // A held gate is reviewed (its timeout is a review clock); plain
-        // Queued workers are inert until admission schedules them.
-        next_review: if held {
-            Some(Instant::now() + review::golden_offset(wid, REVIEW_PERIOD))
-        } else { None },
-        last_review_key: None, review_attempt: 0,
-    });
+    let wid = *next_worker_id;
+    *next_worker_id += 1;
+    let sid = *next_worker_sid;
+    *next_worker_sid += 1;
+    workers.insert(
+        wid,
+        Worker {
+            batch,
+            parent,
+            session: sid,
+            task,
+            state: WorkerState::Queued,
+            step: 1,
+            summary: None,
+            artifacts: Vec::new(),
+            episode: None,
+            started: Instant::now(),
+            pending: None,
+            turn_inflight: false,
+            yolo,
+            model,
+            errored: false,
+            step_ceiling: ceiling,
+            barrier_held: held,
+            // A held gate is reviewed (its timeout is a review clock); plain
+            // Queued workers are inert until admission schedules them.
+            next_review: if held {
+                Some(Instant::now() + review::golden_offset(wid, REVIEW_PERIOD))
+            } else {
+                None
+            },
+            last_review_key: None,
+            review_attempt: 0,
+        },
+    );
     (wid, sid)
 }
 
@@ -2177,19 +2706,42 @@ fn mint_remote_row(
     remotes: &mut HashMap<u64, RemoteWorker>,
     remote_groups: &mut Vec<(String, Vec<u64>, Vec<remote::RemoteTaskItem>)>,
     next_worker_id: &mut u64,
-    batch: u64, parent: u64,
-    node: String, prompt: String, model: Option<String>, steps: Option<u16>,
+    batch: u64,
+    parent: u64,
+    node: String,
+    prompt: String,
+    model: Option<String>,
+    steps: Option<u16>,
 ) -> u64 {
-    let wid = *next_worker_id; *next_worker_id += 1;
-    remotes.insert(wid, RemoteWorker {
-        batch, parent, node: node.clone(), task: prompt.clone(),
-        model: model.clone(), remote_batch: None, remote_worker: None,
-        remote_session: None, state_raw: remote::STATE_ASSIGNING.into(),
-        summary: None, evidence: None, assigned_epoch: epoch_now(),
-    });
-    let item = remote::RemoteTaskItem { prompt, model, steps };
+    let wid = *next_worker_id;
+    *next_worker_id += 1;
+    remotes.insert(
+        wid,
+        RemoteWorker {
+            batch,
+            parent,
+            node: node.clone(),
+            task: prompt.clone(),
+            model: model.clone(),
+            remote_batch: None,
+            remote_worker: None,
+            remote_session: None,
+            state_raw: remote::STATE_ASSIGNING.into(),
+            summary: None,
+            evidence: None,
+            assigned_epoch: epoch_now(),
+        },
+    );
+    let item = remote::RemoteTaskItem {
+        prompt,
+        model,
+        steps,
+    };
     match remote_groups.iter_mut().find(|(n, _, _)| n == &node) {
-        Some((_, wids, items)) => { wids.push(wid); items.push(item); }
+        Some((_, wids, items)) => {
+            wids.push(wid);
+            items.push(item);
+        }
         None => remote_groups.push((node, vec![wid], vec![item])),
     }
     wid
@@ -2203,33 +2755,55 @@ fn mint_remote_row(
 /// None when refused (nothing minted, honest ToolResult already emitted).
 #[allow(clippy::too_many_arguments)]
 async fn fanout(
-    workers: &mut HashMap<u64, Worker>, batches: &mut HashMap<u64, BatchMeta>,
+    workers: &mut HashMap<u64, Worker>,
+    batches: &mut HashMap<u64, BatchMeta>,
     mandalas: &HashMap<u64, MandalaRecord>,
     trees: &HashMap<u64, HashMap<String, CellRecord>>,
     cell_by_worker: &HashMap<u64, (u64, Addr)>,
-    bus: &BusHandle, cap: usize, max_steps: u32, proxy: &ToolProxy,
-    yolo_set: &GoalYoloSessions, models: &WorkerModels,
-    call_session: SessionId, call_id: ActionId, args: serde_json::Value,
-    next_worker_id: &mut u64, next_batch_id: &mut u64, next_worker_sid: &mut u64,
-    mesh: &MeshDeps, mesh_out_tx: &mpsc::Sender<MeshOutcome>,
+    bus: &BusHandle,
+    cap: usize,
+    max_steps: u32,
+    proxy: &ToolProxy,
+    yolo_set: &GoalYoloSessions,
+    models: &WorkerModels,
+    call_session: SessionId,
+    call_id: ActionId,
+    args: serde_json::Value,
+    next_worker_id: &mut u64,
+    next_batch_id: &mut u64,
+    next_worker_sid: &mut u64,
+    mesh: &MeshDeps,
+    mesh_out_tx: &mpsc::Sender<MeshOutcome>,
     remotes: &mut HashMap<u64, RemoteWorker>,
-    workers_path: &Path, batches_path: &Path, txn_seq: &mut u64,
+    workers_path: &Path,
+    batches_path: &Path,
+    txn_seq: &mut u64,
 ) -> Option<(Option<CellsCtx>, Vec<u64>)> {
     let refuse = |msg: String| Event::ToolResult {
-        session: call_session, call: call_id,
-        output: ToolOutput { ok: false, content: serde_json::json!(msg) },
+        session: call_session,
+        call: call_id,
+        output: ToolOutput {
+            ok: false,
+            content: serde_json::json!(msg),
+        },
     };
     let inline = match args["mode"].as_str() {
         None | Some("async") => false,
         Some("inline") => true,
         Some(other) => {
-            bus.emit(refuse(format!("unknown mode \"{other}\" — async (default) or inline"))).await;
+            bus.emit(refuse(format!(
+                "unknown mode \"{other}\" — async (default) or inline"
+            )))
+            .await;
             return None;
         }
     };
     let tasks = match parse_tasks(&args) {
         Ok(t) => t,
-        Err(e) => { bus.emit(refuse(e)).await; return None; }
+        Err(e) => {
+            bus.emit(refuse(e)).await;
+            return None;
+        }
     };
     if inline && tasks.len() > INLINE_MAX_TASKS {
         bus.emit(refuse(format!(
@@ -2239,29 +2813,48 @@ async fn fanout(
     // The voucher gate (M1c): a worker session fans ONLY as a vouchered cell
     // sub-conducting its own subtree — async, same mandala, every law intact.
     let caller_cell: Option<Addr> = if apexos_core::is_worker_session(call_session.0) {
-        let bound = workers.iter()
+        let bound = workers
+            .iter()
             .find(|(_, w)| w.session == call_session.0)
             .and_then(|(id, _)| cell_by_worker.get(id));
         let Some((mid, addr)) = bound else {
-            bus.emit(refuse("workers cannot fan out work without a mandala-cell VOUCHER (depth-1 by design)".into())).await;
+            bus.emit(refuse(
+                "workers cannot fan out work without a mandala-cell VOUCHER (depth-1 by design)"
+                    .into(),
+            ))
+            .await;
             return None;
         };
-        let vouchered = trees.get(mid).and_then(|t| t.get(&addr.0)).map(|c| c.voucher).unwrap_or(false);
+        let vouchered = trees
+            .get(mid)
+            .and_then(|t| t.get(&addr.0))
+            .map(|c| c.voucher)
+            .unwrap_or(false);
         if !vouchered {
-            bus.emit(refuse("your cell carries no VOUCHER — only vouchered cells sub-conduct".into())).await;
+            bus.emit(refuse(
+                "your cell carries no VOUCHER — only vouchered cells sub-conduct".into(),
+            ))
+            .await;
             return None;
         }
         if args["mandala"].as_u64() != Some(*mid) {
             bus.emit(refuse(format!(
-                "your voucher is for mandala {mid} — pass mandala: {mid} and grow your own subtree"))).await;
+                "your voucher is for mandala {mid} — pass mandala: {mid} and grow your own subtree"
+            )))
+            .await;
             return None;
         }
         if inline {
-            bus.emit(refuse("sub-conductors fan async — an inline hold has no place inside the tree".into())).await;
+            bus.emit(refuse(
+                "sub-conductors fan async — an inline hold has no place inside the tree".into(),
+            ))
+            .await;
             return None;
         }
         Some(addr.clone())
-    } else { None };
+    } else {
+        None
+    };
     // W2 remote validation, refused EARLY (nothing minted): the kill switch,
     // the inline bound and the registry gate the whole fan before any row
     // exists. M2 lifted the old node+mandala refusal — cross-node RINGS are
@@ -2270,20 +2863,31 @@ async fn fanout(
     // or vouchered cell, or any cell of a code mandala).
     let remote_nodes: Vec<String> = {
         let mut ns: Vec<String> = tasks.iter().filter_map(|t| t.node.clone()).collect();
-        ns.sort(); ns.dedup(); ns
+        ns.sort();
+        ns.dedup();
+        ns
     };
     if !remote_nodes.is_empty() {
         if !mesh.enabled {
-            bus.emit(refuse("mesh workers are disabled on this node (AGENTD_MESH_WORKERS=0)".into())).await;
+            bus.emit(refuse(
+                "mesh workers are disabled on this node (AGENTD_MESH_WORKERS=0)".into(),
+            ))
+            .await;
             return None;
         }
         if inline {
-            bus.emit(refuse("node tasks fan async — remote latency has no place in an inline hold".into())).await;
+            bus.emit(refuse(
+                "node tasks fan async — remote latency has no place in an inline hold".into(),
+            ))
+            .await;
             return None;
         }
         for n in &remote_nodes {
             if peer_http(&mesh.peers, n).await.is_none() {
-                bus.emit(refuse(format!("'{n}' is not a registered mesh peer — list_mesh_peers shows them"))).await;
+                bus.emit(refuse(format!(
+                    "'{n}' is not a registered mesh peer — list_mesh_peers shows them"
+                )))
+                .await;
                 return None;
             }
         }
@@ -2291,7 +2895,19 @@ async fn fanout(
 
     // Mandala validation (M1b): geometry, ring widths, descent, join layout —
     // refused early, plans composed with the invariant + rituals verbatim.
-    let ctx = match prepare_mandala_cells(mandalas, trees, bus, call_session, call_id, &args, &tasks, inline, caller_cell.as_ref()).await {
+    let ctx = match prepare_mandala_cells(
+        mandalas,
+        trees,
+        bus,
+        call_session,
+        call_id,
+        &args,
+        &tasks,
+        inline,
+        caller_cell.as_ref(),
+    )
+    .await
+    {
         Err(()) => return None, // honest refusal already emitted
         Ok(c) => c,
     };
@@ -2307,13 +2923,27 @@ async fn fanout(
     let batch = *next_batch_id;
     *next_batch_id += 1;
     let mut deadline_s = parse_batch_deadline(&args);
-    if inline { deadline_s = deadline_s.min(INLINE_DEADLINE_CEIL_S); }
-    if let Some(c) = &ctx { deadline_s = deadline_s.min(c.deadline_cap_s); }
-    batches.insert(batch, BatchMeta {
-        parent: call_session.0, created_epoch: epoch_now(), deadline_s, reported: false,
-        inline_ack: if inline { Some((call_session.0, call_id.0)) } else { None },
-        origin: None, // this node conducts; hosted batches mint in handle_mesh_req
-    });
+    if inline {
+        deadline_s = deadline_s.min(INLINE_DEADLINE_CEIL_S);
+    }
+    if let Some(c) = &ctx {
+        deadline_s = deadline_s.min(c.deadline_cap_s);
+    }
+    batches.insert(
+        batch,
+        BatchMeta {
+            parent: call_session.0,
+            created_epoch: epoch_now(),
+            deadline_s,
+            reported: false,
+            inline_ack: if inline {
+                Some((call_session.0, call_id.0))
+            } else {
+                None
+            },
+            origin: None, // this node conducts; hosted batches mint in handle_mesh_req
+        },
+    );
     // W2: split the plain fan into local and remote tasks. Remote tasks
     // become mirror rows spending the SAME worker-id counter, grouped per
     // node for one assign POST each. Mandala fans mint from plans below —
@@ -2328,24 +2958,42 @@ async fn fanout(
     // their budget (the contract, finally enforced) — and cross the wire as
     // the M2 `steps` assignment field when the body is remote. yolo NEVER
     // rides a remote row (the peer's policy is sovereign); model pins do.
-    let mut minted: Vec<(u64, u64)> = Vec::new();      // local (worker_id, session)
-    let mut cell_wids: Vec<u64> = Vec::new();          // plan-order wids (mandala fans)
+    let mut minted: Vec<(u64, u64)> = Vec::new(); // local (worker_id, session)
+    let mut cell_wids: Vec<u64> = Vec::new(); // plan-order wids (mandala fans)
     let mut remote_groups: Vec<(String, Vec<u64>, Vec<remote::RemoteTaskItem>)> = Vec::new();
     match &ctx {
         Some(c) => {
             for p in &c.plans {
                 match &p.node {
                     Some(node) => {
-                        let wid = mint_remote_row(remotes, &mut remote_groups, next_worker_id,
-                            batch, call_session.0, node.clone(), p.prompt.clone(),
-                            p.model.clone(), Some(p.budget.steps));
+                        let wid = mint_remote_row(
+                            remotes,
+                            &mut remote_groups,
+                            next_worker_id,
+                            batch,
+                            call_session.0,
+                            node.clone(),
+                            p.prompt.clone(),
+                            p.model.clone(),
+                            Some(p.budget.steps),
+                        );
                         cell_wids.push(wid);
                     }
                     None => {
                         let held = holds_at_mint(p.barrier_timeout_s, p.measure.as_deref());
                         let ceiling = u32::from(p.budget.steps).clamp(1, 100);
-                        let (wid, sid) = mint_local_worker(workers, next_worker_id, next_worker_sid,
-                            batch, call_session.0, p.prompt.clone(), p.model.clone(), yolo, held, ceiling);
+                        let (wid, sid) = mint_local_worker(
+                            workers,
+                            next_worker_id,
+                            next_worker_sid,
+                            batch,
+                            call_session.0,
+                            p.prompt.clone(),
+                            p.model.clone(),
+                            yolo,
+                            held,
+                            ceiling,
+                        );
                         minted.push((wid, sid));
                         cell_wids.push(wid);
                     }
@@ -2354,14 +3002,32 @@ async fn fanout(
         }
         None => {
             for t in local_tasks {
-                let (wid, sid) = mint_local_worker(workers, next_worker_id, next_worker_sid,
-                    batch, call_session.0, t.prompt, t.model, yolo, false, 0);
+                let (wid, sid) = mint_local_worker(
+                    workers,
+                    next_worker_id,
+                    next_worker_sid,
+                    batch,
+                    call_session.0,
+                    t.prompt,
+                    t.model,
+                    yolo,
+                    false,
+                    0,
+                );
                 minted.push((wid, sid));
             }
             for t in &remote_tasks {
-                mint_remote_row(remotes, &mut remote_groups, next_worker_id,
-                    batch, call_session.0, t.node.clone().unwrap_or_default(),
-                    t.prompt.clone(), t.model.clone(), None);
+                mint_remote_row(
+                    remotes,
+                    &mut remote_groups,
+                    next_worker_id,
+                    batch,
+                    call_session.0,
+                    t.node.clone().unwrap_or_default(),
+                    t.prompt.clone(),
+                    t.model.clone(),
+                    None,
+                );
             }
         }
     }
@@ -2370,10 +3036,17 @@ async fn fanout(
     // crash after ToolResult used to leave the conductor holding ids disk
     // never recorded. Failure rolls the mint back and refuses honestly.
     let local_ids: Vec<u64> = minted.iter().map(|(w, _)| *w).collect();
-    let remote_ids: Vec<u64> = remote_groups.iter().flat_map(|(_, wids, _)| wids.iter().copied()).collect();
+    let remote_ids: Vec<u64> = remote_groups
+        .iter()
+        .flat_map(|(_, wids, _)| wids.iter().copied())
+        .collect();
     if let Err(e) = persist_worker_txn(workers, batches, workers_path, batches_path, txn_seq) {
-        for id in &local_ids { workers.remove(id); }
-        for id in &remote_ids { remotes.remove(id); }
+        for id in &local_ids {
+            workers.remove(id);
+        }
+        for id in &remote_ids {
+            remotes.remove(id);
+        }
         batches.remove(&batch);
         bus.emit(refuse(format!(
             "could not persist worker batch {batch} — refusing the fanout so nothing is acknowledged without a durable record: {e}"
@@ -2387,7 +3060,17 @@ async fn fanout(
     // Remote rows emit here too — the pending set must cover mixed batches.
     for (wid, _) in &minted {
         let w = &workers[wid];
-        emit_state(bus, *wid, w, if w.barrier_held { "barrier armed — waiting on descendants" } else { "queued" }).await;
+        emit_state(
+            bus,
+            *wid,
+            w,
+            if w.barrier_held {
+                "barrier armed — waiting on descendants"
+            } else {
+                "queued"
+            },
+        )
+        .await;
     }
     for (_, wids, _) in &remote_groups {
         for wid in wids {
@@ -2420,7 +3103,8 @@ async fn fanout(
                  evidence mirrors land here when they settle");
         }
         if let Some(c) = &ctx {
-            content["cells"] = serde_json::json!(c.plans.iter().map(|p| p.addr.0.clone()).collect::<Vec<_>>());
+            content["cells"] =
+                serde_json::json!(c.plans.iter().map(|p| p.addr.0.clone()).collect::<Vec<_>>());
             if let Some(gate) = c.plans.iter().find(|p| p.barrier_timeout_s.is_some()) {
                 content["gate"] = serde_json::json!({
                     "cell": gate.addr.0, "barrier_timeout_s": gate.barrier_timeout_s,
@@ -2429,9 +3113,11 @@ async fn fanout(
             }
         }
         bus.emit(Event::ToolResult {
-            session: call_session, call: call_id,
+            session: call_session,
+            call: call_id,
             output: ToolOutput { ok: true, content },
-        }).await;
+        })
+        .await;
     }
 
     admit_queued(workers, bus, proxy, yolo_set, models, cap, max_steps).await;
@@ -2442,23 +3128,52 @@ async fn fanout(
     // the sends themselves are spawned so a full outcome channel can never
     // deadlock the driver against itself.
     for (node, wids, items) in remote_groups {
-        let dark = apexos_gateway::beacon::peer_liveness(&mesh.liveness, &node).await.0 == "dark";
-        let resolved = if dark { None } else { peer_http(&mesh.peers, &node).await };
+        let dark = apexos_gateway::beacon::peer_liveness(&mesh.liveness, &node)
+            .await
+            .0
+            == "dark";
+        let resolved = if dark {
+            None
+        } else {
+            peer_http(&mesh.peers, &node).await
+        };
         let tx = mesh_out_tx.clone();
         match resolved {
             Some((base, token)) => {
                 let body = remote::build_fanout_body(&mesh.node_id, batch, deadline_s, &items);
-                let hops = apexos_core::next_mesh_hops(apexos_core::mesh_hops_get(&mesh.mesh_hops, call_session))
-                    .unwrap_or(apexos_core::MESH_HOP_LIMIT);
+                let hops = apexos_core::next_mesh_hops(apexos_core::mesh_hops_get(
+                    &mesh.mesh_hops,
+                    call_session,
+                ))
+                .unwrap_or(apexos_core::MESH_HOP_LIMIT);
                 tokio::spawn(async move {
-                    let result = mesh_post(&base, "/api/worker/fanout", token.as_deref(), &body, hops).await;
-                    let _ = tx.send(MeshOutcome::Assign { batch, node, wids, result }).await;
+                    let result =
+                        mesh_post(&base, "/api/worker/fanout", token.as_deref(), &body, hops).await;
+                    let _ = tx
+                        .send(MeshOutcome::Assign {
+                            batch,
+                            node,
+                            wids,
+                            result,
+                        })
+                        .await;
                 });
             }
             None => {
-                let cause = if dark { "peer dark (beacon)".to_string() } else { "peer vanished from the registry".to_string() };
+                let cause = if dark {
+                    "peer dark (beacon)".to_string()
+                } else {
+                    "peer vanished from the registry".to_string()
+                };
                 tokio::spawn(async move {
-                    let _ = tx.send(MeshOutcome::Assign { batch, node, wids, result: Err(cause) }).await;
+                    let _ = tx
+                        .send(MeshOutcome::Assign {
+                            batch,
+                            node,
+                            wids,
+                            result: Err(cause),
+                        })
+                        .await;
                 });
             }
         }
@@ -2475,18 +3190,34 @@ async fn fanout(
 /// Admit Queued workers (FIFO by id) while slots remain: Queued → Running,
 /// stall clock armed, the work order goes out as an ordinary gated UserPrompt
 /// on the worker's own session.
-async fn admit_queued(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, proxy: &ToolProxy, yolo_set: &GoalYoloSessions, models: &WorkerModels, cap: usize, max_steps: u32) {
+async fn admit_queued(
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    proxy: &ToolProxy,
+    yolo_set: &GoalYoloSessions,
+    models: &WorkerModels,
+    cap: usize,
+    max_steps: u32,
+) {
     while slots_used(workers) < cap {
-        let Some(id) = next_queued(workers) else { break };
+        let Some(id) = next_queued(workers) else {
+            break;
+        };
         // Open the Cerebro episode at first admission — work actually begins
         // here, not at mint (a never-admitted worker leaves no episode).
         let episode = {
             let w = &workers[&id];
-            if w.episode.is_none() { episode_start_worker(proxy, id, w.batch, &w.task).await } else { None }
+            if w.episode.is_none() {
+                episode_start_worker(proxy, id, w.batch, &w.task).await
+            } else {
+                None
+            }
         };
         let (session, text) = {
             let w = workers.get_mut(&id).unwrap();
-            if episode.is_some() { w.episode = episode; }
+            if episode.is_some() {
+                w.episode = episode;
+            }
             w.state = WorkerState::Running;
             w.started = Instant::now();
             w.turn_inflight = true;
@@ -2501,7 +3232,12 @@ async fn admit_queued(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, proxy
         let w = &workers[&id];
         arm_worker(yolo_set, models, w); // inherit-yolo + model pin follow residency
         emit_state(bus, id, w, "").await;
-        bus.emit(Event::UserPrompt { session: SessionId(session), text, images: vec![] }).await;
+        bus.emit(Event::UserPrompt {
+            session: SessionId(session),
+            text,
+            images: vec![],
+        })
+        .await;
         eprintln!("[worker] {id} admitted → session {session}");
     }
 }
@@ -2510,12 +3246,32 @@ async fn admit_queued(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, proxy
 /// for the in-flight step (applied on the upcoming TurnComplete) and ack now.
 /// `done` without a summary is refused so the model retries with one (the
 /// charter: done REQUIRES a summary — it's the line the conductor reads).
-async fn record_report(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, workspace: &Path, call_session: SessionId, call_id: ActionId, args: serde_json::Value) {
+async fn record_report(
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    workspace: &Path,
+    call_session: SessionId,
+    call_id: ActionId,
+    args: serde_json::Value,
+) {
     let status = args["status"].as_str().unwrap_or("continue").to_string();
-    if status == "done" && args["summary"].as_str().map(str::trim).unwrap_or("").is_empty() {
-        bus.emit(Event::ToolResult { session: call_session, call: call_id,
-            output: ToolOutput { ok: false, content: serde_json::json!(
-                "done requires a summary — one paragraph: what was delivered and where it lives") } }).await;
+    if status == "done"
+        && args["summary"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        bus.emit(Event::ToolResult {
+            session: call_session,
+            call: call_id,
+            output: ToolOutput {
+                ok: false,
+                content: serde_json::json!(
+                "done requires a summary — one paragraph: what was delivered and where it lives"),
+            },
+        })
+        .await;
         return;
     }
     // Artifact declarations are workspace-confined (the evidence rule's
@@ -2526,23 +3282,43 @@ async fn record_report(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, work
         match confine_artifacts(artifacts, workspace) {
             Ok(canonical) => *artifacts = canonical,
             Err(msg) => {
-                bus.emit(Event::ToolResult { session: call_session, call: call_id,
-                    output: ToolOutput { ok: false, content: serde_json::json!(msg) } }).await;
+                bus.emit(Event::ToolResult {
+                    session: call_session,
+                    call: call_id,
+                    output: ToolOutput {
+                        ok: false,
+                        content: serde_json::json!(msg),
+                    },
+                })
+                .await;
                 return;
             }
         }
     }
-    let recorded = workers.iter_mut()
-        .find(|(_, w)| w.session == call_session.0 && matches!(w.state, WorkerState::Running | WorkerState::Blocked))
-        .map(|(_, w)| { w.pending = Some(verdict); })
+    let recorded = workers
+        .iter_mut()
+        .find(|(_, w)| {
+            w.session == call_session.0
+                && matches!(w.state, WorkerState::Running | WorkerState::Blocked)
+        })
+        .map(|(_, w)| {
+            w.pending = Some(verdict);
+        })
         .is_some();
     let content = if recorded {
         serde_json::json!({ "recorded": status, "note": "applied when this step completes" })
     } else {
         serde_json::json!("worker_report has no effect outside a running worker session")
     };
-    bus.emit(Event::ToolResult { session: call_session, call: call_id,
-        output: ToolOutput { ok: recorded, content } }).await;
+    bus.emit(Event::ToolResult {
+        session: call_session,
+        call: call_id,
+        output: ToolOutput {
+            ok: recorded,
+            content,
+        },
+    })
+    .await;
 }
 
 /// A worker session's turn completed → apply the reported verdict: done (with
@@ -2551,17 +3327,27 @@ async fn record_report(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, work
 /// is the deliverable (the W1a single-turn rule, now the fallback).
 #[allow(clippy::too_many_arguments)]
 async fn advance(
-    workers: &mut HashMap<u64, Worker>, bus: &BusHandle, proxy: &ToolProxy, agents_dir: &Path,
-    yolo_set: &GoalYoloSessions, models: &WorkerModels,
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    proxy: &ToolProxy,
+    agents_dir: &Path,
+    yolo_set: &GoalYoloSessions,
+    models: &WorkerModels,
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
     cell_by_worker: &HashMap<u64, (u64, Addr)>,
     worktrees_dir: &Path,
-    session: u64, max_steps: u32,
+    session: u64,
+    max_steps: u32,
 ) -> bool {
-    let Some(id) = workers.iter()
-        .find(|(_, w)| w.session == session && matches!(w.state, WorkerState::Running | WorkerState::Blocked))
+    let Some(id) = workers
+        .iter()
+        .find(|(_, w)| {
+            w.session == session && matches!(w.state, WorkerState::Running | WorkerState::Blocked)
+        })
         .map(|(id, _)| *id)
-    else { return false };
+    else {
+        return false;
+    };
 
     // M1c pre-read: the cell's measure context and the renewal source (the
     // effective parent's remaining steps — reparented cells spend their
@@ -2570,10 +3356,18 @@ async fn advance(
     let cell_ctx = cell_by_worker.get(&id).and_then(|(mid, addr)| {
         trees.get(mid).and_then(|t| t.get(&addr.0)).map(|c| {
             let parent_eff = c.reparented_to.clone().or_else(|| addr.parent());
-            let parent_steps = parent_eff.as_ref()
+            let parent_steps = parent_eff
+                .as_ref()
                 .and_then(|pa| trees.get(mid).and_then(|t| t.get(&pa.0)))
                 .map(|pc| pc.budget.steps);
-            (*mid, addr.clone(), c.measure.is_some(), c.measure_history.clone(), parent_eff, parent_steps)
+            (
+                *mid,
+                addr.clone(),
+                c.measure.is_some(),
+                c.measure_history.clone(),
+                parent_eff,
+                parent_steps,
+            )
         })
     });
     let is_r_cell = cell_ctx.as_ref().map(|c| c.2).unwrap_or(false);
@@ -2588,7 +3382,11 @@ async fn advance(
         let w = workers.get_mut(&id).unwrap();
         w.turn_inflight = false;
         match w.pending.take() {
-            Some(Verdict::Done { summary, artifacts, measure }) => {
+            Some(Verdict::Done {
+                summary,
+                artifacts,
+                measure,
+            }) => {
                 lap_measure = measure; // the final lap's reading joins the ledger
                 w.state = WorkerState::Done;
                 let detail: String = summary.chars().take(120).collect();
@@ -2613,7 +3411,9 @@ async fn advance(
                 // projected ledger (history + this lap's reading).
                 let mut projected = cell_history.clone();
                 if is_r_cell {
-                    if let Some(m) = measure { projected.push(m); }
+                    if let Some(m) = measure {
+                        projected.push(m);
+                    }
                 }
                 if is_r_cell && mandala::k_stalled(&projected) {
                     // K-STALL: the ring breaks — blocked (slot-free,
@@ -2622,8 +3422,16 @@ async fn advance(
                     w.started = Instant::now();
                     kstall_broke = true;
                     let tail: Vec<u64> = projected.iter().rev().take(3).rev().copied().collect();
-                    (format!("K-stall: {} — ring broken, escalated",
-                             tail.iter().map(|m| m.to_string()).collect::<Vec<_>>().join("→")), None)
+                    (
+                        format!(
+                            "K-stall: {} — ring broken, escalated",
+                            tail.iter()
+                                .map(|m| m.to_string())
+                                .collect::<Vec<_>>()
+                                .join("→")
+                        ),
+                        None,
+                    )
                 } else if w.step >= ceiling {
                     // An R-cell still cutting its measure RENEWS — spending
                     // the PARENT's vector (grow where progress is; budget
@@ -2637,8 +3445,18 @@ async fn advance(
                         w.step_ceiling = ceiling + u32::from(g);
                         w.started = Instant::now();
                         w.turn_inflight = true;
-                        let d = directive_continue(id, w.batch, w.step, w.step_ceiling, &w.task, steer.as_deref());
-                        (format!("renewed +{g} steps (measure decreasing)"), Some((w.session, d)))
+                        let d = directive_continue(
+                            id,
+                            w.batch,
+                            w.step,
+                            w.step_ceiling,
+                            &w.task,
+                            steer.as_deref(),
+                        );
+                        (
+                            format!("renewed +{g} steps (measure decreasing)"),
+                            Some((w.session, d)),
+                        )
                     } else {
                         w.state = WorkerState::Done; // budget reached — code disposes
                         ("step budget reached".to_string(), None)
@@ -2647,7 +3465,8 @@ async fn advance(
                     w.step += 1;
                     w.started = Instant::now();
                     w.turn_inflight = true;
-                    let d = directive_continue(id, w.batch, w.step, ceiling, &w.task, steer.as_deref());
+                    let d =
+                        directive_continue(id, w.batch, w.step, ceiling, &w.task, steer.as_deref());
                     (String::new(), Some((w.session, d)))
                 }
             }
@@ -2673,8 +3492,13 @@ async fn advance(
             if let Some(m) = lap_measure {
                 if let Some(cell) = trees.get_mut(mid).and_then(|t| t.get_mut(&addr.0)) {
                     cell.measure_history.push(m);
-                    let overflow = cell.measure_history.len().saturating_sub(mandala::MEASURE_HISTORY_CAP);
-                    if overflow > 0 { cell.measure_history.drain(..overflow); }
+                    let overflow = cell
+                        .measure_history
+                        .len()
+                        .saturating_sub(mandala::MEASURE_HISTORY_CAP);
+                    if overflow > 0 {
+                        cell.measure_history.drain(..overflow);
+                    }
                     mandala::save_cell(&tree_dir, cell);
                 }
             }
@@ -2688,28 +3512,49 @@ async fn advance(
                 cell.budget.steps = cell.budget.steps.saturating_add(g);
                 mandala::save_cell(&tree_dir, cell);
             }
-            eprintln!("[mandala] {mid} cell {} renewed +{g} steps from {}", addr.0, pa.0);
+            eprintln!(
+                "[mandala] {mid} cell {} renewed +{g} steps from {}",
+                addr.0, pa.0
+            );
         }
         if kstall_broke {
             let parent_session = workers[&id].parent;
             if apexos_core::is_worker_session(parent_session) {
-                let tail: Vec<u64> = trees.get(mid)
+                let tail: Vec<u64> = trees
+                    .get(mid)
                     .and_then(|t| t.get(&addr.0))
-                    .map(|c| c.measure_history.iter().rev().take(3).rev().copied().collect())
+                    .map(|c| {
+                        c.measure_history
+                            .iter()
+                            .rev()
+                            .take(3)
+                            .rev()
+                            .copied()
+                            .collect()
+                    })
                     .unwrap_or_default();
                 bus.emit(Event::UserPrompt {
                     session: SessionId(parent_session),
                     text: kstall_note(addr, &tail),
                     images: vec![],
-                }).await;
+                })
+                .await;
             }
         }
     }
 
     let w = &workers[&id];
     emit_state(bus, id, w, &detail).await;
-    eprintln!("[worker] {id} → {:?} at step {}{}", w.state, w.step,
-              if detail.is_empty() { String::new() } else { format!(" ({detail})") });
+    eprintln!(
+        "[worker] {id} → {:?} at step {}{}",
+        w.state,
+        w.step,
+        if detail.is_empty() {
+            String::new()
+        } else {
+            format!(" ({detail})")
+        }
+    );
     // The evidence rule: every path into a terminal state leaves the trail —
     // and terminal residency ends: shared yolo/model arming goes with it.
     if matches!(w.state, WorkerState::Done | WorkerState::Failed) {
@@ -2722,7 +3567,12 @@ async fn advance(
         workers.get_mut(&id).unwrap().next_review = Some(Instant::now());
     }
     if let Some((sid, directive)) = next_directive {
-        bus.emit(Event::UserPrompt { session: SessionId(sid), text: directive, images: vec![] }).await;
+        bus.emit(Event::UserPrompt {
+            session: SessionId(sid),
+            text: directive,
+            images: vec![],
+        })
+        .await;
     }
     true
 }
@@ -2737,12 +3587,20 @@ async fn advance(
 /// the emergency entrance; Queued workers just wait a little longer. Running /
 /// approval-Blocked sends simply queue in the TurnGate (no state change);
 /// plain-Queued and terminal workers are left untouched.
-async fn wake_on_send(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, models: &WorkerModels, session: u64) -> bool {
-    let hit = workers.iter_mut()
-        .find(|(_, w)| w.session == session
-            && (matches!(w.state, WorkerState::Parked | WorkerState::Idle)
-                || (w.state == WorkerState::Blocked && !w.turn_inflight)
-                || (w.state == WorkerState::Queued && w.barrier_held)))
+async fn wake_on_send(
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    models: &WorkerModels,
+    session: u64,
+) -> bool {
+    let hit = workers
+        .iter_mut()
+        .find(|(_, w)| {
+            w.session == session
+                && (matches!(w.state, WorkerState::Parked | WorkerState::Idle)
+                    || (w.state == WorkerState::Blocked && !w.turn_inflight)
+                    || (w.state == WorkerState::Queued && w.barrier_held))
+        })
         .map(|(id, w)| {
             let from = w.state;
             let overridden = w.barrier_held;
@@ -2762,45 +3620,71 @@ async fn wake_on_send(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, model
         // Re-arm the model pin (it follows residency); NEVER re-arm inherited
         // yolo on revive — the parent's grant does not outlive the park.
         if let Some(m) = &w.model {
-            if let Ok(mut mm) = models.lock() { mm.insert(w.session, m.clone()); }
+            if let Ok(mut mm) = models.lock() {
+                mm.insert(w.session, m.clone());
+            }
         }
         let detail = match from {
             WorkerState::Parked => "revived by send",
-            WorkerState::Idle   => "woken by send",
-            _ if overridden     => "barrier overridden by send",
-            _                   => "unblocked by send",
+            WorkerState::Idle => "woken by send",
+            _ if overridden => "barrier overridden by send",
+            _ => "unblocked by send",
         };
         emit_state(bus, id, w, detail).await;
         eprintln!("[worker] {id} {detail}");
         true
-    } else { false }
+    } else {
+        false
+    }
 }
 
 /// A worker's turn is suspended on an approval card → Blocked (stall-exempt,
 /// slot held — the turn is alive and resumes if a human grants the tool).
-async fn block_on_approval(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, session: u64, tool: &str) -> bool {
-    let hit = workers.iter_mut()
+async fn block_on_approval(
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    session: u64,
+    tool: &str,
+) -> bool {
+    let hit = workers
+        .iter_mut()
         .find(|(_, w)| w.session == session && w.state == WorkerState::Running)
-        .map(|(id, w)| { w.state = WorkerState::Blocked; *id });
+        .map(|(id, w)| {
+            w.state = WorkerState::Blocked;
+            *id
+        });
     if let Some(id) = hit {
         let w = &workers[&id];
         emit_state(bus, id, w, &format!("awaiting approval — {tool}")).await;
         eprintln!("[worker] {id} blocked on approval for '{tool}'");
         true
-    } else { false }
+    } else {
+        false
+    }
 }
 
 /// The approval resolved (granted or declined — the turn continues either
 /// way) → back to Running with a fresh stall window.
-async fn resume_from_approval(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, session: u64) -> bool {
-    let hit = workers.iter_mut()
+async fn resume_from_approval(
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    session: u64,
+) -> bool {
+    let hit = workers
+        .iter_mut()
         .find(|(_, w)| w.session == session && w.state == WorkerState::Blocked)
-        .map(|(id, w)| { w.state = WorkerState::Running; w.started = Instant::now(); *id });
+        .map(|(id, w)| {
+            w.state = WorkerState::Running;
+            w.started = Instant::now();
+            *id
+        });
     if let Some(id) = hit {
         let w = &workers[&id];
         emit_state(bus, id, w, "approval resolved").await;
         true
-    } else { false }
+    } else {
+        false
+    }
 }
 
 /// Batch bookkeeping: an unreported batch reports when every worker is
@@ -2814,17 +3698,20 @@ async fn check_batches(
     workers: &HashMap<u64, Worker>,
     remotes: &HashMap<u64, RemoteWorker>,
     batches: &mut HashMap<u64, BatchMeta>,
-    bus: &BusHandle, agents_dir: &Path,
+    bus: &BusHandle,
+    agents_dir: &Path,
 ) -> (bool, Vec<(String, u64, u64, Vec<remote::WireRow>)>) {
     // (inline note: the held task_fanout ack is emitted AFTER TaskBatchDone —
     // bus order guarantees the goal driver's pending-batch set clears before
     // the blocked conductor turn can complete.)
     let now = epoch_now();
-    let due: Vec<u64> = batches.iter()
+    let due: Vec<u64> = batches
+        .iter()
         .filter(|(_, b)| !b.reported)
         .filter(|(id, b)| {
             let members: Vec<&Worker> = workers.values().filter(|w| w.batch == **id).collect();
-            let rmembers: Vec<&RemoteWorker> = remotes.values().filter(|r| r.batch == **id).collect();
+            let rmembers: Vec<&RemoteWorker> =
+                remotes.values().filter(|r| r.batch == **id).collect();
             let any = !members.is_empty() || !rmembers.is_empty();
             let all_terminal = any
                 && members.iter().all(|w| is_terminal(w.state))
@@ -2842,19 +3729,30 @@ async fn check_batches(
         let parent = meta.parent;
         let inline_ack = meta.inline_ack.take();
         if let Some((node, origin_batch)) = meta.origin.clone() {
-            report_home.push((node, origin_batch, batch, wire_rows_for_batch(workers, batch, agents_dir)));
+            report_home.push((
+                node,
+                origin_batch,
+                batch,
+                wire_rows_for_batch(workers, batch, agents_dir),
+            ));
         }
         let rows = batch_rows(workers, remotes, batch, agents_dir);
         // Cancelled is its own count — lumping it under "failed" reads as a
         // defect where there was a decision (first smoke's tally confusion).
-        let (done, failed, cancelled, timed_out) = rows.iter().fold((0, 0, 0, 0), |(d, f, c, t), r| match () {
-            _ if r.timed_out => (d, f, c, t + 1),
-            _ if r.state == WorkerState::Done => (d + 1, f, c, t),
-            _ if r.state == WorkerState::Cancelled => (d, f, c + 1, t),
-            _ => (d, f + 1, c, t),
-        });
+        let (done, failed, cancelled, timed_out) =
+            rows.iter().fold((0, 0, 0, 0), |(d, f, c, t), r| match () {
+                _ if r.timed_out => (d, f, c, t + 1),
+                _ if r.state == WorkerState::Done => (d + 1, f, c, t),
+                _ if r.state == WorkerState::Cancelled => (d, f, c + 1, t),
+                _ => (d, f + 1, c, t),
+            });
         eprintln!("[worker] batch {batch} reported: {done} done, {failed} failed, {cancelled} cancelled, {timed_out} timed out");
-        bus.emit(Event::TaskBatchDone { batch, parent: SessionId(parent), rows: rows.clone() }).await;
+        bus.emit(Event::TaskBatchDone {
+            batch,
+            parent: SessionId(parent),
+            rows: rows.clone(),
+        })
+        .await;
         // M1c — the sub-conductor return edge: a batch whose parent is a
         // WORKER gets its report DELIVERED (the goal driver owns the goal-
         // conductor edge and its pending set ignores worker parents). The
@@ -2864,21 +3762,30 @@ async fn check_batches(
                 session: SessionId(parent),
                 text: subconductor_report(batch, &rows),
                 images: vec![],
-            }).await;
+            })
+            .await;
         }
         // Inline: the report is the blocked task_fanout call's result — rows
         // plus each worker's summary (short batches want answers in hand; the
         // evidence paths still ride for the full trail).
         if let Some((ack_session, ack_action)) = inline_ack {
-            let by_id: HashMap<u64, &Worker> = workers.iter()
-                .filter(|(_, w)| w.batch == batch).map(|(id, w)| (*id, w)).collect();
-            let inline_rows: Vec<serde_json::Value> = rows.iter().map(|r| serde_json::json!({
-                "worker": r.worker.0,
-                "state": format!("{:?}", r.state).to_lowercase(),
-                "timed_out": r.timed_out,
-                "summary": by_id.get(&r.worker.0).and_then(|w| w.summary.clone()),
-                "evidence": r.evidence,
-            })).collect();
+            let by_id: HashMap<u64, &Worker> = workers
+                .iter()
+                .filter(|(_, w)| w.batch == batch)
+                .map(|(id, w)| (*id, w))
+                .collect();
+            let inline_rows: Vec<serde_json::Value> = rows
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "worker": r.worker.0,
+                        "state": format!("{:?}", r.state).to_lowercase(),
+                        "timed_out": r.timed_out,
+                        "summary": by_id.get(&r.worker.0).and_then(|w| w.summary.clone()),
+                        "evidence": r.evidence,
+                    })
+                })
+                .collect();
             bus.emit(Event::ToolResult {
                 session: SessionId(ack_session), call: ActionId(ack_action),
                 output: ToolOutput { ok: true, content: serde_json::json!({
@@ -2893,40 +3800,62 @@ async fn check_batches(
 }
 
 fn is_terminal(state: WorkerState) -> bool {
-    matches!(state, WorkerState::Done | WorkerState::Failed | WorkerState::Cancelled)
+    matches!(
+        state,
+        WorkerState::Done | WorkerState::Failed | WorkerState::Cancelled
+    )
 }
 
 /// Build a batch's report rows — pure over the worker + remote maps
 /// (unit-tested). Remote rows carry their hosting `node` and the local
 /// MIRROR evidence path (or "" until mirrored); an unknown peer state maps
 /// to the bounded typed fallback while `timed_out` carries the truth.
-fn batch_rows(workers: &HashMap<u64, Worker>, remotes: &HashMap<u64, RemoteWorker>, batch: u64, agents_dir: &Path) -> Vec<BatchWorkerRow> {
-    let mut rows: Vec<(u64, BatchWorkerRow)> = workers.iter()
+fn batch_rows(
+    workers: &HashMap<u64, Worker>,
+    remotes: &HashMap<u64, RemoteWorker>,
+    batch: u64,
+    agents_dir: &Path,
+) -> Vec<BatchWorkerRow> {
+    let mut rows: Vec<(u64, BatchWorkerRow)> = workers
+        .iter()
         .filter(|(_, w)| w.batch == batch)
         .map(|(id, w)| {
             let terminal = is_terminal(w.state);
-            (*id, BatchWorkerRow {
-                worker: WorkerId(*id),
-                state: w.state,
-                evidence: if terminal {
-                    evidence_path(agents_dir, *id).to_string_lossy().into_owned()
-                } else { String::new() },
-                timed_out: !terminal,
-                node: None,
-            })
+            (
+                *id,
+                BatchWorkerRow {
+                    worker: WorkerId(*id),
+                    state: w.state,
+                    evidence: if terminal {
+                        evidence_path(agents_dir, *id)
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        String::new()
+                    },
+                    timed_out: !terminal,
+                    node: None,
+                },
+            )
         })
         .collect();
-    rows.extend(remotes.iter()
-        .filter(|(_, r)| r.batch == batch)
-        .map(|(id, r)| {
-            (*id, BatchWorkerRow {
-                worker: WorkerId(*id),
-                state: remote::row_state(&r.state_raw),
-                evidence: r.evidence.clone().unwrap_or_default(),
-                timed_out: !r.is_terminal(),
-                node: Some(r.node.clone()),
-            })
-        }));
+    rows.extend(
+        remotes
+            .iter()
+            .filter(|(_, r)| r.batch == batch)
+            .map(|(id, r)| {
+                (
+                    *id,
+                    BatchWorkerRow {
+                        worker: WorkerId(*id),
+                        state: remote::row_state(&r.state_raw),
+                        evidence: r.evidence.clone().unwrap_or_default(),
+                        timed_out: !r.is_terminal(),
+                        node: Some(r.node.clone()),
+                    },
+                )
+            }),
+    );
     rows.sort_by_key(|(id, _)| *id);
     rows.into_iter().map(|(_, r)| r).collect()
 }
@@ -2937,10 +3866,22 @@ fn batch_rows(workers: &HashMap<u64, Worker>, remotes: &HashMap<u64, RemoteWorke
 /// arming clears, and evidence + episode land like any terminal path so batch
 /// reports stay honest.
 #[allow(clippy::too_many_arguments)]
-async fn cancel_workers(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, proxy: &ToolProxy, agents_dir: &Path, yolo_set: &GoalYoloSessions, models: &WorkerModels, ids: &[u64]) {
+async fn cancel_workers(
+    workers: &mut HashMap<u64, Worker>,
+    bus: &BusHandle,
+    proxy: &ToolProxy,
+    agents_dir: &Path,
+    yolo_set: &GoalYoloSessions,
+    models: &WorkerModels,
+    ids: &[u64],
+) {
     for id in ids {
-        let Some(w) = workers.get_mut(id) else { continue };
-        if is_terminal(w.state) { continue; }
+        let Some(w) = workers.get_mut(id) else {
+            continue;
+        };
+        if is_terminal(w.state) {
+            continue;
+        }
         let had_turn = w.turn_inflight;
         w.state = WorkerState::Cancelled;
         w.turn_inflight = false;
@@ -2949,7 +3890,10 @@ async fn cancel_workers(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, pro
         w.next_review = Some(Instant::now()); // one last review: census + reap
         let session = w.session;
         if had_turn {
-            bus.emit(Event::UserCancel { session: SessionId(session) }).await;
+            bus.emit(Event::UserCancel {
+                session: SessionId(session),
+            })
+            .await;
         }
         disarm_worker(yolo_set, models, session);
         let w = &workers[id];
@@ -2964,15 +3908,46 @@ async fn cancel_workers(workers: &mut HashMap<u64, Worker>, bus: &BusHandle, pro
 /// (non-terminal) until poll/report confirms — a peer that never answers is
 /// bounded by the batch deadline, so the kill switch can't wedge either.
 #[allow(clippy::too_many_arguments)]
-async fn cancel_request(workers: &mut HashMap<u64, Worker>, remotes: &mut HashMap<u64, RemoteWorker>, bus: &BusHandle, proxy: &ToolProxy, agents_dir: &Path, yolo_set: &GoalYoloSessions, models: &WorkerModels, mesh: &MeshDeps, call_session: SessionId, call_id: ActionId, args: serde_json::Value) -> bool {
-    let (ids, remote_ids): (Vec<u64>, Vec<u64>) = match (args["worker"].as_u64(), args["batch"].as_u64()) {
+async fn cancel_request(
+    workers: &mut HashMap<u64, Worker>,
+    remotes: &mut HashMap<u64, RemoteWorker>,
+    bus: &BusHandle,
+    proxy: &ToolProxy,
+    agents_dir: &Path,
+    yolo_set: &GoalYoloSessions,
+    models: &WorkerModels,
+    mesh: &MeshDeps,
+    call_session: SessionId,
+    call_id: ActionId,
+    args: serde_json::Value,
+) -> bool {
+    let (ids, remote_ids): (Vec<u64>, Vec<u64>) = match (
+        args["worker"].as_u64(),
+        args["batch"].as_u64(),
+    ) {
         (Some(w), None) => (
-            workers.get(&w).filter(|wk| !is_terminal(wk.state)).map(|_| vec![w]).unwrap_or_default(),
-            remotes.get(&w).filter(|r| !r.is_terminal()).map(|_| vec![w]).unwrap_or_default(),
+            workers
+                .get(&w)
+                .filter(|wk| !is_terminal(wk.state))
+                .map(|_| vec![w])
+                .unwrap_or_default(),
+            remotes
+                .get(&w)
+                .filter(|r| !r.is_terminal())
+                .map(|_| vec![w])
+                .unwrap_or_default(),
         ),
         (None, Some(b)) => (
-            workers.iter().filter(|(_, wk)| wk.batch == b && !is_terminal(wk.state)).map(|(id, _)| *id).collect(),
-            remotes.iter().filter(|(_, r)| r.batch == b && !r.is_terminal()).map(|(id, _)| *id).collect(),
+            workers
+                .iter()
+                .filter(|(_, wk)| wk.batch == b && !is_terminal(wk.state))
+                .map(|(id, _)| *id)
+                .collect(),
+            remotes
+                .iter()
+                .filter(|(_, r)| r.batch == b && !r.is_terminal())
+                .map(|(id, _)| *id)
+                .collect(),
         ),
         _ => {
             bus.emit(Event::ToolResult { session: call_session, call: call_id,
@@ -2982,19 +3957,31 @@ async fn cancel_request(workers: &mut HashMap<u64, Worker>, remotes: &mut HashMa
         }
     };
     if ids.is_empty() && remote_ids.is_empty() {
-        bus.emit(Event::ToolResult { session: call_session, call: call_id,
-            output: ToolOutput { ok: false, content: serde_json::json!("no matching non-terminal worker(s)") } }).await;
+        bus.emit(Event::ToolResult {
+            session: call_session,
+            call: call_id,
+            output: ToolOutput {
+                ok: false,
+                content: serde_json::json!("no matching non-terminal worker(s)"),
+            },
+        })
+        .await;
         return false;
     }
     cancel_workers(workers, bus, proxy, agents_dir, yolo_set, models, &ids).await;
     relay_remote_cancels(remotes, bus, mesh, &remote_ids).await;
-    let mut content = serde_json::json!({ "cancelled": ids, "count": ids.len() + remote_ids.len() });
+    let mut content =
+        serde_json::json!({ "cancelled": ids, "count": ids.len() + remote_ids.len() });
     if !remote_ids.is_empty() {
         content["cancel_relayed"] = serde_json::json!(remote_ids);
         content["note"] = serde_json::json!("remote rows confirm terminal via their hosting node (poll/report); the batch deadline bounds a silent peer");
     }
-    bus.emit(Event::ToolResult { session: call_session, call: call_id,
-        output: ToolOutput { ok: true, content } }).await;
+    bus.emit(Event::ToolResult {
+        session: call_session,
+        call: call_id,
+        output: ToolOutput { ok: true, content },
+    })
+    .await;
     true
 }
 
@@ -3024,39 +4011,62 @@ async fn pb1_track(spawn_log: &mut HashMap<u64, Vec<Instant>>, bus: &BusHandle, 
 /// Terminal workers carry their evidence path — paths, not payloads, even here.
 /// W2: remote mirror rows ride along with their node + raw peer state (the
 /// mirror is truth-as-last-observed; polls keep it honest).
-async fn handle_list_workers(workers: &HashMap<u64, Worker>, remotes: &HashMap<u64, RemoteWorker>, bus: &BusHandle, cap: usize, agents_dir: &Path, call_session: SessionId, call_id: ActionId) {
-    let mut rows: Vec<(u64, serde_json::Value)> = workers.iter().map(|(id, w)| {
-        let mut row = serde_json::json!({
-            "worker": id, "batch": w.batch, "parent": w.parent, "session": w.session,
-            "state": format!("{:?}", w.state).to_lowercase(),
-            "step": w.step,
-            "task": w.task.chars().take(100).collect::<String>(),
-            "summary": w.summary.as_deref().map(|s| s.chars().take(200).collect::<String>()),
-            "evidence": if is_terminal(w.state) {
-                serde_json::json!(evidence_path(agents_dir, *id).to_string_lossy())
-            } else { serde_json::Value::Null },
-        });
-        if w.barrier_held { row["barrier_held"] = serde_json::json!(true); }
-        (*id, row)
-    }).collect();
+async fn handle_list_workers(
+    workers: &HashMap<u64, Worker>,
+    remotes: &HashMap<u64, RemoteWorker>,
+    bus: &BusHandle,
+    cap: usize,
+    agents_dir: &Path,
+    call_session: SessionId,
+    call_id: ActionId,
+) {
+    let mut rows: Vec<(u64, serde_json::Value)> = workers
+        .iter()
+        .map(|(id, w)| {
+            let mut row = serde_json::json!({
+                "worker": id, "batch": w.batch, "parent": w.parent, "session": w.session,
+                "state": format!("{:?}", w.state).to_lowercase(),
+                "step": w.step,
+                "task": w.task.chars().take(100).collect::<String>(),
+                "summary": w.summary.as_deref().map(|s| s.chars().take(200).collect::<String>()),
+                "evidence": if is_terminal(w.state) {
+                    serde_json::json!(evidence_path(agents_dir, *id).to_string_lossy())
+                } else { serde_json::Value::Null },
+            });
+            if w.barrier_held {
+                row["barrier_held"] = serde_json::json!(true);
+            }
+            (*id, row)
+        })
+        .collect();
     rows.extend(remotes.iter().map(|(id, r)| {
-        (*id, serde_json::json!({
-            "worker": id, "batch": r.batch, "parent": r.parent,
-            "node": r.node,
-            "remote_worker": r.remote_worker, "remote_session": r.remote_session,
-            "state": r.state_raw,
-            "task": r.task.chars().take(100).collect::<String>(),
-            "summary": r.summary.as_deref().map(|s| s.chars().take(200).collect::<String>()),
-            "evidence": r.evidence,
-        }))
+        (
+            *id,
+            serde_json::json!({
+                "worker": id, "batch": r.batch, "parent": r.parent,
+                "node": r.node,
+                "remote_worker": r.remote_worker, "remote_session": r.remote_session,
+                "state": r.state_raw,
+                "task": r.task.chars().take(100).collect::<String>(),
+                "summary": r.summary.as_deref().map(|s| s.chars().take(200).collect::<String>()),
+                "evidence": r.evidence,
+            }),
+        )
     }));
     rows.sort_by_key(|(id, _)| *id);
     let list: Vec<serde_json::Value> = rows.into_iter().map(|(_, j)| j).collect();
-    bus.emit(Event::ToolResult { session: call_session, call: call_id,
-        output: ToolOutput { ok: true, content: serde_json::json!({
-            "workers": list, "count": list.len(),
-            "cap": cap, "slots_used": slots_used(workers),
-        }) } }).await;
+    bus.emit(Event::ToolResult {
+        session: call_session,
+        call: call_id,
+        output: ToolOutput {
+            ok: true,
+            content: serde_json::json!({
+                "workers": list, "count": list.len(),
+                "cap": cap, "slots_used": slots_used(workers),
+            }),
+        },
+    })
+    .await;
 }
 
 // ── Mandala runtime — the driver's side of the tree ─────────────────────────
@@ -3160,7 +4170,10 @@ fn kstall_note(addr: &Addr, tail: &[u64]) -> String {
          ({}). Its ring is broken and it sits blocked with the history attached. Steer it \
          with a send, cancel it, or integrate around it — one line at a time.",
         addr.0,
-        tail.iter().map(|m| m.to_string()).collect::<Vec<_>>().join("→"),
+        tail.iter()
+            .map(|m| m.to_string())
+            .collect::<Vec<_>>()
+            .join("→"),
     )
 }
 
@@ -3174,8 +4187,16 @@ fn subconductor_report(batch: u64, rows: &[BatchWorkerRow]) -> String {
             "- worker {} [{:?}]{}: {}\n",
             r.worker.0,
             r.state,
-            if r.timed_out { " (timed_out — still revivable)" } else { "" },
-            if r.evidence.is_empty() { "no evidence file" } else { &r.evidence },
+            if r.timed_out {
+                " (timed_out — still revivable)"
+            } else {
+                ""
+            },
+            if r.evidence.is_empty() {
+                "no evidence file"
+            } else {
+                &r.evidence
+            },
         ));
     }
     format!(
@@ -3191,7 +4212,11 @@ fn subconductor_report(batch: u64, rows: &[BatchWorkerRow]) -> String {
 /// line is mechanical on purpose: the first field gate (2026-07-31) legally
 /// skipped declaring them because the ritual didn't demand it.
 fn merge_ritual(repo: &str, branches: &[String]) -> String {
-    let list = if branches.is_empty() { "(none delivered)".to_string() } else { branches.join(", ") };
+    let list = if branches.is_empty() {
+        "(none delivered)".to_string()
+    } else {
+        branches.join(", ")
+    };
     format!(
         "\n\nMERGE RITUAL — repo: {repo}\nDelivered cell branches: {list}\nMerge each \
          delivered branch (git_merge), resolve conflicts, run the VERIFY command from the \
@@ -3217,17 +4242,26 @@ async fn prepare_mandala_cells(
     mandalas: &HashMap<u64, MandalaRecord>,
     trees: &HashMap<u64, HashMap<String, CellRecord>>,
     bus: &BusHandle,
-    call_session: SessionId, call_id: ActionId,
+    call_session: SessionId,
+    call_id: ActionId,
     args: &serde_json::Value,
     tasks: &[TaskSpecItem],
     inline: bool,
     caller_cell: Option<&Addr>,
 ) -> Result<Option<CellsCtx>, ()> {
     let refuse = |msg: String| Event::ToolResult {
-        session: call_session, call: call_id,
-        output: ToolOutput { ok: false, content: serde_json::json!(msg) },
+        session: call_session,
+        call: call_id,
+        output: ToolOutput {
+            ok: false,
+            content: serde_json::json!(msg),
+        },
     };
-    let join_task = args["join"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let join_task = args["join"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let barrier_arg = args["barrier_timeout_s"].as_u64();
     let Some(mid) = args["mandala"].as_u64() else {
         if join_task.is_some() || barrier_arg.is_some() {
@@ -3235,13 +4269,19 @@ async fn prepare_mandala_cells(
             return Err(());
         }
         if tasks.iter().any(|t| t.measure.is_some() || t.voucher) {
-            bus.emit(refuse("measure/voucher are mandala-cell properties — open a mandala to use them".into())).await;
+            bus.emit(refuse(
+                "measure/voucher are mandala-cell properties — open a mandala to use them".into(),
+            ))
+            .await;
             return Err(());
         }
         return Ok(None);
     };
     let Some(m) = mandalas.get(&mid) else {
-        bus.emit(refuse(format!("no mandala {mid} — mandala_create first, or mandala_status to list"))).await;
+        bus.emit(refuse(format!(
+            "no mandala {mid} — mandala_create first, or mandala_status to list"
+        )))
+        .await;
         return Err(());
     };
     if caller_cell.is_none() && m.conductor != call_session.0 {
@@ -3249,11 +4289,18 @@ async fn prepare_mandala_cells(
         return Err(());
     }
     if m.state == "closed" {
-        bus.emit(refuse(format!("mandala {mid} is closed — open a new one to grow"))).await;
+        bus.emit(refuse(format!(
+            "mandala {mid} is closed — open a new one to grow"
+        )))
+        .await;
         return Err(());
     }
     if inline && (join_task.is_some() || barrier_arg.is_some()) {
-        bus.emit(refuse("a join/barrier batch is async by nature — a gate can outlive any short inline window".into())).await;
+        bus.emit(refuse(
+            "a join/barrier batch is async by nature — a gate can outlive any short inline window"
+                .into(),
+        ))
+        .await;
         return Err(());
     }
     if barrier_arg.is_some() && join_task.is_none() && tasks.len() != 1 {
@@ -3268,19 +4315,32 @@ async fn prepare_mandala_cells(
         None => caller_cell.cloned().unwrap_or(Addr(Addr::ROOT.into())),
         Some(s) => match Addr::parse(s) {
             Some(a) => a,
-            None => { bus.emit(refuse(format!("'{s}' is not a cell address (like 0 or 0.2.1)"))).await; return Err(()); }
+            None => {
+                bus.emit(refuse(format!(
+                    "'{s}' is not a cell address (like 0 or 0.2.1)"
+                )))
+                .await;
+                return Err(());
+            }
         },
     };
     if let Some(own) = caller_cell {
         // Descendant-only conducting: a voucher covers the cell's own subtree.
         if !mandala::voucher_scope_ok(own, &parent_addr) {
             bus.emit(refuse(format!(
-                "your voucher covers your own subtree ({}) — cell {} is outside it", own.0, parent_addr.0))).await;
+                "your voucher covers your own subtree ({}) — cell {} is outside it",
+                own.0, parent_addr.0
+            )))
+            .await;
             return Err(());
         }
     }
     let Some(parent) = tree.get(&parent_addr.0) else {
-        bus.emit(refuse(format!("mandala {mid} has no cell {} — mandala_status shows the tree", parent_addr.0))).await;
+        bus.emit(refuse(format!(
+            "mandala {mid} has no cell {} — mandala_status shows the tree",
+            parent_addr.0
+        )))
+        .await;
         return Err(());
     };
 
@@ -3295,7 +4355,11 @@ async fn prepare_mandala_cells(
     // more frontier than the geometry holds).
     {
         let wide = tasks.len() > 1 || (join_task.is_some() && tasks.len() > 1);
-        let parent_post = if wide && join_task.is_none() { parent.form.arm_branch() } else { parent.form };
+        let parent_post = if wide && join_task.is_none() {
+            parent.form.arm_branch()
+        } else {
+            parent.form
+        };
         // (1) each child's mint form vs the parent's post-fan form.
         let gate_planned = join_task.is_some() || barrier_arg.is_some();
         for (i, t) in tasks.iter().enumerate() {
@@ -3303,9 +4367,17 @@ async fn prepare_mandala_cells(
             // The bare-gate form consumes the single task as a join; a ring
             // under a one-call diamond hangs off the GATE, not the parent.
             let is_the_gate = gate_planned && join_task.is_none() && i == 0;
-            if is_the_gate { child_form = child_form.arm_join(); }
-            if t.measure.is_some() { child_form = child_form.arm_recur(); }
-            let vs = if gate_planned && !is_the_gate { CellForm::GATE } else { parent_post };
+            if is_the_gate {
+                child_form = child_form.arm_join();
+            }
+            if t.measure.is_some() {
+                child_form = child_form.arm_recur();
+            }
+            let vs = if gate_planned && !is_the_gate {
+                CellForm::GATE
+            } else {
+                parent_post
+            };
             // Free composes; Conditional is a B-over-B property, checked below.
             if mandala::compose(vs, child_form) == mandala::Compose::Forbidden {
                 bus.emit(refuse(format!(
@@ -3319,7 +4391,10 @@ async fn prepare_mandala_cells(
         if let Some(_j) = &join_task {
             let gate_form = CellForm::GATE;
             if mandala::compose(parent_post, gate_form) == mandala::Compose::Forbidden {
-                bus.emit(refuse("composition refused: a join cannot mint under this parent (R-over-R)".into())).await;
+                bus.emit(refuse(
+                    "composition refused: a join cannot mint under this parent (R-over-R)".into(),
+                ))
+                .await;
                 return Err(());
             }
         }
@@ -3345,8 +4420,13 @@ async fn prepare_mandala_cells(
     // The layout: bare gate consumes the single task as the join; the
     // one-call diamond takes the join from `join` and the ring from tasks.
     let bare_gate = join_task.is_none() && barrier_arg.is_some();
-    let gate_task: Option<String> =
-        join_task.or_else(|| if bare_gate { Some(tasks[0].prompt.clone()) } else { None });
+    let gate_task: Option<String> = join_task.or_else(|| {
+        if bare_gate {
+            Some(tasks[0].prompt.clone())
+        } else {
+            None
+        }
+    });
     let ring_tasks: &[TaskSpecItem] = if bare_gate { &[] } else { tasks };
 
     // M2 — remote-body vetting, before any layout math (nothing minted on
@@ -3356,13 +4436,19 @@ async fn prepare_mandala_cells(
     {
         let repo_mandala = m.repo.is_some();
         if bare_gate && tasks[0].node.is_some() {
-            if let Some(msg) = remote_cell_veto(true, tasks[0].measure.is_some(), tasks[0].voucher, repo_mandala) {
+            if let Some(msg) = remote_cell_veto(
+                true,
+                tasks[0].measure.is_some(),
+                tasks[0].voucher,
+                repo_mandala,
+            ) {
                 bus.emit(refuse(msg.into())).await;
                 return Err(());
             }
         }
         for t in ring_tasks.iter().filter(|t| t.node.is_some()) {
-            if let Some(msg) = remote_cell_veto(false, t.measure.is_some(), t.voucher, repo_mandala) {
+            if let Some(msg) = remote_cell_veto(false, t.measure.is_some(), t.voucher, repo_mandala)
+            {
                 bus.emit(refuse(msg.into())).await;
                 return Err(());
             }
@@ -3381,10 +4467,15 @@ async fn prepare_mandala_cells(
     }
 
     let repo = m.repo.as_deref();
-    let mk_prompt = |addr: &Addr, task: &str, extra: &str| format!(
-        "{}\n\nCELL {} — your task within the mandala:\n{}{}",
-        m.invariant.directive_block(), addr.0, task, extra
-    );
+    let mk_prompt = |addr: &Addr, task: &str, extra: &str| {
+        format!(
+            "{}\n\nCELL {} — your task within the mandala:\n{}{}",
+            m.invariant.directive_block(),
+            addr.0,
+            task,
+            extra
+        )
+    };
 
     let mut plans: Vec<CellPlan> = Vec::with_capacity(needed);
     let mut arm_parent_branch = false;
@@ -3409,7 +4500,9 @@ async fn prepare_mandala_cells(
             return Err(());
         }
         let gate_addr = parent_addr.child(ordinal);
-        let timeout = barrier_arg.unwrap_or(DEFAULT_BARRIER_TIMEOUT_S).clamp(60, gate_budget.deadline_s.max(60));
+        let timeout = barrier_arg
+            .unwrap_or(DEFAULT_BARRIER_TIMEOUT_S)
+            .clamp(60, gate_budget.deadline_s.max(60));
         deadline_cap_s = gate_budget.deadline_s;
 
         // The ring under the gate (the one-call diamond): fresh gate, fresh
@@ -3437,13 +4530,19 @@ async fn prepare_mandala_cells(
                     Some(r) if wide => worktree_ritual(r, &addr.branch()),
                     _ => String::new(),
                 };
-                if let Some(m) = &t.measure { extra.push_str(&measure_ritual(m)); }
-                if t.voucher { extra.push_str(&voucher_block(mid, &addr)); }
+                if let Some(m) = &t.measure {
+                    extra.push_str(&measure_ritual(m));
+                }
+                if t.voucher {
+                    extra.push_str(&voucher_block(mid, &addr));
+                }
                 plans.push(CellPlan {
                     prompt: mk_prompt(&addr, &t.prompt, &extra),
-                    addr, budget: ring_budget,
+                    addr,
+                    budget: ring_budget,
                     barrier_timeout_s: None,
-                    measure: t.measure.clone(), voucher: t.voucher,
+                    measure: t.measure.clone(),
+                    voucher: t.voucher,
                     node: t.node.clone(),
                     model: t.model.clone(),
                 });
@@ -3455,21 +4554,42 @@ async fn prepare_mandala_cells(
         // FORGE (lap→verify→lap — it starts lapping, no mint hold), voucher
         // lets it sub-conduct its own ring per lap.
         let (gate_model, gate_measure, gate_voucher) = if bare_gate {
-            (tasks[0].model.clone(), tasks[0].measure.clone(), tasks[0].voucher)
+            (
+                tasks[0].model.clone(),
+                tasks[0].measure.clone(),
+                tasks[0].voucher,
+            )
         } else {
-            (args["model"].as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64).map(str::to_owned), None, false)
+            (
+                args["model"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && s.len() <= 64)
+                    .map(str::to_owned),
+                None,
+                false,
+            )
         };
         let mut gate_extra = gate_note(timeout);
-        if let Some(m) = &gate_measure { gate_extra.push_str(&measure_ritual(m)); }
-        if gate_voucher { gate_extra.push_str(&voucher_block(mid, &gate_addr)); }
-        plans.insert(0, CellPlan {
-            prompt: mk_prompt(&gate_addr, &gtask, &gate_extra),
-            addr: gate_addr, budget: gate_budget,
-            barrier_timeout_s: Some(timeout),
-            measure: gate_measure, voucher: gate_voucher,
-            node: None, // the bindu on the spine — vetted above
-            model: gate_model,
-        });
+        if let Some(m) = &gate_measure {
+            gate_extra.push_str(&measure_ritual(m));
+        }
+        if gate_voucher {
+            gate_extra.push_str(&voucher_block(mid, &gate_addr));
+        }
+        plans.insert(
+            0,
+            CellPlan {
+                prompt: mk_prompt(&gate_addr, &gtask, &gate_extra),
+                addr: gate_addr,
+                budget: gate_budget,
+                barrier_timeout_s: Some(timeout),
+                measure: gate_measure,
+                voucher: gate_voucher,
+                node: None, // the bindu on the spine — vetted above
+                model: gate_model,
+            },
+        );
     } else {
         // A plain ring under the parent (width 1 = the M1a chain, unchanged).
         let ring = parent_addr.depth();
@@ -3497,13 +4617,19 @@ async fn prepare_mandala_cells(
                 Some(r) if wide => worktree_ritual(r, &addr.branch()),
                 _ => String::new(),
             };
-            if let Some(m) = &t.measure { extra.push_str(&measure_ritual(m)); }
-            if t.voucher { extra.push_str(&voucher_block(mid, &addr)); }
+            if let Some(m) = &t.measure {
+                extra.push_str(&measure_ritual(m));
+            }
+            if t.voucher {
+                extra.push_str(&voucher_block(mid, &addr));
+            }
             plans.push(CellPlan {
                 prompt: mk_prompt(&addr, &t.prompt, &extra),
-                addr, budget: child_budget,
+                addr,
+                budget: child_budget,
                 barrier_timeout_s: None,
-                measure: t.measure.clone(), voucher: t.voucher,
+                measure: t.measure.clone(),
+                voucher: t.voucher,
                 node: t.node.clone(),
                 model: t.model.clone(),
             });
@@ -3532,14 +4658,17 @@ fn bind_cells(
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
     cell_by_worker: &mut HashMap<u64, (u64, Addr)>,
     worktrees_dir: &Path,
-    ctx: &CellsCtx, wids: &[u64],
+    ctx: &CellsCtx,
+    wids: &[u64],
 ) {
     let tree_dir = worktrees_dir.join(ctx.mandala.to_string());
     for (plan, wid) in ctx.plans.iter().zip(wids) {
         let mut form = CellForm::SPINE;
         if plan.barrier_timeout_s.is_some() {
             form = form.arm_join();
-            if ctx.arm_gate_branch { form = form.arm_branch(); }
+            if ctx.arm_gate_branch {
+                form = form.arm_branch();
+            }
         }
         if plan.measure.is_some() {
             form = form.arm_recur(); // SPIRAL, or FORGE when J is also armed
@@ -3564,18 +4693,40 @@ fn bind_cells(
         };
         mandala::save_cell(&tree_dir, &cell);
         cell_by_worker.insert(*wid, (ctx.mandala, plan.addr.clone()));
-        trees.entry(ctx.mandala).or_default().insert(cell.addr.0.clone(), cell);
-        eprintln!("[mandala] {} grew cell {} ({}, worker {wid}{})",
-                  ctx.mandala, plan.addr.0, if plan.barrier_timeout_s.is_some() { "gate" } else { "cell" },
-                  plan.node.as_deref().map(|n| format!(" @ {n}")).unwrap_or_default());
+        trees
+            .entry(ctx.mandala)
+            .or_default()
+            .insert(cell.addr.0.clone(), cell);
+        eprintln!(
+            "[mandala] {} grew cell {} ({}, worker {wid}{})",
+            ctx.mandala,
+            plan.addr.0,
+            if plan.barrier_timeout_s.is_some() {
+                "gate"
+            } else {
+                "cell"
+            },
+            plan.node
+                .as_deref()
+                .map(|n| format!(" @ {n}"))
+                .unwrap_or_default()
+        );
     }
     if ctx.arm_parent_branch {
-        if let Some(parent) = trees.get_mut(&ctx.mandala).and_then(|t| t.get_mut(&ctx.parent.0)) {
+        if let Some(parent) = trees
+            .get_mut(&ctx.mandala)
+            .and_then(|t| t.get_mut(&ctx.parent.0))
+        {
             let armed = parent.form.arm_branch();
             if armed != parent.form {
                 parent.form = armed;
                 mandala::save_cell(&tree_dir, parent);
-                eprintln!("[mandala] {} cell {} armed B → {}", ctx.mandala, ctx.parent.0, parent.form.name());
+                eprintln!(
+                    "[mandala] {} cell {} armed B → {}",
+                    ctx.mandala,
+                    ctx.parent.0,
+                    parent.form.name()
+                );
             }
         }
     }
@@ -3587,16 +4738,27 @@ fn sync_cells(
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
     cell_by_worker: &HashMap<u64, (u64, Addr)>,
     workers: &HashMap<u64, Worker>,
-    worktrees_dir: &Path, agents_dir: &Path,
+    worktrees_dir: &Path,
+    agents_dir: &Path,
 ) {
     for (wid, (mid, addr)) in cell_by_worker {
         let Some(w) = workers.get(wid) else { continue };
-        if !is_terminal(w.state) { continue; }
-        let Some(cell) = trees.get_mut(mid).and_then(|t| t.get_mut(&addr.0)) else { continue };
+        if !is_terminal(w.state) {
+            continue;
+        }
+        let Some(cell) = trees.get_mut(mid).and_then(|t| t.get_mut(&addr.0)) else {
+            continue;
+        };
         let state = format!("{:?}", w.state).to_lowercase();
-        if cell.state == state { continue; }
+        if cell.state == state {
+            continue;
+        }
         cell.state = state;
-        cell.evidence = Some(evidence_path(agents_dir, *wid).to_string_lossy().into_owned());
+        cell.evidence = Some(
+            evidence_path(agents_dir, *wid)
+                .to_string_lossy()
+                .into_owned(),
+        );
         mandala::save_cell(&worktrees_dir.join(mid.to_string()), cell);
     }
 }
@@ -3615,9 +4777,15 @@ fn sync_remote_cells(
 ) {
     for (wid, (mid, addr)) in cell_by_worker {
         let Some(r) = remotes.get(wid) else { continue };
-        if !r.is_terminal() { continue; }
-        let Some(cell) = trees.get_mut(mid).and_then(|t| t.get_mut(&addr.0)) else { continue };
-        if cell.state == r.state_raw && cell.evidence == r.evidence { continue; }
+        if !r.is_terminal() {
+            continue;
+        }
+        let Some(cell) = trees.get_mut(mid).and_then(|t| t.get_mut(&addr.0)) else {
+            continue;
+        };
+        if cell.state == r.state_raw && cell.evidence == r.evidence {
+            continue;
+        }
         cell.state = r.state_raw.clone();
         cell.evidence = r.evidence.clone();
         mandala::save_cell(&worktrees_dir.join(mid.to_string()), cell);
@@ -3661,38 +4829,57 @@ fn roll_due_epochs(
         }
         next_epoch.insert(mid, now + EPOCH_PERIOD);
         let open = trees.get(&mid).map(mandala::open_cells).unwrap_or(0);
-        if open == 0 { continue; } // settled trees rest — no epochs, no orbits
-        // This epoch's histogram drains (the census is per-epoch by charter).
-        let census: std::collections::BTreeMap<String, u64> =
-            censuses.remove(&mid).unwrap_or_default().into_iter().collect();
-        let mut ev_digests: Vec<String> = trees.get(&mid).map(|t| {
-            t.values()
-                .filter_map(|c| c.evidence.as_ref())
-                .filter_map(|p| std::fs::read(p).ok())
-                .map(|b| mandala::hex_digest(&b))
-                .collect()
-        }).unwrap_or_default();
+        if open == 0 {
+            continue;
+        } // settled trees rest — no epochs, no orbits
+          // This epoch's histogram drains (the census is per-epoch by charter).
+        let census: std::collections::BTreeMap<String, u64> = censuses
+            .remove(&mid)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let mut ev_digests: Vec<String> = trees
+            .get(&mid)
+            .map(|t| {
+                t.values()
+                    .filter_map(|c| c.evidence.as_ref())
+                    .filter_map(|p| std::fs::read(p).ok())
+                    .map(|b| mandala::hex_digest(&b))
+                    .collect()
+            })
+            .unwrap_or_default();
         // M2: open remote-bodied cells fold their live wire state into the
         // fingerprint — remote work is invisible to the local review census,
         // and without this a hard-working remote ring would read as
         // sameness. Truth-as-last-observed (the polls keep it honest).
-        let remote_states: std::collections::BTreeMap<String, String> = trees.get(&mid).map(|t| {
-            t.values()
-                .filter(|c| c.node.is_some() && mandala::is_open_state(&c.state))
-                .filter_map(|c| c.worker
-                    .and_then(|w| remotes.get(&w))
-                    .map(|r| (c.addr.0.clone(), r.state_raw.clone())))
-                .collect()
-        }).unwrap_or_default();
+        let remote_states: std::collections::BTreeMap<String, String> = trees
+            .get(&mid)
+            .map(|t| {
+                t.values()
+                    .filter(|c| c.node.is_some() && mandala::is_open_state(&c.state))
+                    .filter_map(|c| {
+                        c.worker
+                            .and_then(|w| remotes.get(&w))
+                            .map(|r| (c.addr.0.clone(), r.state_raw.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let m = mandalas.get_mut(&mid).unwrap();
-        let fp = mandala::epoch_fingerprint(&m.invariant.hash, &mut ev_digests, &census, &remote_states);
+        let fp =
+            mandala::epoch_fingerprint(&m.invariant.hash, &mut ev_digests, &census, &remote_states);
         let orbit = mandala::is_orbit(m.last_fingerprint.as_deref(), &fp, open)
             && m.orbit_fingerprint.as_deref() != Some(fp.as_str());
         m.epoch += 1;
         m.last_census = census.clone();
         m.last_fingerprint = Some(fp.clone());
-        eprintln!("[mandala] {mid} epoch {} rolled (fp {}, {} open cells){}",
-                  m.epoch, &fp[..12], open, if orbit { " — ORBIT" } else { "" });
+        eprintln!(
+            "[mandala] {mid} epoch {} rolled (fp {}, {} open cells){}",
+            m.epoch,
+            &fp[..12],
+            open,
+            if orbit { " — ORBIT" } else { "" }
+        );
         // The run's reading → Cerebro (the council-handler idiom: best-effort,
         // spawned — a slow or absent Cerebro never stalls the driver tick).
         let mut reading = serde_json::json!({
@@ -3707,11 +4894,17 @@ fn roll_due_epochs(
         let content = format!("mandala {mid} epoch {} reading: {reading}", m.epoch);
         let p2 = proxy.clone();
         tokio::spawn(async move {
-            if let Err(e) = p2.call("memory_store", serde_json::json!({
-                "content": content,
-                "tags": ["mandala-census", "fabrica"],
-                "agent_id": apexos_core::node_agent_id(),
-            })).await {
+            if let Err(e) = p2
+                .call(
+                    "memory_store",
+                    serde_json::json!({
+                        "content": content,
+                        "tags": ["mandala-census", "fabrica"],
+                        "agent_id": apexos_core::node_agent_id(),
+                    }),
+                )
+                .await
+            {
                 eprintln!("[mandala] census store: {e}");
             }
         });
@@ -3721,9 +4914,13 @@ fn roll_due_epochs(
             let council_id = format!("mnd{mid}e{}", m.epoch);
             m.orbit_council = Some(council_id.clone());
             m.orbit_synthesis = None;
-            let census_line = census.iter()
-                .map(|(k, v)| format!("{k}×{v}")).collect::<Vec<_>>().join(", ");
-            let topic = format!(
+            let census_line = census
+                .iter()
+                .map(|(k, v)| format!("{k}×{v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let topic =
+                format!(
                 "ORBIT on mandala {mid}, epoch {}: two consecutive epochs produced an identical \
                  fingerprint with {open} open cell(s) — the run is circling, not progressing. \
                  OBJECTIVE: {}. REVIEW CENSUS: [{census_line}]. Deliberate ONE next move for the \
@@ -3736,7 +4933,10 @@ fn roll_due_epochs(
                 "council_id": council_id, "topic": topic,
                 "agents": ["VAJRA", "KETHER"], "max_rounds": 2,
             });
-            if council_tx.try_send((SessionId(u64::MAX), ActionId(u64::MAX), args)).is_err() {
+            if council_tx
+                .try_send((SessionId(u64::MAX), ActionId(u64::MAX), args))
+                .is_err()
+            {
                 eprintln!("[mandala] {mid} orbit council not convened (channel busy) — the record still carries the orbit");
             }
         }
@@ -3750,7 +4950,12 @@ fn roll_due_epochs(
 /// The work-order block appended when a barrier opens: every descendant with
 /// its state and evidence path (paths, not payloads — reading them IS the
 /// join), stragglers named honestly. Pure (unit-tested).
-fn barrier_block(tree: &HashMap<String, CellRecord>, gate: &Addr, timed_out: bool, repo: Option<&str>) -> String {
+fn barrier_block(
+    tree: &HashMap<String, CellRecord>,
+    gate: &Addr,
+    timed_out: bool,
+    repo: Option<&str>,
+) -> String {
     let all = mandala::descendants(tree, gate);
     let mut lines = String::new();
     let mut delivered_branches: Vec<String> = Vec::new();
@@ -3761,7 +4966,9 @@ fn barrier_block(tree: &HashMap<String, CellRecord>, gate: &Addr, timed_out: boo
         } else {
             lines.push_str(&format!(
                 "- cell {} [{}]: {}\n",
-                a.0, c.state, c.evidence.as_deref().unwrap_or("no evidence file")
+                a.0,
+                c.state,
+                c.evidence.as_deref().unwrap_or("no evidence file")
             ));
             if c.state == "done" {
                 delivered_branches.push(a.branch());
@@ -3788,9 +4995,15 @@ fn barrier_signals(
     cell_by_worker: &HashMap<u64, (u64, Addr)>,
     wid: u64,
 ) -> (Option<bool>, Option<Duration>) {
-    let Some((mid, addr)) = cell_by_worker.get(&wid) else { return (None, None) };
-    let Some(tree) = trees.get(mid) else { return (None, None) };
-    let Some(cell) = tree.get(&addr.0) else { return (None, None) };
+    let Some((mid, addr)) = cell_by_worker.get(&wid) else {
+        return (None, None);
+    };
+    let Some(tree) = trees.get(mid) else {
+        return (None, None);
+    };
+    let Some(cell) = tree.get(&addr.0) else {
+        return (None, None);
+    };
     let waiting = mandala::open_descendants(tree, addr);
     let has_any = !mandala::descendants(tree, addr).is_empty();
     let settled = waiting.is_empty() && has_any;
@@ -3798,7 +5011,10 @@ fn barrier_signals(
         Some(t) => {
             let due = cell.created_epoch.saturating_add(t);
             let now = epoch_now();
-            (now >= due, Some(Duration::from_secs(due.saturating_sub(now))))
+            (
+                now >= due,
+                Some(Duration::from_secs(due.saturating_sub(now))),
+            )
         }
         None => (false, None),
     };
@@ -3814,29 +5030,41 @@ async fn check_barriers(
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
     cell_by_worker: &HashMap<u64, (u64, Addr)>,
     mandalas: &HashMap<u64, MandalaRecord>,
-    bus: &BusHandle, worktrees_dir: &Path,
+    bus: &BusHandle,
+    worktrees_dir: &Path,
 ) -> bool {
-    let held: Vec<u64> = workers.iter()
+    let held: Vec<u64> = workers
+        .iter()
         .filter(|(_, w)| w.barrier_held && w.state == WorkerState::Queued)
         .map(|(id, _)| *id)
         .collect();
     let mut opened = false;
     for wid in held {
-        let Some((mid, addr)) = cell_by_worker.get(&wid) else { continue };
+        let Some((mid, addr)) = cell_by_worker.get(&wid) else {
+            continue;
+        };
         let (settled, timed_out) = {
             let Some(tree) = trees.get(mid) else { continue };
-            let Some(cell) = tree.get(&addr.0) else { continue };
+            let Some(cell) = tree.get(&addr.0) else {
+                continue;
+            };
             let waiting = mandala::open_descendants(tree, addr);
             let has_any = !mandala::descendants(tree, addr).is_empty();
             let settled = waiting.is_empty() && has_any;
-            let timed_out = cell.barrier_timeout_s
+            let timed_out = cell
+                .barrier_timeout_s
                 .map(|t| epoch_now() >= cell.created_epoch.saturating_add(t))
                 .unwrap_or(false);
             (settled, timed_out)
         };
-        if !(settled || timed_out) { continue; }
+        if !(settled || timed_out) {
+            continue;
+        }
         let repo = mandalas.get(mid).and_then(|m| m.repo.as_deref());
-        let block = trees.get(mid).map(|t| barrier_block(t, addr, timed_out && !settled, repo)).unwrap_or_default();
+        let block = trees
+            .get(mid)
+            .map(|t| barrier_block(t, addr, timed_out && !settled, repo))
+            .unwrap_or_default();
         {
             let w = workers.get_mut(&wid).unwrap();
             w.task.push_str(&block);
@@ -3902,26 +5130,38 @@ fn build_review(
 /// sweep); repeated identical quiet words climb the Fibonacci ladder; a
 /// fresh terminal gets one last look (the Terminal census + reap), then None.
 fn schedule_next_review(
-    w: &mut Worker, posture: Posture, word: &Word,
-    step_timeout: Duration, idle_ttl: Duration,
+    w: &mut Worker,
+    posture: Posture,
+    word: &Word,
+    step_timeout: Duration,
+    idle_ttl: Duration,
     barrier_deadline_in: Option<Duration>,
 ) {
     let now = Instant::now();
     if is_terminal(w.state) {
-        w.next_review = if posture == Posture::Terminal { None } else { Some(now) };
+        w.next_review = if posture == Posture::Terminal {
+            None
+        } else {
+            Some(now)
+        };
         return;
     }
     let key = review::census_key(posture, word);
     let repeated = w.last_review_key.as_deref() == Some(key.as_str());
-    w.review_attempt = if repeated { w.review_attempt.saturating_add(1) } else { 0 };
+    w.review_attempt = if repeated {
+        w.review_attempt.saturating_add(1)
+    } else {
+        0
+    };
     w.last_review_key = Some(key);
     let interval = match posture {
         Posture::Live => REVIEW_PERIOD,
         _ => review::fib_backoff(w.review_attempt, REVIEW_PERIOD),
     };
     let deadline_in = match posture {
-        Posture::Live if w.state == WorkerState::Running =>
-            Some(step_timeout.saturating_sub(w.started.elapsed())),
+        Posture::Live if w.state == WorkerState::Running => {
+            Some(step_timeout.saturating_sub(w.started.elapsed()))
+        }
         Posture::Waiting => Some(idle_ttl.saturating_sub(w.started.elapsed())),
         Posture::BarrierWait => barrier_deadline_in,
         _ => None,
@@ -3937,7 +5177,8 @@ fn schedule_next_review(
 
 /// A mandala may close when every non-root cell is terminal. Pure.
 fn mandala_closable(tree: &HashMap<String, CellRecord>) -> bool {
-    tree.iter().all(|(addr, c)| addr.as_str() == Addr::ROOT || !mandala::is_open_state(&c.state))
+    tree.iter()
+        .all(|(addr, c)| addr.as_str() == Addr::ROOT || !mandala::is_open_state(&c.state))
 }
 
 /// Close: root cell marked done (open_cells reaches 0, honestly), mandala
@@ -3945,7 +5186,8 @@ fn mandala_closable(tree: &HashMap<String, CellRecord>) -> bool {
 fn close_mandala(
     mandalas: &mut HashMap<u64, MandalaRecord>,
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
-    worktrees_dir: &Path, mid: u64,
+    worktrees_dir: &Path,
+    mid: u64,
 ) {
     if let Some(m) = mandalas.get_mut(&mid) {
         m.state = "closed".into();
@@ -3966,9 +5208,11 @@ fn close_mandala(
 fn try_close_for_conductor(
     mandalas: &mut HashMap<u64, MandalaRecord>,
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
-    worktrees_dir: &Path, conductor: u64,
+    worktrees_dir: &Path,
+    conductor: u64,
 ) -> bool {
-    let ids: Vec<u64> = mandalas.values()
+    let ids: Vec<u64> = mandalas
+        .values()
         .filter(|m| m.conductor == conductor && m.state != "closed")
         .filter(|m| trees.get(&m.id).map(mandala_closable).unwrap_or(true))
         .map(|m| m.id)
@@ -3986,36 +5230,60 @@ fn try_close_for_conductor(
 async fn close_mandala_request(
     mandalas: &mut HashMap<u64, MandalaRecord>,
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
-    bus: &BusHandle, worktrees_dir: &Path,
-    call_session: SessionId, call_id: ActionId, args: serde_json::Value,
+    bus: &BusHandle,
+    worktrees_dir: &Path,
+    call_session: SessionId,
+    call_id: ActionId,
+    args: serde_json::Value,
 ) -> bool {
     let refuse = |msg: String| Event::ToolResult {
-        session: call_session, call: call_id,
-        output: ToolOutput { ok: false, content: serde_json::json!(msg) },
+        session: call_session,
+        call: call_id,
+        output: ToolOutput {
+            ok: false,
+            content: serde_json::json!(msg),
+        },
     };
     if apexos_core::is_worker_session(call_session.0) {
-        bus.emit(refuse("workers cannot close mandalas".into())).await;
+        bus.emit(refuse("workers cannot close mandalas".into()))
+            .await;
         return false;
     }
     let Some(mid) = args["mandala"].as_u64() else {
-        bus.emit(refuse("mandala id is required — mandala_status lists them".into())).await;
+        bus.emit(refuse(
+            "mandala id is required — mandala_status lists them".into(),
+        ))
+        .await;
         return false;
     };
     let Some(m) = mandalas.get(&mid) else {
-        bus.emit(refuse(format!("no mandala {mid} — mandala_status lists them"))).await;
+        bus.emit(refuse(format!(
+            "no mandala {mid} — mandala_status lists them"
+        )))
+        .await;
         return false;
     };
     if m.state == "closed" {
-        bus.emit(Event::ToolResult { session: call_session, call: call_id,
-            output: ToolOutput { ok: true, content: serde_json::json!({
-                "mandala": mid, "status": "closed", "already": true }) } }).await;
+        bus.emit(Event::ToolResult {
+            session: call_session,
+            call: call_id,
+            output: ToolOutput {
+                ok: true,
+                content: serde_json::json!({
+                "mandala": mid, "status": "closed", "already": true }),
+            },
+        })
+        .await;
         return false;
     }
-    let mut open: Vec<String> = trees.get(&mid)
-        .map(|t| t.iter()
-            .filter(|(a, c)| a.as_str() != Addr::ROOT && mandala::is_open_state(&c.state))
-            .map(|(a, _)| a.clone())
-            .collect())
+    let mut open: Vec<String> = trees
+        .get(&mid)
+        .map(|t| {
+            t.iter()
+                .filter(|(a, c)| a.as_str() != Addr::ROOT && mandala::is_open_state(&c.state))
+                .map(|(a, _)| a.clone())
+                .collect()
+        })
         .unwrap_or_default();
     if !open.is_empty() {
         open.sort();
@@ -4026,10 +5294,17 @@ async fn close_mandala_request(
         return false;
     }
     close_mandala(mandalas, trees, worktrees_dir, mid);
-    bus.emit(Event::ToolResult { session: call_session, call: call_id,
-        output: ToolOutput { ok: true, content: serde_json::json!({
+    bus.emit(Event::ToolResult {
+        session: call_session,
+        call: call_id,
+        output: ToolOutput {
+            ok: true,
+            content: serde_json::json!({
             "mandala": mid, "status": "closed",
-            "note": "root marked done; the tree stays browsable via mandala_status" }) } }).await;
+            "note": "root marked done; the tree stays browsable via mandala_status" }),
+        },
+    })
+    .await;
     true
 }
 
@@ -4041,36 +5316,78 @@ async fn close_mandala_request(
 async fn create_mandala(
     mandalas: &mut HashMap<u64, MandalaRecord>,
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
-    bus: &BusHandle, worktrees_dir: &Path, workspace: &Path, next_mandala_id: &mut u64,
-    call_session: SessionId, call_id: ActionId, args: serde_json::Value,
+    bus: &BusHandle,
+    worktrees_dir: &Path,
+    workspace: &Path,
+    next_mandala_id: &mut u64,
+    call_session: SessionId,
+    call_id: ActionId,
+    args: serde_json::Value,
 ) {
     let refuse = |msg: &str| Event::ToolResult {
-        session: call_session, call: call_id,
-        output: ToolOutput { ok: false, content: serde_json::json!(msg) },
+        session: call_session,
+        call: call_id,
+        output: ToolOutput {
+            ok: false,
+            content: serde_json::json!(msg),
+        },
     };
-    let (objective, done_when, verify) = match (args["objective"].as_str(), args["done_when"].as_str(), args["verify"].as_str()) {
-        (Some(o), Some(d), Some(v)) if !o.trim().is_empty() && !d.trim().is_empty() && !v.trim().is_empty() =>
-            (o.trim(), d.trim(), v.trim()),
-        _ => { bus.emit(refuse("objective, done_when and verify are all required — the invariant is written once and never paraphrased")).await; return; }
+    let (objective, done_when, verify) = match (
+        args["objective"].as_str(),
+        args["done_when"].as_str(),
+        args["verify"].as_str(),
+    ) {
+        (Some(o), Some(d), Some(v))
+            if !o.trim().is_empty() && !d.trim().is_empty() && !v.trim().is_empty() =>
+        {
+            (o.trim(), d.trim(), v.trim())
+        }
+        _ => {
+            bus.emit(refuse("objective, done_when and verify are all required — the invariant is written once and never paraphrased")).await;
+            return;
+        }
     };
     if apexos_core::is_worker_session(call_session.0) {
-        bus.emit(refuse("workers cannot open mandalas (sub-conducting arrives with M1c vouchers)")).await;
+        bus.emit(refuse(
+            "workers cannot open mandalas (sub-conducting arrives with M1c vouchers)",
+        ))
+        .await;
         return;
     }
     let lattice = match args["lattice"].as_str() {
         None => Lattice::Spine,
         Some(s) => match Lattice::parse(s) {
             Some(l) => l,
-            None => { bus.emit(refuse("unknown lattice — spine, quad, fan, spiral or funnel")).await; return; }
+            None => {
+                bus.emit(refuse(
+                    "unknown lattice — spine, quad, fan, spiral or funnel",
+                ))
+                .await;
+                return;
+            }
         },
     };
     // The repo declaration is confined like every workspace path — a code
     // mandala's cells work inside the agent's own tree, nowhere else.
-    let repo = match args["repo"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    let repo = match args["repo"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         None => None,
         Some(r) => {
-            let requested = if Path::new(r).is_absolute() { PathBuf::from(r) } else { workspace.join(r) };
-            match apexos_confine::confine_fs(&requested, apexos_confine::Access::Read, workspace, &[], |_| false) {
+            let requested = if Path::new(r).is_absolute() {
+                PathBuf::from(r)
+            } else {
+                workspace.join(r)
+            };
+            match apexos_confine::confine_fs(
+                &requested,
+                apexos_confine::Access::Read,
+                workspace,
+                &[],
+                |_| false,
+            ) {
                 Ok(canon) => Some(canon.to_string_lossy().into_owned()),
                 Err(_) => {
                     bus.emit(refuse("repo must be an existing directory inside the agent workspace (e.g. code/myproject)")).await;
@@ -4080,10 +5397,19 @@ async fn create_mandala(
         }
     };
     let budget = BudgetVec {
-        depth: args["depth"].as_u64().map(|n| (n as u8).clamp(1, mandala::DEPTH_CEIL)).unwrap_or(mandala::DEPTH_CEIL),
+        depth: args["depth"]
+            .as_u64()
+            .map(|n| (n as u8).clamp(1, mandala::DEPTH_CEIL))
+            .unwrap_or(mandala::DEPTH_CEIL),
         cells: mandala::CELLS_CEIL,
-        steps: args["steps"].as_u64().map(|n| (n as u16).clamp(1, 512)).unwrap_or(32),
-        deadline_s: args["deadline_s"].as_u64().map(|n| n.clamp(300, 604_800)).unwrap_or(86_400),
+        steps: args["steps"]
+            .as_u64()
+            .map(|n| (n as u16).clamp(1, 512))
+            .unwrap_or(32),
+        deadline_s: args["deadline_s"]
+            .as_u64()
+            .map(|n| n.clamp(300, 604_800))
+            .unwrap_or(86_400),
     };
     let id = *next_mandala_id;
     *next_mandala_id += 1;
@@ -4107,15 +5433,31 @@ async fn create_mandala(
         node: None,
     };
     mandala::save_cell(&worktrees_dir.join(id.to_string()), &root);
-    trees.entry(id).or_default().insert(root.addr.0.clone(), root);
+    trees
+        .entry(id)
+        .or_default()
+        .insert(root.addr.0.clone(), root);
     let hash = invariant.hash.clone();
-    mandalas.insert(id, MandalaRecord {
-        id, conductor: call_session.0, lattice, budget, invariant, state: "open".into(),
-        repo: repo.clone(), created_epoch: epoch_now(),
-        epoch: 0, last_fingerprint: None,
-        last_census: std::collections::BTreeMap::new(), orbits: 0,
-        orbit_fingerprint: None, orbit_council: None, orbit_synthesis: None,
-    });
+    mandalas.insert(
+        id,
+        MandalaRecord {
+            id,
+            conductor: call_session.0,
+            lattice,
+            budget,
+            invariant,
+            state: "open".into(),
+            repo: repo.clone(),
+            created_epoch: epoch_now(),
+            epoch: 0,
+            last_fingerprint: None,
+            last_census: std::collections::BTreeMap::new(),
+            orbits: 0,
+            orbit_fingerprint: None,
+            orbit_council: None,
+            orbit_synthesis: None,
+        },
+    );
     let mut content = serde_json::json!({
         "mandala": id, "root": Addr::ROOT, "lattice": format!("{lattice:?}").to_lowercase(),
         "invariant_hash": hash,
@@ -4123,12 +5465,21 @@ async fn create_mandala(
         "status": "open",
         "next": "grow with task_fanout{mandala, parent_cell?, tasks:[…]} — add join:\"…\" for a gated ring (the one-call diamond); close with mandala_close when settled",
     });
-    if let Some(r) = &repo { content["repo"] = serde_json::json!(r); }
-    bus.emit(Event::ToolResult { session: call_session, call: call_id,
-        output: ToolOutput { ok: true, content } }).await;
-    eprintln!("[mandala] {id} opened by session {} ({lattice:?}, depth {}{})",
-              call_session.0, budget.depth,
-              if repo.is_some() { ", code regime" } else { "" });
+    if let Some(r) = &repo {
+        content["repo"] = serde_json::json!(r);
+    }
+    bus.emit(Event::ToolResult {
+        session: call_session,
+        call: call_id,
+        output: ToolOutput { ok: true, content },
+    })
+    .await;
+    eprintln!(
+        "[mandala] {id} opened by session {} ({lattice:?}, depth {}{})",
+        call_session.0,
+        budget.depth,
+        if repo.is_some() { ", code regime" } else { "" }
+    );
 }
 
 /// mandala_status: the tree as data — addresses, forms, states, workers,
@@ -4140,7 +5491,9 @@ async fn handle_mandala_status(
     trees: &HashMap<u64, HashMap<String, CellRecord>>,
     remotes: &HashMap<u64, RemoteWorker>,
     censuses: &HashMap<u64, HashMap<String, u64>>,
-    bus: &BusHandle, call_session: SessionId, call_id: ActionId,
+    bus: &BusHandle,
+    call_session: SessionId,
+    call_id: ActionId,
 ) {
     let render = |m: &MandalaRecord| {
         let tree = trees.get(&m.id).cloned().unwrap_or_default();
@@ -4182,7 +5535,9 @@ async fn handle_mandala_status(
                 cell
             }).collect::<Vec<_>>(),
         });
-        if let Some(r) = &m.repo { out["repo"] = serde_json::json!(r); }
+        if let Some(r) = &m.repo {
+            out["repo"] = serde_json::json!(r);
+        }
         if let Some(census) = censuses.get(&m.id) {
             // Sorted for stable output — the census key is "<posture>:<PBV DCH bits>".
             let sorted: std::collections::BTreeMap<&String, &u64> = census.iter().collect();
@@ -4201,8 +5556,12 @@ async fn handle_mandala_status(
         }
         if m.orbits > 0 {
             out["orbits"] = serde_json::json!(m.orbits);
-            if let Some(c) = &m.orbit_council { out["orbit_council"] = serde_json::json!(c); }
-            if let Some(s) = &m.orbit_synthesis { out["orbit_synthesis"] = serde_json::json!(s); }
+            if let Some(c) = &m.orbit_council {
+                out["orbit_council"] = serde_json::json!(c);
+            }
+            if let Some(s) = &m.orbit_synthesis {
+                out["orbit_synthesis"] = serde_json::json!(s);
+            }
         }
         out
     };
@@ -4211,8 +5570,12 @@ async fn handle_mandala_status(
         ms.sort_by_key(|m| m.id);
         serde_json::json!({ "mandalas": ms.iter().map(|m| render(m)).collect::<Vec<_>>(), "count": ms.len() })
     };
-    bus.emit(Event::ToolResult { session: call_session, call: call_id,
-        output: ToolOutput { ok: true, content } }).await;
+    bus.emit(Event::ToolResult {
+        session: call_session,
+        call: call_id,
+        output: ToolOutput { ok: true, content },
+    })
+    .await;
 }
 
 /// Boot: reload mandalas.json + every tree dir (THE FILESYSTEM IS THE TREE —
@@ -4222,7 +5585,9 @@ fn reload_mandalas(
     mandalas: &mut HashMap<u64, MandalaRecord>,
     trees: &mut HashMap<u64, HashMap<String, CellRecord>>,
     cell_by_worker: &mut HashMap<u64, (u64, Addr)>,
-    mandalas_path: &Path, worktrees_dir: &Path, next_mandala_id: &mut u64,
+    mandalas_path: &Path,
+    worktrees_dir: &Path,
+    next_mandala_id: &mut u64,
 ) {
     *mandalas = mandala::load_mandalas(mandalas_path);
     let ids: Vec<u64> = mandalas.keys().copied().collect();
@@ -4233,7 +5598,10 @@ fn reload_mandalas(
         for cell in tree.values() {
             if let Some(rep) = &cell.reparented_to {
                 mandala::save_cell(&tree_dir, cell);
-                eprintln!("[mandala] {} cell {} reparented to {}", id, cell.addr.0, rep.0);
+                eprintln!(
+                    "[mandala] {} cell {} reparented to {}",
+                    id, cell.addr.0, rep.0
+                );
             }
             if let Some(w) = cell.worker {
                 cell_by_worker.insert(w, (id, cell.addr.clone()));
@@ -4246,7 +5614,11 @@ fn reload_mandalas(
         trees.insert(id, tree);
     }
     if !mandalas.is_empty() {
-        eprintln!("[mandala] reloaded {} mandala(s) from {}", mandalas.len(), mandalas_path.display());
+        eprintln!(
+            "[mandala] reloaded {} mandala(s) from {}",
+            mandalas.len(),
+            mandalas_path.display()
+        );
     }
 }
 
@@ -4256,10 +5628,10 @@ mod tests {
 
     #[test]
     fn cap_env_wins_and_floors_at_one() {
-        assert_eq!(worker_cap_from_env(Some("6"), "micro"), 6);    // valid env wins over tier
-        assert_eq!(worker_cap_from_env(Some("0"), "pro"), 8);      // below floor → tier default
+        assert_eq!(worker_cap_from_env(Some("6"), "micro"), 6); // valid env wins over tier
+        assert_eq!(worker_cap_from_env(Some("0"), "pro"), 8); // below floor → tier default
         assert_eq!(worker_cap_from_env(Some("oops"), "standard"), 4); // unparseable → tier default
-        assert_eq!(worker_cap_from_env(Some("1"), "pro"), 1);      // explicit floor honored
+        assert_eq!(worker_cap_from_env(Some("1"), "pro"), 1); // explicit floor honored
     }
 
     #[test]
@@ -4277,7 +5649,7 @@ mod tests {
     fn step_timeout_clamps_and_defaults() {
         assert_eq!(parse_step_timeout(None), STEP_TIMEOUT);
         assert_eq!(parse_step_timeout(Some("nope")), STEP_TIMEOUT);
-        assert_eq!(parse_step_timeout(Some("5")), STEP_TIMEOUT);   // below the 30s floor
+        assert_eq!(parse_step_timeout(Some("5")), STEP_TIMEOUT); // below the 30s floor
         assert_eq!(parse_step_timeout(Some("120")), Duration::from_secs(120));
     }
 
@@ -4302,16 +5674,17 @@ mod tests {
         // M1c knobs parse per task.
         let r = parse_tasks(&serde_json::json!({ "tasks": [
             { "prompt": "shrink the count", "measure": "grep -rc TODO src", "voucher": true }
-        ] })).unwrap();
+        ] }))
+        .unwrap();
         assert_eq!(r[0].measure.as_deref(), Some("grep -rc TODO src"));
         assert!(r[0].voucher);
     }
 
     #[test]
     fn parse_tasks_rejects_empty_missing_and_oversized() {
-        assert!(parse_tasks(&serde_json::json!({})).is_err());                       // no array
-        assert!(parse_tasks(&serde_json::json!({ "tasks": [] })).is_err());          // empty
-        assert!(parse_tasks(&serde_json::json!({ "tasks": ["ok", ""] })).is_err());  // blank item
+        assert!(parse_tasks(&serde_json::json!({})).is_err()); // no array
+        assert!(parse_tasks(&serde_json::json!({ "tasks": [] })).is_err()); // empty
+        assert!(parse_tasks(&serde_json::json!({ "tasks": ["ok", ""] })).is_err()); // blank item
         assert!(parse_tasks(&serde_json::json!({ "tasks": [{"note": "no prompt"}] })).is_err());
         let too_many: Vec<&str> = vec!["t"; MAX_BATCH_TASKS + 1];
         assert!(parse_tasks(&serde_json::json!({ "tasks": too_many })).is_err());
@@ -4321,23 +5694,47 @@ mod tests {
     fn restart_parks_every_non_terminal_state() {
         // The W1a restart contract: Running → Parked, and nothing auto-runs —
         // Queued/Idle/Blocked park too. Terminal states pass through untouched.
-        for s in [WorkerState::Queued, WorkerState::Running, WorkerState::Idle,
-                  WorkerState::Parked, WorkerState::Blocked] {
+        for s in [
+            WorkerState::Queued,
+            WorkerState::Running,
+            WorkerState::Idle,
+            WorkerState::Parked,
+            WorkerState::Blocked,
+        ] {
             assert_eq!(parked_form(s), WorkerState::Parked, "{s:?} must park");
         }
-        for s in [WorkerState::Done, WorkerState::Failed, WorkerState::Cancelled] {
+        for s in [
+            WorkerState::Done,
+            WorkerState::Failed,
+            WorkerState::Cancelled,
+        ] {
             assert_eq!(parked_form(s), s, "{s:?} is terminal");
         }
     }
 
     fn mk(state: WorkerState) -> Worker {
-        Worker { batch: 1, parent: 0, session: apexos_core::WORKER_SESSION_BASE,
-                 task: "t".into(), state, step: 1, summary: None,
-                 artifacts: Vec::new(), episode: None,
-                 started: Instant::now(), pending: None, turn_inflight: false,
-                 yolo: false, model: None, errored: false, step_ceiling: 0,
-                 barrier_held: false, next_review: None,
-                 last_review_key: None, review_attempt: 0 }
+        Worker {
+            batch: 1,
+            parent: 0,
+            session: apexos_core::WORKER_SESSION_BASE,
+            task: "t".into(),
+            state,
+            step: 1,
+            summary: None,
+            artifacts: Vec::new(),
+            episode: None,
+            started: Instant::now(),
+            pending: None,
+            turn_inflight: false,
+            yolo: false,
+            model: None,
+            errored: false,
+            step_ceiling: 0,
+            barrier_held: false,
+            next_review: None,
+            last_review_key: None,
+            review_attempt: 0,
+        }
     }
 
     #[test]
@@ -4347,8 +5744,14 @@ mod tests {
         // thermal budget is RUNNING residency (docs/fabrica.md).
         let mut m = HashMap::new();
         m.insert(1, mk(WorkerState::Running));
-        m.insert(2, Worker { turn_inflight: true, ..mk(WorkerState::Blocked) });  // approval wait
-        m.insert(3, mk(WorkerState::Blocked));                                   // verdict-blocked
+        m.insert(
+            2,
+            Worker {
+                turn_inflight: true,
+                ..mk(WorkerState::Blocked)
+            },
+        ); // approval wait
+        m.insert(3, mk(WorkerState::Blocked)); // verdict-blocked
         m.insert(4, mk(WorkerState::Idle));
         m.insert(5, mk(WorkerState::Queued));
         m.insert(6, mk(WorkerState::Parked));
@@ -4369,13 +5772,22 @@ mod tests {
     #[test]
     fn persisted_worker_round_trips_json() {
         let pw = PersistedWorker {
-            id: 7, batch: 2, parent: 3, session: apexos_core::WORKER_SESSION_BASE + 6,
-            task: "refactor the parser".into(), state: WorkerState::Running,
-            step: 3, summary: Some("parser refactored".into()),
-            artifacts: vec!["out/parser.rs".into()], episode: Some("ep_x".into()),
-            yolo: true, model: Some("claude-haiku-4-5".into()), step_ceiling: 8,
+            id: 7,
+            batch: 2,
+            parent: 3,
+            session: apexos_core::WORKER_SESSION_BASE + 6,
+            task: "refactor the parser".into(),
+            state: WorkerState::Running,
+            step: 3,
+            summary: Some("parser refactored".into()),
+            artifacts: vec!["out/parser.rs".into()],
+            episode: Some("ep_x".into()),
+            yolo: true,
+            model: Some("claude-haiku-4-5".into()),
+            step_ceiling: 8,
         };
-        let back: PersistedWorker = serde_json::from_str(&serde_json::to_string(&pw).unwrap()).unwrap();
+        let back: PersistedWorker =
+            serde_json::from_str(&serde_json::to_string(&pw).unwrap()).unwrap();
         assert_eq!(back.id, 7);
         assert_eq!(back.batch, 2);
         assert_eq!(back.session, apexos_core::WORKER_SESSION_BASE + 6);
@@ -4403,7 +5815,10 @@ mod tests {
         assert!(pw.episode.is_none());
         assert!(!pw.yolo);
         assert!(pw.model.is_none());
-        assert_eq!(pw.step_ceiling, 0, "pre-M1c workers fall back to the env global");
+        assert_eq!(
+            pw.step_ceiling, 0,
+            "pre-M1c workers fall back to the env global"
+        );
     }
 
     #[test]
@@ -4414,12 +5829,26 @@ mod tests {
         let wpath = dir.join("workers.json");
         let bpath = dir.join("batches.json");
         let mut workers = HashMap::new();
-        workers.insert(3, Worker { batch: 9, parent: 4, ..mk(WorkerState::Queued) });
+        workers.insert(
+            3,
+            Worker {
+                batch: 9,
+                parent: 4,
+                ..mk(WorkerState::Queued)
+            },
+        );
         let mut batches = HashMap::new();
-        batches.insert(9, BatchMeta {
-            parent: 4, created_epoch: 100, deadline_s: 3600, reported: false,
-            inline_ack: None, origin: None,
-        });
+        batches.insert(
+            9,
+            BatchMeta {
+                parent: 4,
+                created_epoch: 100,
+                deadline_s: 3600,
+                reported: false,
+                inline_ack: None,
+                origin: None,
+            },
+        );
         let mut seq = 0;
         persist_worker_txn(&workers, &batches, &wpath, &bpath, &mut seq).unwrap();
         assert_eq!(seq, 1);
@@ -4438,11 +5867,18 @@ mod tests {
 
     #[test]
     fn persist_worker_txn_fails_when_parent_is_not_a_dir() {
-        let blocked = std::env::temp_dir().join(format!("apexos-wtxn-nodir-{}", std::process::id()));
+        let blocked =
+            std::env::temp_dir().join(format!("apexos-wtxn-nodir-{}", std::process::id()));
         std::fs::write(&blocked, b"not a directory").unwrap();
         let wpath = blocked.join("workers.json");
         let mut seq = 0;
-        let err = persist_worker_txn(&HashMap::new(), &HashMap::new(), &wpath, &blocked.join("batches.json"), &mut seq);
+        let err = persist_worker_txn(
+            &HashMap::new(),
+            &HashMap::new(),
+            &wpath,
+            &blocked.join("batches.json"),
+            &mut seq,
+        );
         assert!(err.is_err(), "must surface the write failure, got {err:?}");
         let _ = std::fs::remove_file(&blocked);
     }
@@ -4450,23 +5886,45 @@ mod tests {
     #[test]
     fn reconcile_synthesizes_batch_for_orphan_workers() {
         let mut workers = HashMap::new();
-        workers.insert(1, Worker { batch: 42, parent: 7, ..mk(WorkerState::Parked) });
+        workers.insert(
+            1,
+            Worker {
+                batch: 42,
+                parent: 7,
+                ..mk(WorkerState::Parked)
+            },
+        );
         let mut batches = HashMap::new();
         assert_eq!(reconcile_batches(&workers, &mut batches), 1);
         let b = batches.get(&42).expect("synthesized");
         assert_eq!(b.parent, 7);
-        assert!(!b.reported, "non-terminal orphan must still be able to report");
+        assert!(
+            !b.reported,
+            "non-terminal orphan must still be able to report"
+        );
         assert_eq!(reconcile_batches(&workers, &mut batches), 0, "idempotent");
     }
 
     #[test]
     fn charter_and_directives_carry_the_contract() {
         let sys = worker_system("APEX");
-        assert!(sys.contains("worker_report"), "the verdict tool must ride the charter");
-        assert!(sys.contains("depth-1"), "the no-fanout law must ride the charter");
-        assert!(sys.contains("VOUCHER"), "the sub-conduction exception must be named (M1c)");
+        assert!(
+            sys.contains("worker_report"),
+            "the verdict tool must ride the charter"
+        );
+        assert!(
+            sys.contains("depth-1"),
+            "the no-fanout law must ride the charter"
+        );
+        assert!(
+            sys.contains("VOUCHER"),
+            "the sub-conduction exception must be named (M1c)"
+        );
         assert!(sys.contains("Skip orientation"));
-        assert!(sys.contains("final text"), "the no-report fallback must be named");
+        assert!(
+            sys.contains("final text"),
+            "the no-report fallback must be named"
+        );
         assert!(
             sys.contains("MECHANICAL RULE") && sys.contains("artifacts:"),
             "the artifacts demand must be mechanical, not a request (W2 field lesson)"
@@ -4487,24 +5945,53 @@ mod tests {
 
     #[test]
     fn parse_verdict_maps_status_and_carries_measures() {
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"done","summary":"shipped","artifacts":["a.md"]})),
-                         Verdict::Done { summary, artifacts, measure: None } if summary == "shipped" && artifacts == vec!["a.md"]));
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"blocked","reason":"no key"})),
-                         Verdict::Blocked(r) if r == "no key"));
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"yield"})), Verdict::Yield));
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"continue","next":"tests"})),
-                         Verdict::Continue { steer: Some(s), measure: None } if s == "tests"));
+        assert!(
+            matches!(parse_verdict(&serde_json::json!({"status":"done","summary":"shipped","artifacts":["a.md"]})),
+                         Verdict::Done { summary, artifacts, measure: None } if summary == "shipped" && artifacts == vec!["a.md"])
+        );
+        assert!(
+            matches!(parse_verdict(&serde_json::json!({"status":"blocked","reason":"no key"})),
+                         Verdict::Blocked(r) if r == "no key")
+        );
+        assert!(matches!(
+            parse_verdict(&serde_json::json!({"status":"yield"})),
+            Verdict::Yield
+        ));
+        assert!(
+            matches!(parse_verdict(&serde_json::json!({"status":"continue","next":"tests"})),
+                         Verdict::Continue { steer: Some(s), measure: None } if s == "tests")
+        );
         // Absent/unknown status defaults to continue (the goal_step convention).
-        assert!(matches!(parse_verdict(&serde_json::json!({})), Verdict::Continue { steer: None, measure: None }));
+        assert!(matches!(
+            parse_verdict(&serde_json::json!({})),
+            Verdict::Continue {
+                steer: None,
+                measure: None
+            }
+        ));
         // The measure rides continue and done; junk reads as absent (lenient).
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"continue","measure": 7})),
-                         Verdict::Continue { measure: Some(7), .. }));
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"done","summary":"s","measure": 0})),
-                         Verdict::Done { measure: Some(0), .. }));
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"continue","measure": -3})),
-                         Verdict::Continue { measure: None, .. }));
-        assert!(matches!(parse_verdict(&serde_json::json!({"status":"continue","measure": "many"})),
-                         Verdict::Continue { measure: None, .. }));
+        assert!(matches!(
+            parse_verdict(&serde_json::json!({"status":"continue","measure": 7})),
+            Verdict::Continue {
+                measure: Some(7),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_verdict(&serde_json::json!({"status":"done","summary":"s","measure": 0})),
+            Verdict::Done {
+                measure: Some(0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse_verdict(&serde_json::json!({"status":"continue","measure": -3})),
+            Verdict::Continue { measure: None, .. }
+        ));
+        assert!(matches!(
+            parse_verdict(&serde_json::json!({"status":"continue","measure": "many"})),
+            Verdict::Continue { measure: None, .. }
+        ));
     }
 
     #[test]
@@ -4520,15 +6007,30 @@ mod tests {
     fn inline_bounds_are_hard() {
         assert!(INLINE_MAX_TASKS <= 4);
         assert!(INLINE_DEADLINE_CEIL_S <= 240);
-        assert!(PB1_SPAWN_THRESHOLD >= 3, "the breaker is soft and late, never eager");
+        assert!(
+            PB1_SPAWN_THRESHOLD >= 3,
+            "the breaker is soft and late, never eager"
+        );
     }
 
     #[test]
     fn batch_deadline_clamps_and_defaults() {
-        assert_eq!(parse_batch_deadline(&serde_json::json!({})), DEFAULT_BATCH_DEADLINE_S);
-        assert_eq!(parse_batch_deadline(&serde_json::json!({"batch_deadline_s": 5})), 60);
-        assert_eq!(parse_batch_deadline(&serde_json::json!({"batch_deadline_s": 999_999})), 86_400);
-        assert_eq!(parse_batch_deadline(&serde_json::json!({"batch_deadline_s": 300})), 300);
+        assert_eq!(
+            parse_batch_deadline(&serde_json::json!({})),
+            DEFAULT_BATCH_DEADLINE_S
+        );
+        assert_eq!(
+            parse_batch_deadline(&serde_json::json!({"batch_deadline_s": 5})),
+            60
+        );
+        assert_eq!(
+            parse_batch_deadline(&serde_json::json!({"batch_deadline_s": 999_999})),
+            86_400
+        );
+        assert_eq!(
+            parse_batch_deadline(&serde_json::json!({"batch_deadline_s": 300})),
+            300
+        );
     }
 
     #[test]
@@ -4550,10 +6052,34 @@ mod tests {
     fn batch_rows_are_pointers_with_straggler_marks() {
         let agents = Path::new("/var/lib/agentd/events/agents");
         let mut m = HashMap::new();
-        m.insert(1, Worker { batch: 7, ..mk(WorkerState::Done) });
-        m.insert(2, Worker { batch: 7, ..mk(WorkerState::Failed) });
-        m.insert(3, Worker { batch: 7, ..mk(WorkerState::Parked) });   // straggler
-        m.insert(4, Worker { batch: 8, ..mk(WorkerState::Running) });  // other batch
+        m.insert(
+            1,
+            Worker {
+                batch: 7,
+                ..mk(WorkerState::Done)
+            },
+        );
+        m.insert(
+            2,
+            Worker {
+                batch: 7,
+                ..mk(WorkerState::Failed)
+            },
+        );
+        m.insert(
+            3,
+            Worker {
+                batch: 7,
+                ..mk(WorkerState::Parked)
+            },
+        ); // straggler
+        m.insert(
+            4,
+            Worker {
+                batch: 8,
+                ..mk(WorkerState::Running)
+            },
+        ); // other batch
         let rows = batch_rows(&m, &HashMap::new(), 7, agents);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].worker, WorkerId(1));
@@ -4561,15 +6087,26 @@ mod tests {
         assert!(!rows[0].timed_out);
         assert!(rows[1].evidence.ends_with("agents/2.json"));
         assert!(rows[2].timed_out, "non-terminal at report time = timed_out");
-        assert!(rows[2].evidence.is_empty(), "no evidence file for a straggler");
+        assert!(
+            rows[2].evidence.is_empty(),
+            "no evidence file for a straggler"
+        );
     }
 
     fn mk_remote(batch: u64, node: &str, state: &str) -> RemoteWorker {
         RemoteWorker {
-            batch, parent: 42, node: node.into(), task: "remote task".into(),
-            model: None, remote_batch: Some(3), remote_worker: Some(11),
+            batch,
+            parent: 42,
+            node: node.into(),
+            task: "remote task".into(),
+            model: None,
+            remote_batch: Some(3),
+            remote_worker: Some(11),
             remote_session: Some(apexos_core::WORKER_SESSION_BASE),
-            state_raw: state.into(), summary: None, evidence: None, assigned_epoch: 0,
+            state_raw: state.into(),
+            summary: None,
+            evidence: None,
+            assigned_epoch: 0,
         }
     }
 
@@ -4579,22 +6116,37 @@ mod tests {
         // mirrors (node Some, MIRROR evidence path, tolerant state mapping).
         let agents = Path::new("/var/lib/agentd/events/agents");
         let mut locals = HashMap::new();
-        locals.insert(1, Worker { batch: 7, ..mk(WorkerState::Done) });
+        locals.insert(
+            1,
+            Worker {
+                batch: 7,
+                ..mk(WorkerState::Done)
+            },
+        );
         let mut remotes = HashMap::new();
-        remotes.insert(2, RemoteWorker {
-            evidence: Some("/var/lib/agentd/events/agents/2.json".into()),
-            ..mk_remote(7, "apex-3", "done")
-        });
-        remotes.insert(3, mk_remote(7, "apex-3", "running"));            // straggler
-        remotes.insert(4, mk_remote(7, "tvpi", "hibernating"));          // unknown state (newer peer)
-        remotes.insert(9, mk_remote(8, "apex-3", "done"));               // other batch
+        remotes.insert(
+            2,
+            RemoteWorker {
+                evidence: Some("/var/lib/agentd/events/agents/2.json".into()),
+                ..mk_remote(7, "apex-3", "done")
+            },
+        );
+        remotes.insert(3, mk_remote(7, "apex-3", "running")); // straggler
+        remotes.insert(4, mk_remote(7, "tvpi", "hibernating")); // unknown state (newer peer)
+        remotes.insert(9, mk_remote(8, "apex-3", "done")); // other batch
         let rows = batch_rows(&locals, &remotes, 7, agents);
         assert_eq!(rows.len(), 4);
         assert!(rows[0].node.is_none(), "local rows carry no node");
         assert_eq!(rows[1].node.as_deref(), Some("apex-3"));
-        assert_eq!(rows[1].evidence, "/var/lib/agentd/events/agents/2.json", "the MIRROR path rides the row");
+        assert_eq!(
+            rows[1].evidence, "/var/lib/agentd/events/agents/2.json",
+            "the MIRROR path rides the row"
+        );
         assert!(!rows[1].timed_out);
-        assert!(rows[2].timed_out, "non-terminal remote at report time = timed_out");
+        assert!(
+            rows[2].timed_out,
+            "non-terminal remote at report time = timed_out"
+        );
         assert!(rows[2].evidence.is_empty());
         // The version-skew law: an unknown state is non-terminal (timed_out
         // carries the truth) and maps to the bounded typed fallback.
@@ -4610,16 +6162,36 @@ mod tests {
         // live ones. Missing files read None, never a panic.
         let agents = Path::new("/nonexistent/agents-dir");
         let mut m = HashMap::new();
-        m.insert(1, Worker { batch: 7, summary: Some("shipped".into()), ..mk(WorkerState::Done) });
-        m.insert(2, Worker { batch: 7, ..mk(WorkerState::Running) });
+        m.insert(
+            1,
+            Worker {
+                batch: 7,
+                summary: Some("shipped".into()),
+                ..mk(WorkerState::Done)
+            },
+        );
+        m.insert(
+            2,
+            Worker {
+                batch: 7,
+                ..mk(WorkerState::Running)
+            },
+        );
         let rows = wire_rows_for_batch(&m, 7, agents);
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].state, "done");
         assert_eq!(rows[0].summary.as_deref(), Some("shipped"));
-        assert!(rows[0].evidence_doc.is_none(), "unreadable evidence reads None (the doc travels when it exists)");
+        assert!(
+            rows[0].evidence_doc.is_none(),
+            "unreadable evidence reads None (the doc travels when it exists)"
+        );
         assert_eq!(rows[1].state, "running");
         assert!(rows[1].evidence_doc.is_none(), "live rows never carry docs");
-        assert_eq!(rows[0].session, apexos_core::WORKER_SESSION_BASE, "the peer's real session rides the row");
+        assert_eq!(
+            rows[0].session,
+            apexos_core::WORKER_SESSION_BASE,
+            "the peer's real session rides the row"
+        );
     }
 
     #[test]
@@ -4630,8 +6202,16 @@ mod tests {
             "node": "tvpi"
         });
         let tasks = parse_tasks(&args).unwrap();
-        assert_eq!(tasks[0].node.as_deref(), Some("tvpi"), "batch node reaches bare-string tasks");
-        assert_eq!(tasks[1].node.as_deref(), Some("apex-3"), "per-task node wins");
+        assert_eq!(
+            tasks[0].node.as_deref(),
+            Some("tvpi"),
+            "batch node reaches bare-string tasks"
+        );
+        assert_eq!(
+            tasks[1].node.as_deref(),
+            Some("apex-3"),
+            "per-task node wins"
+        );
         assert_eq!(tasks[2].node.as_deref(), Some("tvpi"));
         let local = parse_tasks(&serde_json::json!({ "tasks": ["x"] })).unwrap();
         assert!(local[0].node.is_none(), "no node anywhere = local fan");
@@ -4643,16 +6223,26 @@ mod tests {
         let yolo_set: GoalYoloSessions = std::sync::Arc::new(std::sync::Mutex::new(HashSet::new()));
         let models: WorkerModels = std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
         let sid = apexos_core::WORKER_SESSION_BASE + 9;
-        let w = Worker { yolo: true, model: Some("claude-haiku-4-5".into()),
-                         session: sid, ..mk(WorkerState::Running) };
+        let w = Worker {
+            yolo: true,
+            model: Some("claude-haiku-4-5".into()),
+            session: sid,
+            ..mk(WorkerState::Running)
+        };
         arm_worker(&yolo_set, &models, &w);
         assert!(apexos_core::goal_session_is_yolo(&yolo_set, sid));
-        assert_eq!(apexos_core::worker_model_for(&models, sid).as_deref(), Some("claude-haiku-4-5"));
+        assert_eq!(
+            apexos_core::worker_model_for(&models, sid).as_deref(),
+            Some("claude-haiku-4-5")
+        );
         disarm_worker(&yolo_set, &models, sid);
         assert!(!apexos_core::goal_session_is_yolo(&yolo_set, sid));
         assert!(apexos_core::worker_model_for(&models, sid).is_none());
         // A non-yolo, unpinned worker arms nothing.
-        let plain = Worker { session: sid + 1, ..mk(WorkerState::Running) };
+        let plain = Worker {
+            session: sid + 1,
+            ..mk(WorkerState::Running)
+        };
         arm_worker(&yolo_set, &models, &plain);
         assert!(!apexos_core::goal_session_is_yolo(&yolo_set, sid + 1));
         assert!(apexos_core::worker_model_for(&models, sid + 1).is_none());
@@ -4660,11 +6250,20 @@ mod tests {
 
     #[test]
     fn terminal_states_are_exactly_done_failed_cancelled() {
-        for s in [WorkerState::Done, WorkerState::Failed, WorkerState::Cancelled] {
+        for s in [
+            WorkerState::Done,
+            WorkerState::Failed,
+            WorkerState::Cancelled,
+        ] {
             assert!(is_terminal(s), "{s:?}");
         }
-        for s in [WorkerState::Queued, WorkerState::Running, WorkerState::Idle,
-                  WorkerState::Parked, WorkerState::Blocked] {
+        for s in [
+            WorkerState::Queued,
+            WorkerState::Running,
+            WorkerState::Idle,
+            WorkerState::Parked,
+            WorkerState::Blocked,
+        ] {
             assert!(!is_terminal(s), "{s:?}");
         }
     }
@@ -4672,11 +6271,11 @@ mod tests {
     #[test]
     fn idle_ttl_and_max_steps_clamp_and_default() {
         assert_eq!(parse_idle_ttl(None), IDLE_TTL);
-        assert_eq!(parse_idle_ttl(Some("10")), IDLE_TTL);   // below the 60s floor
+        assert_eq!(parse_idle_ttl(Some("10")), IDLE_TTL); // below the 60s floor
         assert_eq!(parse_idle_ttl(Some("300")), Duration::from_secs(300));
         assert_eq!(parse_max_steps(None), DEFAULT_MAX_STEPS);
-        assert_eq!(parse_max_steps(Some("0")), 1);          // clamped to the floor
-        assert_eq!(parse_max_steps(Some("500")), 100);      // clamped to the ceiling
+        assert_eq!(parse_max_steps(Some("0")), 1); // clamped to the floor
+        assert_eq!(parse_max_steps(Some("500")), 100); // clamped to the ceiling
         assert_eq!(parse_max_steps(Some("3")), 3);
     }
 
@@ -4690,8 +6289,14 @@ mod tests {
     #[test]
     fn barrier_held_gates_are_invisible_to_the_fifo() {
         let mut m = HashMap::new();
-        m.insert(1, Worker { barrier_held: true, ..mk(WorkerState::Queued) }); // the gate
-        m.insert(2, mk(WorkerState::Queued));                                  // plain ring member
+        m.insert(
+            1,
+            Worker {
+                barrier_held: true,
+                ..mk(WorkerState::Queued)
+            },
+        ); // the gate
+        m.insert(2, mk(WorkerState::Queued)); // plain ring member
         assert_eq!(next_queued(&m), Some(2), "the held gate must not admit");
         // The barrier opens → the gate fronts the FIFO (lowest id).
         m.get_mut(&1).unwrap().barrier_held = false;
@@ -4702,13 +6307,29 @@ mod tests {
     fn posture_maps_residency_not_state_names() {
         assert_eq!(posture_of(&mk(WorkerState::Running)), Posture::Live);
         // Approval-suspended turn: Blocked but LIVE (slot held, human's clock).
-        assert_eq!(posture_of(&Worker { turn_inflight: true, ..mk(WorkerState::Blocked) }), Posture::Live);
+        assert_eq!(
+            posture_of(&Worker {
+                turn_inflight: true,
+                ..mk(WorkerState::Blocked)
+            }),
+            Posture::Live
+        );
         // Verdict-blocked (no turn): waiting.
         assert_eq!(posture_of(&mk(WorkerState::Blocked)), Posture::Waiting);
         assert_eq!(posture_of(&mk(WorkerState::Idle)), Posture::Waiting);
-        assert_eq!(posture_of(&Worker { barrier_held: true, ..mk(WorkerState::Queued) }), Posture::BarrierWait);
+        assert_eq!(
+            posture_of(&Worker {
+                barrier_held: true,
+                ..mk(WorkerState::Queued)
+            }),
+            Posture::BarrierWait
+        );
         assert_eq!(posture_of(&mk(WorkerState::Queued)), Posture::Waiting); // plain queued (unscheduled)
-        for s in [WorkerState::Done, WorkerState::Failed, WorkerState::Cancelled] {
+        for s in [
+            WorkerState::Done,
+            WorkerState::Failed,
+            WorkerState::Cancelled,
+        ] {
             assert_eq!(posture_of(&mk(s)), Posture::Terminal);
         }
     }
@@ -4718,68 +6339,151 @@ mod tests {
         let step_timeout = Duration::from_secs(900);
         let idle_ttl = Duration::from_secs(1800);
         // A fresh Running worker is healthy.
-        let (p, w) = build_review(&mk(WorkerState::Running), None, true, 12, step_timeout, idle_ttl);
+        let (p, w) = build_review(
+            &mk(WorkerState::Running),
+            None,
+            true,
+            12,
+            step_timeout,
+            idle_ttl,
+        );
         assert_eq!(p, Posture::Live);
         assert!(w.progress);
         assert_eq!(review::review(p, &w), Remediation::Healthy);
         // Approval-Blocked with a turn in flight: stall-EXEMPT even when the
         // clock is ancient (the human's clock, the W1b law).
         let old = Instant::now() - Duration::from_secs(10_000);
-        let (p, w) = build_review(&Worker { turn_inflight: true, started: old, ..mk(WorkerState::Blocked) },
-                                  None, true, 12, step_timeout, idle_ttl);
+        let (p, w) = build_review(
+            &Worker {
+                turn_inflight: true,
+                started: old,
+                ..mk(WorkerState::Blocked)
+            },
+            None,
+            true,
+            12,
+            step_timeout,
+            idle_ttl,
+        );
         assert_eq!(p, Posture::Live);
         assert!(w.progress, "approval waits never stall");
         // A Running worker past the step timeout fails — the same rule
         // fail_stalled enforced, now via the review table.
-        let (p, w) = build_review(&Worker { started: old, ..mk(WorkerState::Running) },
-                                  None, true, 12, step_timeout, idle_ttl);
+        let (p, w) = build_review(
+            &Worker {
+                started: old,
+                ..mk(WorkerState::Running)
+            },
+            None,
+            true,
+            12,
+            step_timeout,
+            idle_ttl,
+        );
         assert_eq!(review::review(p, &w), Remediation::Fail);
         // An Idle worker past the TTL parks (park_idle's rule).
-        let (p, w) = build_review(&Worker { started: old, ..mk(WorkerState::Idle) },
-                                  None, true, 12, step_timeout, idle_ttl);
+        let (p, w) = build_review(
+            &Worker {
+                started: old,
+                ..mk(WorkerState::Idle)
+            },
+            None,
+            true,
+            12,
+            step_timeout,
+            idle_ttl,
+        );
         assert_eq!(review::review(p, &w), Remediation::Park);
         // A held gate whose barrier is ready opens; not ready waits.
-        let gate = Worker { barrier_held: true, ..mk(WorkerState::Queued) };
+        let gate = Worker {
+            barrier_held: true,
+            ..mk(WorkerState::Queued)
+        };
         let (p, w) = build_review(&gate, Some(true), true, 12, step_timeout, idle_ttl);
         assert_eq!(review::review(p, &w), Remediation::OpenBarrier);
         let (p, w) = build_review(&gate, Some(false), true, 12, step_timeout, idle_ttl);
         assert_eq!(review::review(p, &w), Remediation::Healthy);
         // Terminal → Reap, whatever the clocks say.
-        let (p, w) = build_review(&Worker { started: old, ..mk(WorkerState::Done) },
-                                  None, false, 12, step_timeout, idle_ttl);
+        let (p, w) = build_review(
+            &Worker {
+                started: old,
+                ..mk(WorkerState::Done)
+            },
+            None,
+            false,
+            12,
+            step_timeout,
+            idle_ttl,
+        );
         assert_eq!(review::review(p, &w), Remediation::Reap);
         // A batch past its deadline does NOT kill a live worker — horizon is
         // censused, the batch deadline stays a report bound.
-        let (p, w) = build_review(&mk(WorkerState::Running), None, false, 12, step_timeout, idle_ttl);
+        let (p, w) = build_review(
+            &mk(WorkerState::Running),
+            None,
+            false,
+            12,
+            step_timeout,
+            idle_ttl,
+        );
         assert!(!w.horizon);
         assert_eq!(review::review(p, &w), Remediation::Healthy);
     }
 
     fn cell(addr: &str, state: &str, evidence: Option<&str>) -> CellRecord {
         CellRecord {
-            addr: Addr::parse(addr).unwrap(), form: CellForm::SPINE, task: String::new(),
-            budget: BudgetVec { depth: 3, cells: 1, steps: 4, deadline_s: 600 },
-            invariant_hash: "h".into(), worker: None, state: state.into(),
-            evidence: evidence.map(str::to_owned), reparented_to: None,
-            created_epoch: 0, barrier_timeout_s: None, barrier_opened: false,
-            measure: None, measure_history: Vec::new(), voucher: false, node: None,
+            addr: Addr::parse(addr).unwrap(),
+            form: CellForm::SPINE,
+            task: String::new(),
+            budget: BudgetVec {
+                depth: 3,
+                cells: 1,
+                steps: 4,
+                deadline_s: 600,
+            },
+            invariant_hash: "h".into(),
+            worker: None,
+            state: state.into(),
+            evidence: evidence.map(str::to_owned),
+            reparented_to: None,
+            created_epoch: 0,
+            barrier_timeout_s: None,
+            barrier_opened: false,
+            measure: None,
+            measure_history: Vec::new(),
+            voucher: false,
+            node: None,
         }
     }
 
     #[test]
     fn barrier_block_lists_paths_and_marks_stragglers() {
         let mut tree = HashMap::new();
-        for c in [cell("0", "open", None), cell("0.0", "open", None),
-                  cell("0.0.0", "done", Some("/var/lib/agentd/events/agents/7.json")),
-                  cell("0.0.1", "failed", Some("/var/lib/agentd/events/agents/8.json")),
-                  cell("0.0.2", "open", None)] {
+        for c in [
+            cell("0", "open", None),
+            cell("0.0", "open", None),
+            cell(
+                "0.0.0",
+                "done",
+                Some("/var/lib/agentd/events/agents/7.json"),
+            ),
+            cell(
+                "0.0.1",
+                "failed",
+                Some("/var/lib/agentd/events/agents/8.json"),
+            ),
+            cell("0.0.2", "open", None),
+        ] {
             tree.insert(c.addr.0.clone(), c);
         }
         let gate = Addr::parse("0.0").unwrap();
         let block = barrier_block(&tree, &gate, true, None);
         assert!(block.contains("guard timeout — stragglers listed"));
         assert!(block.contains("cell 0.0.0 [done]: /var/lib/agentd/events/agents/7.json"));
-        assert!(block.contains("cell 0.0.1 [failed]"), "failed descendants ride the list — integration data");
+        assert!(
+            block.contains("cell 0.0.1 [failed]"),
+            "failed descendants ride the list — integration data"
+        );
         assert!(block.contains("cell 0.0.2 [OPEN — not delivered]"));
         assert!(!block.contains("MERGE RITUAL"), "no repo → no merge ritual");
         // Code mandala: the ritual lists only DELIVERED (done) branches.
@@ -4787,7 +6491,10 @@ mod tests {
         assert!(block.contains("subtree settled"));
         assert!(block.contains("MERGE RITUAL"));
         assert!(block.contains("apex/w/0.0.0"));
-        assert!(!block.contains("apex/w/0.0.1"), "failed cells' branches are not 'delivered'");
+        assert!(
+            !block.contains("apex/w/0.0.1"),
+            "failed cells' branches are not 'delivered'"
+        );
         assert!(block.contains("VERIFY"), "the join runs the root's verify");
     }
 
@@ -4796,14 +6503,20 @@ mod tests {
         let wt = worktree_ritual("/ws/code/proj", "apex/w/0.1.2");
         assert!(wt.contains("git_worktree"));
         assert!(wt.contains("apex/w/0.1.2"));
-        assert!(wt.contains("ONLY"), "the collision-safety rule rides verbatim");
+        assert!(
+            wt.contains("ONLY"),
+            "the collision-safety rule rides verbatim"
+        );
         let note = gate_note(1200);
         assert!(note.contains("1200s"));
         assert!(note.contains("evidence"));
         // The join declares its artifacts — mechanical since the first field
         // gate legally skipped them (2026-07-31 smoke find).
         let mr = merge_ritual("/ws/code/proj", &["apex/w/0.1.0".into()]);
-        assert!(mr.contains("artifacts"), "the evidence rule reaches the join");
+        assert!(
+            mr.contains("artifacts"),
+            "the evidence rule reaches the join"
+        );
         assert!(mr.contains("VERIFY"));
     }
 
@@ -4813,7 +6526,10 @@ mod tests {
         tree.insert("0".into(), cell("0", "open", None)); // the root stays open till closure
         tree.insert("0.0".into(), cell("0.0", "done", None));
         tree.insert("0.1".into(), cell("0.1", "cancelled", None));
-        assert!(mandala_closable(&tree), "root-open + all non-root terminal = closable");
+        assert!(
+            mandala_closable(&tree),
+            "root-open + all non-root terminal = closable"
+        );
         tree.insert("0.2".into(), cell("0.2", "open", None));
         assert!(!mandala_closable(&tree));
     }
@@ -4821,8 +6537,14 @@ mod tests {
     #[test]
     fn forge_cells_start_lapping_while_pure_gates_hold() {
         assert!(holds_at_mint(Some(900), None), "GATE/DIAMOND hold at mint");
-        assert!(!holds_at_mint(Some(900), Some("grep -c TODO")), "FORGE (R+J) laps immediately");
-        assert!(!holds_at_mint(None, Some("grep -c TODO")), "SPIRAL never holds");
+        assert!(
+            !holds_at_mint(Some(900), Some("grep -c TODO")),
+            "FORGE (R+J) laps immediately"
+        );
+        assert!(
+            !holds_at_mint(None, Some("grep -c TODO")),
+            "SPIRAL never holds"
+        );
         assert!(!holds_at_mint(None, None), "SPINE never holds");
     }
 
@@ -4830,10 +6552,24 @@ mod tests {
     fn step_ceiling_prefers_the_cell_budget_over_the_env_global() {
         let plain = mk(WorkerState::Running); // step_ceiling 0 = the sentinel
         assert_eq!(effective_ceiling(&plain, 12), 12);
-        let cellw = Worker { step_ceiling: 8, ..mk(WorkerState::Running) };
-        assert_eq!(effective_ceiling(&cellw, 12), 8, "the budget IS the contract");
-        let renewed = Worker { step_ceiling: 20, ..mk(WorkerState::Running) };
-        assert_eq!(effective_ceiling(&renewed, 12), 20, "renewals raise it past the global");
+        let cellw = Worker {
+            step_ceiling: 8,
+            ..mk(WorkerState::Running)
+        };
+        assert_eq!(
+            effective_ceiling(&cellw, 12),
+            8,
+            "the budget IS the contract"
+        );
+        let renewed = Worker {
+            step_ceiling: 20,
+            ..mk(WorkerState::Running)
+        };
+        assert_eq!(
+            effective_ceiling(&renewed, 12),
+            20,
+            "renewals raise it past the global"
+        );
     }
 
     #[test]
@@ -4851,23 +6587,42 @@ mod tests {
         let note = kstall_note(&Addr::parse("0.1.2").unwrap(), &[7, 7, 7]);
         assert!(note.contains("0.1.2"));
         assert!(note.contains("7→7→7"));
-        assert!(note.contains("one line at a time"), "the anti-thrash doctrine rides escalation");
+        assert!(
+            note.contains("one line at a time"),
+            "the anti-thrash doctrine rides escalation"
+        );
     }
 
     #[test]
     fn subconductor_report_hands_paths_not_payloads() {
         let rows = vec![
-            BatchWorkerRow { worker: WorkerId(31), state: WorkerState::Done,
-                             evidence: "/var/lib/agentd/events/agents/31.json".into(), timed_out: false, node: None },
-            BatchWorkerRow { worker: WorkerId(32), state: WorkerState::Parked,
-                             evidence: String::new(), timed_out: true, node: None },
+            BatchWorkerRow {
+                worker: WorkerId(31),
+                state: WorkerState::Done,
+                evidence: "/var/lib/agentd/events/agents/31.json".into(),
+                timed_out: false,
+                node: None,
+            },
+            BatchWorkerRow {
+                worker: WorkerId(32),
+                state: WorkerState::Parked,
+                evidence: String::new(),
+                timed_out: true,
+                node: None,
+            },
         ];
         let r = subconductor_report(9, &rows);
         assert!(r.contains("BATCH 9 REPORT"));
         assert!(r.contains("worker 31 [Done]: /var/lib/agentd/events/agents/31.json"));
         assert!(r.contains("worker 32 [Parked] (timed_out — still revivable): no evidence file"));
-        assert!(r.contains("integrate"), "integration is the instruction, not delivery");
-        assert!(r.contains("worker_report"), "the sub-conductor still reports up its own chain");
+        assert!(
+            r.contains("integrate"),
+            "integration is the instruction, not delivery"
+        );
+        assert!(
+            r.contains("worker_report"),
+            "the sub-conductor still reports up its own chain"
+        );
     }
 
     #[test]
@@ -4883,22 +6638,51 @@ mod tests {
         // Repeated identical quiet words widen the interval (fib), and the
         // TTL deadline caps it exactly: an idle worker 100s from its TTL is
         // re-reviewed within TICK of the deadline, not a backoff later.
-        let mut idle = Worker { started: Instant::now() - (idle_ttl - Duration::from_secs(100)), ..mk(WorkerState::Idle) };
+        let mut idle = Worker {
+            started: Instant::now() - (idle_ttl - Duration::from_secs(100)),
+            ..mk(WorkerState::Idle)
+        };
         let (p, word) = build_review(&idle, None, true, 12, step_timeout, idle_ttl);
-        for _ in 0..4 { // grow the backoff ladder
+        for _ in 0..4 {
+            // grow the backoff ladder
             schedule_next_review(&mut idle, p, &word, step_timeout, idle_ttl, None);
         }
-        assert!(idle.review_attempt >= 3, "identical words must climb the ladder");
+        assert!(
+            idle.review_attempt >= 3,
+            "identical words must climb the ladder"
+        );
         let until = idle.next_review.unwrap() - Instant::now();
-        assert!(until <= Duration::from_secs(100) + TICK + Duration::from_secs(1),
-                "deadline-exact scheduling beats the backoff: {until:?}");
+        assert!(
+            until <= Duration::from_secs(100) + TICK + Duration::from_secs(1),
+            "deadline-exact scheduling beats the backoff: {until:?}"
+        );
         // A fresh terminal gets one last look; a reviewed terminal reaps.
         let mut done = mk(WorkerState::Done);
         let (_, word2) = build_review(&done, None, true, 12, step_timeout, idle_ttl);
-        schedule_next_review(&mut done, Posture::Live, &word2, step_timeout, idle_ttl, None);
-        assert!(done.next_review.is_some(), "fresh terminal → one Terminal review");
-        schedule_next_review(&mut done, Posture::Terminal, &word2, step_timeout, idle_ttl, None);
-        assert!(done.next_review.is_none(), "reviewed terminal is reaped — anti-zombie");
+        schedule_next_review(
+            &mut done,
+            Posture::Live,
+            &word2,
+            step_timeout,
+            idle_ttl,
+            None,
+        );
+        assert!(
+            done.next_review.is_some(),
+            "fresh terminal → one Terminal review"
+        );
+        schedule_next_review(
+            &mut done,
+            Posture::Terminal,
+            &word2,
+            step_timeout,
+            idle_ttl,
+            None,
+        );
+        assert!(
+            done.next_review.is_none(),
+            "reviewed terminal is reaped — anti-zombie"
+        );
     }
 
     // ── M2: cross-node rings ────────────────────────────────────────────────
@@ -4923,10 +6707,18 @@ mod tests {
             }
         }
         // The named laws, and repo (the mandala-level law) trumping the rest.
-        assert!(remote_cell_veto(true, true, true, true).unwrap().contains("code mandalas"));
-        assert!(remote_cell_veto(true, false, false, false).unwrap().contains("gate"));
-        assert!(remote_cell_veto(false, true, false, false).unwrap().contains("lap boundary"));
-        assert!(remote_cell_veto(false, false, true, false).unwrap().contains("sub-conduction"));
+        assert!(remote_cell_veto(true, true, true, true)
+            .unwrap()
+            .contains("code mandalas"));
+        assert!(remote_cell_veto(true, false, false, false)
+            .unwrap()
+            .contains("gate"));
+        assert!(remote_cell_veto(false, true, false, false)
+            .unwrap()
+            .contains("lap boundary"));
+        assert!(remote_cell_veto(false, false, true, false)
+            .unwrap()
+            .contains("sub-conduction"));
     }
 
     #[test]
@@ -4935,7 +6727,10 @@ mod tests {
         // recorded at the wake edge — but ONLY for unopened pure-J cells.
         let mut gate = cell("0.0", "open", None);
         gate.barrier_timeout_s = Some(900);
-        assert!(overridden_gate_open(&gate), "an unopened pure-J gate woken by send records the open");
+        assert!(
+            overridden_gate_open(&gate),
+            "an unopened pure-J gate woken by send records the open"
+        );
         // Already-opened gates (the auto path, or a prior override) don't re-record.
         let mut opened = cell("0.1", "open", None);
         opened.barrier_timeout_s = Some(900);
@@ -4964,7 +6759,11 @@ mod tests {
             c
         };
         let mut tree = HashMap::new();
-        for (addr, node, wid) in [("0.0", "apex-3", 31u64), ("0.1", "apex-3", 32), ("0.2", "tvpi", 33)] {
+        for (addr, node, wid) in [
+            ("0.0", "apex-3", 31u64),
+            ("0.1", "apex-3", 32),
+            ("0.2", "tvpi", 33),
+        ] {
             tree.insert(addr.to_string(), mk_bound(addr, node, wid));
         }
         let mut trees: HashMap<u64, HashMap<String, CellRecord>> = HashMap::new();
@@ -4973,29 +6772,45 @@ mod tests {
             (31u64, (mid, Addr::parse("0.0").unwrap())),
             (32u64, (mid, Addr::parse("0.1").unwrap())),
             (33u64, (mid, Addr::parse("0.2").unwrap())),
-        ].into();
+        ]
+        .into();
         let mut remotes = HashMap::new();
-        remotes.insert(31, RemoteWorker {
-            evidence: Some("/var/lib/agentd/events/agents/31.json".into()),
-            ..mk_remote(7, "apex-3", "done")
-        });
+        remotes.insert(
+            31,
+            RemoteWorker {
+                evidence: Some("/var/lib/agentd/events/agents/31.json".into()),
+                ..mk_remote(7, "apex-3", "done")
+            },
+        );
         remotes.insert(32, mk_remote(7, "apex-3", "running"));
         remotes.insert(33, mk_remote(7, "tvpi", "hibernating")); // unknown state, newer peer
         sync_remote_cells(&mut trees, &cbw, &remotes, &dir);
         let t = &trees[&mid];
         assert_eq!(t["0.0"].state, "done");
-        assert_eq!(t["0.0"].evidence.as_deref(), Some("/var/lib/agentd/events/agents/31.json"),
-                   "the MIRROR path rides the cell — reading it IS integration");
+        assert_eq!(
+            t["0.0"].evidence.as_deref(),
+            Some("/var/lib/agentd/events/agents/31.json"),
+            "the MIRROR path rides the cell — reading it IS integration"
+        );
         assert_eq!(t["0.1"].state, "open", "live rows leave the tree untouched");
-        assert_eq!(t["0.2"].state, "open",
-                   "unknown wire states are non-terminal (skew law) — they can never close a cell");
+        assert_eq!(
+            t["0.2"].state, "open",
+            "unknown wire states are non-terminal (skew law) — they can never close a cell"
+        );
         // The barrier derivation sees the settled cell drop out of the wait-set.
         let waiting = mandala::open_descendants(t, &Addr::parse("0").unwrap());
-        assert_eq!(waiting.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), vec!["0.1", "0.2"]);
+        assert_eq!(
+            waiting.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(),
+            vec!["0.1", "0.2"]
+        );
         // The on-disk record followed (the filesystem is the tree).
         let back = mandala::load_tree(&tree_dir);
         assert_eq!(back["0.0"].state, "done");
-        assert_eq!(back["0.0"].node.as_deref(), Some("apex-3"), "the body's address survives the round trip");
+        assert_eq!(
+            back["0.0"].node.as_deref(),
+            Some("apex-3"),
+            "the body's address survives the round trip"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

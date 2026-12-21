@@ -161,9 +161,10 @@ pub fn backoff_ms(attempt: u32) -> u64 {
 pub fn take_provision_ctr(path: &std::path::Path) -> std::io::Result<u64> {
     let prev = match std::fs::read_to_string(path) {
         Ok(s) => {
-            let parsed = s.trim().parse::<u64>().map_err(|e| {
-                std::io::Error::new(std::io::ErrorKind::InvalidData, e)
-            })?;
+            let parsed = s
+                .trim()
+                .parse::<u64>()
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
             Some(parsed)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

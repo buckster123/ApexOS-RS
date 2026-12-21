@@ -353,10 +353,7 @@ fn provision_frames_match_what_the_firmware_expects() {
         target: BROADCAST,
         hop_limit: 1,
         flags: 0,
-        payload: Payload::Provision {
-            node_id: 1001,
-            psk,
-        },
+        payload: Payload::Provision { node_id: 1001, psk },
     };
 
     // First touch: plain postcard in `ct`, exact fit.
@@ -372,7 +369,10 @@ fn provision_frames_match_what_the_firmware_expects() {
     assert_eq!(got.len(), 1);
     let (decoded, rest) =
         postcard::take_from_bytes::<PlainPacket>(&got[0].ct).expect("plain provision decodes");
-    assert!(rest.is_empty(), "exact fit — no trailing bytes to smuggle in");
+    assert!(
+        rest.is_empty(),
+        "exact fit — no trailing bytes to smuggle in"
+    );
     assert_eq!(decoded.payload, packet.payload);
 
     // Rotation: sealed under the current key. It must open under that key...

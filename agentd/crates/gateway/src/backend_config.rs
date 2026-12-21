@@ -24,8 +24,7 @@ pub struct BackendConfig {
 
 /// The closed set POST /api/backend accepts. Anything else is a typo that would
 /// silently fall through RoutingProvider's `_ => anthropic` arm — reject it instead.
-pub const KNOWN_BACKENDS: &[&str] =
-    &["anthropic", "openrouter", "xai", "ollama", "vllm", "oai"];
+pub const KNOWN_BACKENDS: &[&str] = &["anthropic", "openrouter", "xai", "ollama", "vllm", "oai"];
 
 pub fn backend_valid(s: &str) -> bool {
     KNOWN_BACKENDS.contains(&s)
@@ -35,9 +34,9 @@ pub fn backend_valid(s: &str) -> bool {
 pub fn default_model_for(backend: &str) -> &'static str {
     match backend {
         "ollama" | "vllm" => "qwen3:27b",
-        "openrouter"      => "qwen/qwen3-70b-a3b",
-        "xai"             => "grok-4.5",
-        _                 => "claude-sonnet-4-6",
+        "openrouter" => "qwen/qwen3-70b-a3b",
+        "xai" => "grok-4.5",
+        _ => "claude-sonnet-4-6",
     }
 }
 
@@ -46,8 +45,8 @@ pub fn default_model_for(backend: &str) -> &'static str {
 pub fn default_url_for(backend: &str) -> &'static str {
     match backend {
         "openrouter" => "https://openrouter.ai/api/v1",
-        "xai"        => "https://api.x.ai/v1",
-        _            => "http://localhost:11434/v1",
+        "xai" => "https://api.x.ai/v1",
+        _ => "http://localhost:11434/v1",
     }
 }
 
@@ -84,7 +83,10 @@ pub fn load_persisted() -> Option<BackendConfig> {
 pub fn persist(cfg: &BackendConfig) {
     if let Ok(s) = serde_json::to_string_pretty(cfg) {
         if let Err(e) = std::fs::write(config_path(), s) {
-            eprintln!("[gateway] persist backend config to {} failed: {e}", config_path());
+            eprintln!(
+                "[gateway] persist backend config to {} failed: {e}",
+                config_path()
+            );
         }
     }
 }
@@ -100,23 +102,39 @@ pub fn resolve_boot(
     let pick = |file: Option<&str>, env: &str| -> String {
         match file {
             Some(f) if !f.trim().is_empty() => f.trim().to_string(),
-            _ if !env.trim().is_empty()     => env.trim().to_string(),
-            _                               => String::new(),
+            _ if !env.trim().is_empty() => env.trim().to_string(),
+            _ => String::new(),
         }
     };
     let backend = {
         let b = pick(persisted.map(|p| p.backend.as_str()), env_backend).to_lowercase();
-        if backend_valid(&b) { b } else { "anthropic".into() }
+        if backend_valid(&b) {
+            b
+        } else {
+            "anthropic".into()
+        }
     };
     let model = {
         let m = pick(persisted.map(|p| p.model.as_str()), env_model);
-        if m.is_empty() { default_model_for(&backend).to_string() } else { m }
+        if m.is_empty() {
+            default_model_for(&backend).to_string()
+        } else {
+            m
+        }
     };
     let oai_base_url = {
         let u = pick(persisted.map(|p| p.oai_base_url.as_str()), env_url);
-        if u.is_empty() { default_url_for(&backend).to_string() } else { u }
+        if u.is_empty() {
+            default_url_for(&backend).to_string()
+        } else {
+            u
+        }
     };
-    BackendConfig { backend, model, oai_base_url }
+    BackendConfig {
+        backend,
+        model,
+        oai_base_url,
+    }
 }
 
 #[cfg(test)]
@@ -155,7 +173,10 @@ mod tests {
     #[test]
     fn partial_persisted_fills_from_env_then_default() {
         // Backend persisted, model not: env model wins, URL falls to backend default.
-        let file = BackendConfig { backend: "openrouter".into(), ..Default::default() };
+        let file = BackendConfig {
+            backend: "openrouter".into(),
+            ..Default::default()
+        };
         let c = resolve_boot("anthropic", "google/gemma-4-31b-it", "", Some(&file));
         assert_eq!(c.backend, "openrouter");
         assert_eq!(c.model, "google/gemma-4-31b-it");
@@ -164,7 +185,10 @@ mod tests {
 
     #[test]
     fn bogus_backend_falls_to_anthropic() {
-        let file = BackendConfig { backend: "openroutr".into(), ..Default::default() };
+        let file = BackendConfig {
+            backend: "openroutr".into(),
+            ..Default::default()
+        };
         let c = resolve_boot("", "", "", Some(&file));
         assert_eq!(c.backend, "anthropic");
         assert_eq!(c.model, "claude-sonnet-4-6");

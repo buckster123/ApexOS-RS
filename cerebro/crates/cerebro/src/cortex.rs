@@ -9,8 +9,8 @@ use crate::{
     activation::spread_events,
     config::Config,
     engines::{
-        AffectEngine, DreamEngine, EpisodicEngine, ExecutiveEngine, GatingEngine,
-        LinkEngine, ProceduralEngine, SchemaEngine, SemanticEngine,
+        AffectEngine, DreamEngine, EpisodicEngine, ExecutiveEngine, GatingEngine, LinkEngine,
+        ProceduralEngine, SchemaEngine, SemanticEngine,
     },
     models::{AssociativeLink, MemoryNode},
     storage::StorageCoordinator,
@@ -24,14 +24,14 @@ use crate::{
 /// memory. Ids serialize as plain strings.
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct RecallTrace {
-    pub seeds:     Vec<(MemoryId, f32)>,
-    pub events:    Vec<RecallTraceEvent>,
+    pub seeds: Vec<(MemoryId, f32)>,
+    pub events: Vec<RecallTraceEvent>,
     pub activated: Vec<(MemoryId, f32)>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct RecallTraceEvent {
-    pub hop:    u8,
+    pub hop: u8,
     pub source: MemoryId,
     pub target: MemoryId,
     pub amount: f32,
@@ -51,26 +51,26 @@ pub enum VisionQuery {
 /// One search_vision result: the caption memory, its CLIP similarity, and the
 /// source image path (present when CLIP-indexed; None on the caption/FTS fallback).
 pub struct VisionHit {
-    pub memory:     MemoryNode,
-    pub score:      f32,
+    pub memory: MemoryNode,
+    pub score: f32,
     pub image_path: Option<String>,
 }
 
 pub struct CerebroCortex {
-    pub storage:     Arc<RwLock<StorageCoordinator>>,
+    pub storage: Arc<RwLock<StorageCoordinator>>,
     /// Whether CLIP visual embedding is active (tier-gated on text-embeddings, env
     /// `CEREBRO_VISION_EMBED` override). Off → search_vision uses caption/FTS recall.
     pub vision_embed: bool,
     // Engines
-    pub thalamus:    GatingEngine,
-    pub amygdala:    AffectEngine,
-    pub temporal:    SemanticEngine,
+    pub thalamus: GatingEngine,
+    pub amygdala: AffectEngine,
+    pub temporal: SemanticEngine,
     pub hippocampus: EpisodicEngine,
     pub association: LinkEngine,
-    pub cerebellum:  ProceduralEngine,
-    pub prefrontal:  ExecutiveEngine,
-    pub neocortex:   SchemaEngine,
-    pub dream:       DreamEngine,
+    pub cerebellum: ProceduralEngine,
+    pub prefrontal: ExecutiveEngine,
+    pub neocortex: SchemaEngine,
+    pub dream: DreamEngine,
 }
 
 impl CerebroCortex {
@@ -78,17 +78,17 @@ impl CerebroCortex {
         let vision_embed = vision_embed_enabled(&config);
         let storage = StorageCoordinator::new(&config).await?;
         Ok(Self {
-            storage:     Arc::new(RwLock::new(storage)),
+            storage: Arc::new(RwLock::new(storage)),
             vision_embed,
-            thalamus:    GatingEngine::new(),
-            amygdala:    AffectEngine::new(),
-            temporal:    SemanticEngine::new(),
+            thalamus: GatingEngine::new(),
+            amygdala: AffectEngine::new(),
+            temporal: SemanticEngine::new(),
             hippocampus: EpisodicEngine::new(),
             association: LinkEngine::new(),
-            cerebellum:  ProceduralEngine::new(),
-            prefrontal:  ExecutiveEngine::new(),
-            neocortex:   SchemaEngine::new(),
-            dream:       DreamEngine::new(config.anthropic_key),
+            cerebellum: ProceduralEngine::new(),
+            prefrontal: ExecutiveEngine::new(),
+            neocortex: SchemaEngine::new(),
+            dream: DreamEngine::new(config.anthropic_key),
         })
     }
 
@@ -106,11 +106,12 @@ impl CerebroCortex {
         &self,
         content: impl Into<String>,
         memory_type: Option<MemoryType>,
-        tags:        Option<Vec<String>>,
-        salience:    Option<f32>,
-        scope:       VisibilityScope,
+        tags: Option<Vec<String>>,
+        salience: Option<f32>,
+        scope: VisibilityScope,
     ) -> Result<MemoryNode> {
-        self.remember_with_visibility(content, memory_type, tags, salience, scope, None).await
+        self.remember_with_visibility(content, memory_type, tags, salience, scope, None)
+            .await
     }
 
     /// `remember` with an explicit visibility. `None` defaults to **Shared**
@@ -123,10 +124,10 @@ impl CerebroCortex {
         &self,
         content: impl Into<String>,
         memory_type: Option<MemoryType>,
-        tags:        Option<Vec<String>>,
-        salience:    Option<f32>,
-        scope:       VisibilityScope,
-        visibility:  Option<Visibility>,
+        tags: Option<Vec<String>>,
+        salience: Option<f32>,
+        scope: VisibilityScope,
+        visibility: Option<Visibility>,
     ) -> Result<MemoryNode> {
         let content = content.into();
 
@@ -138,13 +139,23 @@ impl CerebroCortex {
                  visible to no one) — pass agent_id alongside visibility:\"private\""
             );
         }
-        let mut node = self.thalamus
-            .evaluate_input(&content, memory_type, tags, salience, scope.agent_id.clone(), visibility)
-            .ok_or_else(|| anyhow::anyhow!(
-                "content rejected by thalamus (under 10 chars, or over the 64 KiB \
+        let mut node = self
+            .thalamus
+            .evaluate_input(
+                &content,
+                memory_type,
+                tags,
+                salience,
+                scope.agent_id.clone(),
+                visibility,
+            )
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "content rejected by thalamus (under 10 chars, or over the 64 KiB \
                  single-memory cap — one memory is a note, not a document dump; \
                  split it or ingest_file it)"
-            ))?;
+                )
+            })?;
 
         // Thalamus gate 2 — exact-content dedup (the Python step the port
         // dropped; found via the colony's "install prewarm" fossil islands,
@@ -155,22 +166,27 @@ impl CerebroCortex {
         let is_message = node.tags.iter().any(|t| t == "message");
         if !is_message {
             let storage = self.storage.read().await;
-            if let Some(id) = storage.sqlite
-                .find_exact_content(&content, node.agent_id.as_ref().map(|a| a.0.as_str())).await?
+            if let Some(id) = storage
+                .sqlite
+                .find_exact_content(&content, node.agent_id.as_ref().map(|a| a.0.as_str()))
+                .await?
             {
                 if let Some(mut existing) = storage.sqlite.get_memory(&id, &scope).await? {
                     let now = Utc::now();
                     existing.record_access(now);
                     let times = serde_json::to_string(&existing.access_times)
                         .unwrap_or_else(|_| "[]".to_string());
-                    storage.sqlite.record_accesses(&[(
-                        existing.id.clone(),
-                        existing.access_count,
-                        times,
-                        existing.strength.stability,
-                        existing.strength.difficulty,
-                        existing.strength.last_review.map(|dt| dt.to_rfc3339()),
-                    )]).await?;
+                    storage
+                        .sqlite
+                        .record_accesses(&[(
+                            existing.id.clone(),
+                            existing.access_count,
+                            times,
+                            existing.strength.stability,
+                            existing.strength.difficulty,
+                            existing.strength.last_review.map(|dt| dt.to_rfc3339()),
+                        )])
+                        .await?;
                     return Ok(existing);
                 }
             }
@@ -261,12 +277,12 @@ impl CerebroCortex {
                          link_type: crate::types::LinkType,
                          weight: f32| {
             storage_links.push(AssociativeLink {
-                source_id:       node.id.clone(),
-                target_id:       target,
+                source_id: node.id.clone(),
+                target_id: target,
                 link_type,
                 weight,
-                created_at:      now,
-                last_traversed:  None,
+                created_at: now,
+                last_traversed: None,
                 traversal_count: 0,
             });
         };
@@ -383,7 +399,7 @@ impl CerebroCortex {
                         tracing::info!("backfill: {embedded}/{found} embedded");
                     }
                 }
-                Ok(_)  => tracing::warn!("backfill: no vector produced for {}", id.0),
+                Ok(_) => tracing::warn!("backfill: no vector produced for {}", id.0),
                 Err(e) => tracing::warn!("backfill: embed failed for {}: {e}", id.0),
             }
         }
@@ -399,10 +415,18 @@ impl CerebroCortex {
         let owned = text.to_string();
         match tokio::task::spawn_blocking(move || {
             embedder.embed(vec![owned], None).map(|mut v| v.remove(0))
-        }).await {
-            Ok(Ok(v))  => Some(v),
-            Ok(Err(e)) => { tracing::warn!("embedding failed (non-fatal): {e}"); None }
-            Err(e)     => { tracing::warn!("embedding task join failed (non-fatal): {e}"); None }
+        })
+        .await
+        {
+            Ok(Ok(v)) => Some(v),
+            Ok(Err(e)) => {
+                tracing::warn!("embedding failed (non-fatal): {e}");
+                None
+            }
+            Err(e) => {
+                tracing::warn!("embedding task join failed (non-fatal): {e}");
+                None
+            }
         }
     }
 
@@ -429,7 +453,7 @@ impl CerebroCortex {
     pub async fn recall(
         &self,
         query: &str,
-        k:     usize,
+        k: usize,
         scope: VisibilityScope,
     ) -> Result<Vec<(MemoryNode, f32)>> {
         Ok(self.recall_traced(query, k, scope).await?.0)
@@ -445,7 +469,7 @@ impl CerebroCortex {
     pub async fn recall_traced(
         &self,
         query: &str,
-        k:     usize,
+        k: usize,
         scope: VisibilityScope,
     ) -> Result<(Vec<(MemoryNode, f32)>, RecallTrace)> {
         // Cross-process graph freshness (CB-003): pick up any memories/links
@@ -463,8 +487,10 @@ impl CerebroCortex {
         let (scope_sql, scope_params) = scope.sql_filter();
 
         // 1. Vector / FTS5 candidates (over-fetch for spreading)
-        let candidates = storage.vector
-            .search_seeded(query, k * 5, scope_sql, &scope_params, query_vec.as_deref()).await?;
+        let candidates = storage
+            .vector
+            .search_seeded(query, k * 5, scope_sql, &scope_params, query_vec.as_deref())
+            .await?;
         if candidates.is_empty() {
             return Ok((vec![], RecallTrace::default()));
         }
@@ -472,7 +498,8 @@ impl CerebroCortex {
         // 2. Spreading activation from vector-search seeds.
         //    Seeds carry their vector-similarity score (not a flat 1.0) so the
         //    spread is similarity-weighted, matching Python.
-        let seeds: Vec<(NodeIndex, f32)> = candidates.iter()
+        let seeds: Vec<(NodeIndex, f32)> = candidates
+            .iter()
             .filter_map(|(id, sim)| storage.graph.index.get(id).map(|&idx| (idx, *sim)))
             .collect();
 
@@ -489,25 +516,31 @@ impl CerebroCortex {
         // NOT the shared-only federation scope, where private nodes must not
         // even influence the spread (can_access below enforces it per node).
         let frontier = crate::activation::reachable_frontier(&storage.graph.graph, &seeds);
-        let visible_nodes: HashMap<NodeIndex, bool> = if scope.agent_id.is_none() && !scope.shared_only {
-            frontier.iter().map(|&idx| (idx, true)).collect()
-        } else {
-            let frontier_ids: Vec<MemoryId> = frontier.iter()
-                .filter_map(|&idx| storage.graph.graph.node_weight(idx).cloned())
-                .collect();
-            let vis_meta = storage.sqlite.get_visibility_meta(&frontier_ids).await?;
-            frontier.iter()
-                .map(|&idx| {
-                    let visible = match storage.graph.graph.node_weight(idx)
-                        .and_then(|id| vis_meta.get(id))
-                    {
-                        Some((vis, owner)) => scope.can_access(*vis, owner.as_ref()),
-                        None => true, // not in DB → final SQLite filter handles it
-                    };
-                    (idx, visible)
-                })
-                .collect()
-        };
+        let visible_nodes: HashMap<NodeIndex, bool> =
+            if scope.agent_id.is_none() && !scope.shared_only {
+                frontier.iter().map(|&idx| (idx, true)).collect()
+            } else {
+                let frontier_ids: Vec<MemoryId> = frontier
+                    .iter()
+                    .filter_map(|&idx| storage.graph.graph.node_weight(idx).cloned())
+                    .collect();
+                let vis_meta = storage.sqlite.get_visibility_meta(&frontier_ids).await?;
+                frontier
+                    .iter()
+                    .map(|&idx| {
+                        let visible = match storage
+                            .graph
+                            .graph
+                            .node_weight(idx)
+                            .and_then(|id| vis_meta.get(id))
+                        {
+                            Some((vis, owner)) => scope.can_access(*vis, owner.as_ref()),
+                            None => true, // not in DB → final SQLite filter handles it
+                        };
+                        (idx, visible)
+                    })
+                    .collect()
+            };
         let (activated, events) = spread_events(&storage.graph.graph, &seeds, &visible_nodes);
 
         // The walk is part of the memory act: stamp the links spreading
@@ -530,26 +563,34 @@ impl CerebroCortex {
 
         // The wire-ready trace: node indices → memory ids.
         let id_of = |idx: NodeIndex| storage.graph.graph.node_weight(idx).cloned();
-        let trace_events: Vec<RecallTraceEvent> = events.iter()
-            .filter_map(|e| Some(RecallTraceEvent {
-                hop:    e.hop,
-                source: id_of(e.source)?,
-                target: id_of(e.target)?,
-                amount: e.amount,
-            }))
+        let trace_events: Vec<RecallTraceEvent> = events
+            .iter()
+            .filter_map(|e| {
+                Some(RecallTraceEvent {
+                    hop: e.hop,
+                    source: id_of(e.source)?,
+                    target: id_of(e.target)?,
+                    amount: e.amount,
+                })
+            })
             .collect();
 
         // 3. Build score maps and union ID set
         let trace_seeds: Vec<(MemoryId, f32)> = candidates.clone();
         let sims_map: HashMap<MemoryId, f32> = candidates.into_iter().collect();
-        let assoc_map: HashMap<MemoryId, f32> = activated.into_iter()
+        let assoc_map: HashMap<MemoryId, f32> = activated
+            .into_iter()
             .filter_map(|(idx, score)| {
-                storage.graph.graph.node_weight(idx).map(|id| (id.clone(), score))
+                storage
+                    .graph
+                    .graph
+                    .node_weight(idx)
+                    .map(|id| (id.clone(), score))
             })
             .collect();
         let trace = RecallTrace {
-            seeds:     trace_seeds,
-            events:    trace_events,
+            seeds: trace_seeds,
+            events: trace_events,
             activated: assoc_map.iter().map(|(id, s)| (id.clone(), *s)).collect(),
         };
 
@@ -564,11 +605,14 @@ impl CerebroCortex {
         let nodes = storage.sqlite.get_memories_by_ids(&all_ids, &scope).await?;
 
         // 5. Rank and return top-k
-        let ranked = self.prefrontal.rank_results(&nodes, Some(&sims_map), Some(&assoc_map));
+        let ranked = self
+            .prefrontal
+            .rank_results(&nodes, Some(&sims_map), Some(&assoc_map));
         let node_map: HashMap<MemoryId, MemoryNode> =
             nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
 
-        let mut results: Vec<(MemoryNode, f32)> = ranked.into_iter()
+        let mut results: Vec<(MemoryNode, f32)> = ranked
+            .into_iter()
             .take(k)
             .filter_map(|(id, score)| node_map.get(&id).map(|n| (n.clone(), score)))
             .collect();
@@ -581,13 +625,14 @@ impl CerebroCortex {
         // carry the updated access history so the caller sees a consistent view.
         let now = Utc::now();
         for (node, _) in results.iter_mut() {
-            node.record_access(now);        // ACT-R: a retrieval IS an access
+            node.record_access(now); // ACT-R: a retrieval IS an access
             node.record_recall_review(now); // FSRS: successful review (stability/difficulty + last_review)
         }
-        let reinforcements: Vec<(MemoryId, u32, String, f32, f32, Option<String>)> = results.iter()
+        let reinforcements: Vec<(MemoryId, u32, String, f32, f32, Option<String>)> = results
+            .iter()
             .map(|(n, _)| {
-                let times = serde_json::to_string(&n.access_times)
-                    .unwrap_or_else(|_| "[]".to_string());
+                let times =
+                    serde_json::to_string(&n.access_times).unwrap_or_else(|_| "[]".to_string());
                 (
                     n.id.clone(),
                     n.access_count,
@@ -613,9 +658,9 @@ impl CerebroCortex {
     /// stored the caption, so the loop degrades, never breaks.
     pub async fn index_image(
         &self,
-        memory_id:  &MemoryId,
+        memory_id: &MemoryId,
         image_bytes: Vec<u8>,
-        image_path:  Option<String>,
+        image_path: Option<String>,
     ) -> Result<bool> {
         if !self.vision_embed {
             return Ok(false);
@@ -623,12 +668,17 @@ impl CerebroCortex {
         let vec = match crate::vision::clip_embed_image(image_bytes).await {
             Ok(v) => v,
             Err(e) => {
-                tracing::warn!("index_image: CLIP embed failed ({e}) — caption stored, image not indexed");
+                tracing::warn!(
+                    "index_image: CLIP embed failed ({e}) — caption stored, image not indexed"
+                );
                 return Ok(false);
             }
         };
         let storage = self.storage.read().await;
-        storage.vector.store_vision_embedding(memory_id, &vec, image_path.as_deref()).await?;
+        storage
+            .vector
+            .store_vision_embedding(memory_id, &vec, image_path.as_deref())
+            .await?;
         Ok(true)
     }
 
@@ -639,12 +689,12 @@ impl CerebroCortex {
     pub async fn search_vision(
         &self,
         query: VisionQuery,
-        k:     usize,
+        k: usize,
         scope: VisibilityScope,
     ) -> Result<Vec<VisionHit>> {
         if self.vision_embed {
             let qvec = match &query {
-                VisionQuery::Text(t)  => crate::vision::clip_embed_text(t.clone()).await,
+                VisionQuery::Text(t) => crate::vision::clip_embed_text(t.clone()).await,
                 VisionQuery::Image(b) => crate::vision::clip_embed_image(b.clone()).await,
             };
             match qvec {
@@ -652,16 +702,20 @@ impl CerebroCortex {
                     let storage = self.storage.read().await;
                     let cands = storage.vector.vision_search(&qvec, k * 3).await?;
                     if !cands.is_empty() {
-                        let ids: Vec<MemoryId> = cands.iter().map(|(id, _, _)| id.clone()).collect();
+                        let ids: Vec<MemoryId> =
+                            cands.iter().map(|(id, _, _)| id.clone()).collect();
                         let nodes = storage.sqlite.get_memories_by_ids(&ids, &scope).await?;
                         let node_map: HashMap<MemoryId, MemoryNode> =
                             nodes.into_iter().map(|n| (n.id.clone(), n)).collect();
                         // cands are already similarity-sorted; keep that order, drop
                         // out-of-scope ids, take k.
-                        let mut hits: Vec<VisionHit> = cands.into_iter()
+                        let mut hits: Vec<VisionHit> = cands
+                            .into_iter()
                             .filter_map(|(id, sim, path)| {
                                 node_map.get(&id).map(|n| VisionHit {
-                                    memory: n.clone(), score: sim, image_path: path,
+                                    memory: n.clone(),
+                                    score: sim,
+                                    image_path: path,
                                 })
                             })
                             .collect();
@@ -670,20 +724,27 @@ impl CerebroCortex {
                     }
                     // No images indexed yet → fall through to caption recall.
                 }
-                Err(e) => tracing::warn!("search_vision: CLIP embed failed ({e}) — caption fallback"),
+                Err(e) => {
+                    tracing::warn!("search_vision: CLIP embed failed ({e}) — caption fallback")
+                }
             }
         }
 
         // Fallback: semantic recall over vision-tagged captions (text query only).
         let qtext = match query {
-            VisionQuery::Text(t)  => t,
+            VisionQuery::Text(t) => t,
             VisionQuery::Image(_) => return Ok(vec![]),
         };
         let recalled = self.recall(&qtext, k * 2, scope).await?;
-        let hits = recalled.into_iter()
+        let hits = recalled
+            .into_iter()
             .filter(|(n, _)| n.tags.iter().any(|t| t == "vision"))
             .take(k)
-            .map(|(n, score)| VisionHit { memory: n, score, image_path: None })
+            .map(|(n, score)| VisionHit {
+                memory: n,
+                score,
+                image_path: None,
+            })
             .collect();
         Ok(hits)
     }
@@ -695,7 +756,7 @@ impl CerebroCortex {
         &self,
         _source: MemoryId,
         _target: MemoryId,
-        link:    AssociativeLink,
+        link: AssociativeLink,
     ) -> Result<()> {
         let mut storage = self.storage.write().await;
         // Cross-process graph freshness (CB-003): without this, an id the
@@ -709,10 +770,16 @@ impl CerebroCortex {
         // that the graph silently skips. The graph index is rebuilt from
         // non-deleted memories, so membership there == exists & not soft-deleted.
         if !storage.graph.index.contains_key(&link.source_id) {
-            anyhow::bail!("associate: source memory does not exist: {}", link.source_id.0);
+            anyhow::bail!(
+                "associate: source memory does not exist: {}",
+                link.source_id.0
+            );
         }
         if !storage.graph.index.contains_key(&link.target_id) {
-            anyhow::bail!("associate: target memory does not exist: {}", link.target_id.0);
+            anyhow::bail!(
+                "associate: target memory does not exist: {}",
+                link.target_id.0
+            );
         }
 
         storage.sqlite.insert_link(&link).await?;

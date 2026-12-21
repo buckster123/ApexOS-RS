@@ -86,16 +86,20 @@ impl RequestAuth {
 /// derived from that profile (owner vs user).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionAuth {
-    pub user_id:  String,
+    pub user_id: String,
     pub agent_id: String,
-    pub role:     AuthRole,
+    pub role: AuthRole,
 }
 
 impl SessionAuth {
     pub fn new(user_id: impl Into<String>, agent_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
         let role = AuthRole::for_user_id(&user_id);
-        Self { user_id, agent_id: agent_id.into(), role }
+        Self {
+            user_id,
+            agent_id: agent_id.into(),
+            role,
+        }
     }
 }
 
@@ -156,7 +160,7 @@ pub fn session_visible_to(dir: &Path, id: u64, auth: &SessionAuth) -> bool {
 }
 
 struct Entry {
-    auth:       SessionAuth,
+    auth: SessionAuth,
     expires_at: Instant,
 }
 
@@ -171,7 +175,13 @@ pub struct SessionStore {
 impl SessionStore {
     /// Insert a freshly-minted `token` valid for `ttl` from `now`.
     pub fn insert(&mut self, token: String, auth: SessionAuth, now: Instant, ttl: Duration) {
-        self.sessions.insert(token, Entry { auth, expires_at: now + ttl });
+        self.sessions.insert(
+            token,
+            Entry {
+                auth,
+                expires_at: now + ttl,
+            },
+        );
     }
 
     /// The auth a token grants, iff it exists and hasn't expired at `now`.
@@ -179,7 +189,10 @@ impl SessionStore {
         if token.is_empty() {
             return None;
         }
-        self.sessions.get(token).filter(|e| e.expires_at > now).map(|e| &e.auth)
+        self.sessions
+            .get(token)
+            .filter(|e| e.expires_at > now)
+            .map(|e| &e.auth)
     }
 
     /// Drop a token (logout). Returns whether it existed.
@@ -193,8 +206,12 @@ impl SessionStore {
         self.sessions.retain(|_, e| e.expires_at > now);
     }
 
-    pub fn len(&self) -> usize { self.sessions.len() }
-    pub fn is_empty(&self) -> bool { self.sessions.is_empty() }
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
 }
 
 /// Resolve which agent a **session-authenticated** connection may bind to
@@ -355,8 +372,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let owner = SessionAuth::new(apexos_core::DEFAULT_USER_ID, "APEX");
         let guest = SessionAuth::new("guest", "MOTE");
-        assert!(session_visible_to(&dir, 7, &owner), "unowned legacy → owner");
-        assert!(!session_visible_to(&dir, 7, &guest), "unowned legacy ↛ guest");
+        assert!(
+            session_visible_to(&dir, 7, &owner),
+            "unowned legacy → owner"
+        );
+        assert!(
+            !session_visible_to(&dir, 7, &guest),
+            "unowned legacy ↛ guest"
+        );
         write_session_owner(&dir, 7, "guest");
         write_session_owner(&dir, 7, "owner"); // must not overwrite
         assert_eq!(read_session_owner(&dir, 7).as_deref(), Some("guest"));

@@ -9,25 +9,25 @@ use tokio::sync::{mpsc, Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScheduledTask {
-    pub id:         String,
-    pub cron:       String,
-    pub prompt:     String,
+    pub id: String,
+    pub cron: String,
+    pub prompt: String,
     pub session_id: Option<u64>,
     pub created_at: u64,
-    pub last_run:   Option<u64>,
+    pub last_run: Option<u64>,
     /// One-shot fire time (epoch secs). `Some` = fire once when `now >= at`, then
     /// keep the entry (last_run set) for daily-cap accounting until pruned.
     /// `None` = the original recurring-cron behaviour. Serde-default so old
     /// schedules.jsonl lines load unchanged.
     #[serde(default)]
-    pub at:         Option<u64>,
+    pub at: Option<u64>,
     /// Agent-scheduled continuity note (`schedule_wakeup`): fires with
     /// self-provenance framing into the session that SCHEDULED it (the M2-smoke
     /// amendment — self-continuity belongs to the thread that made the
     /// commitment; `session_id` records the home, `None` = root, which is also
     /// what every pre-amendment jsonl line carries). Counted against the caps.
     #[serde(default)]
-    pub wakeup:     bool,
+    pub wakeup: bool,
 }
 
 pub type SchedulerState = Arc<Mutex<Vec<ScheduledTask>>>;
@@ -47,17 +47,26 @@ const WAKEUP_FIRED_RETENTION_SECS: u64 = 48 * 3_600;
 
 fn wakeup_enabled() -> bool {
     !matches!(
-        std::env::var("AGENTD_WAKEUP").unwrap_or_default().to_lowercase().as_str(),
+        std::env::var("AGENTD_WAKEUP")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str(),
         "0" | "false" | "off"
     )
 }
 
 fn wakeup_max_pending() -> usize {
-    std::env::var("AGENTD_WAKEUP_MAX_PENDING").ok().and_then(|s| s.parse().ok()).unwrap_or(16)
+    std::env::var("AGENTD_WAKEUP_MAX_PENDING")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(16)
 }
 
 fn wakeup_daily_cap() -> usize {
-    std::env::var("AGENTD_WAKEUP_DAILY_CAP").ok().and_then(|s| s.parse().ok()).unwrap_or(24)
+    std::env::var("AGENTD_WAKEUP_DAILY_CAP")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(24)
 }
 
 fn utc_day(t: u64) -> u64 {
@@ -90,13 +99,21 @@ pub fn resolve_fire_at(args: &serde_json::Value, now: u64) -> Result<u64, String
         (Some(d), None) => now.saturating_add(d),
         (None, Some(t)) => t,
         (Some(_), Some(_)) => return Err("pass exactly one of delay_secs / at, not both".into()),
-        (None, None) => return Err("pass exactly one of delay_secs (seconds from now) or at (RFC3339 UTC)".into()),
+        (None, None) => {
+            return Err(
+                "pass exactly one of delay_secs (seconds from now) or at (RFC3339 UTC)".into(),
+            )
+        }
     };
     if fire < now.saturating_add(WAKEUP_MIN_DELAY_SECS) {
-        return Err(format!("wakeup must be at least {WAKEUP_MIN_DELAY_SECS}s in the future"));
+        return Err(format!(
+            "wakeup must be at least {WAKEUP_MIN_DELAY_SECS}s in the future"
+        ));
     }
     if fire > now.saturating_add(WAKEUP_MAX_HORIZON_SECS) {
-        return Err("wakeup horizon is 90 days — store a cerebro intention for anything further out".into());
+        return Err(
+            "wakeup horizon is 90 days — store a cerebro intention for anything further out".into(),
+        );
     }
     Ok(fire)
 }
@@ -136,14 +153,22 @@ pub fn wakeup_fire_session(task: &ScheduledTask, root: SessionId) -> SessionId {
 
 /// Wakeups that haven't fired yet.
 pub fn pending_wakeups(tasks: &[ScheduledTask]) -> usize {
-    tasks.iter().filter(|t| t.wakeup && t.last_run.is_none()).count()
+    tasks
+        .iter()
+        .filter(|t| t.wakeup && t.last_run.is_none())
+        .count()
 }
 
 /// Wakeups fired in the current UTC day (the schedule-time cap input).
 pub fn fired_today(tasks: &[ScheduledTask], now: u64) -> usize {
     tasks
         .iter()
-        .filter(|t| t.wakeup && t.last_run.map(|r| utc_day(r) == utc_day(now)).unwrap_or(false))
+        .filter(|t| {
+            t.wakeup
+                && t.last_run
+                    .map(|r| utc_day(r) == utc_day(now))
+                    .unwrap_or(false)
+        })
         .count()
 }
 
@@ -152,7 +177,9 @@ pub fn prune_fired_wakeups(tasks: &mut Vec<ScheduledTask>, now: u64) -> bool {
     let before = tasks.len();
     tasks.retain(|t| {
         !(t.wakeup
-            && t.last_run.map(|r| now.saturating_sub(r) > WAKEUP_FIRED_RETENTION_SECS).unwrap_or(false))
+            && t.last_run
+                .map(|r| now.saturating_sub(r) > WAKEUP_FIRED_RETENTION_SECS)
+                .unwrap_or(false))
     });
     tasks.len() != before
 }
@@ -212,7 +239,8 @@ pub fn save_schedules(path: &PathBuf, tasks: &[ScheduledTask]) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let content: String = tasks.iter()
+    let content: String = tasks
+        .iter()
         .filter_map(|t| serde_json::to_string(t).ok())
         .map(|s| s + "\n")
         .collect();
@@ -221,16 +249,18 @@ pub fn save_schedules(path: &PathBuf, tasks: &[ScheduledTask]) {
 
 /// Background task: polls every 60s, fires UserPrompt when a cron expression matches.
 pub async fn run_scheduler(
-    state:      SchedulerState,
-    bus:        BusHandle,
-    path:       PathBuf,
+    state: SchedulerState,
+    bus: BusHandle,
+    path: PathBuf,
     root_session: SessionId,
 ) {
     loop {
         tokio::time::sleep(tokio::time::Duration::from_secs(60)).await;
 
         let now = now_secs();
-        let now_dt = Utc.timestamp_opt(now as i64, 0).single()
+        let now_dt = Utc
+            .timestamp_opt(now as i64, 0)
+            .single()
             .unwrap_or_else(Utc::now);
 
         let mut tasks = state.lock().await;
@@ -261,8 +291,16 @@ pub async fn run_scheduler(
                     } else {
                         task.prompt.clone()
                     };
-                    eprintln!("[scheduler] firing wakeup '{}' → session {:?}", task.id, session);
-                    bus.emit(Event::UserPrompt { session, text, images: vec![] }).await;
+                    eprintln!(
+                        "[scheduler] firing wakeup '{}' → session {:?}",
+                        task.id, session
+                    );
+                    bus.emit(Event::UserPrompt {
+                        session,
+                        text,
+                        images: vec![],
+                    })
+                    .await;
                     task.last_run = Some(now);
                     changed = true;
                 }
@@ -275,25 +313,27 @@ pub async fn run_scheduler(
             };
 
             let last = task.last_run.unwrap_or(task.created_at);
-            let last_dt = Utc.timestamp_opt(last as i64, 0).single()
+            let last_dt = Utc
+                .timestamp_opt(last as i64, 0)
+                .single()
                 .unwrap_or_else(|| Utc::now() - chrono::Duration::seconds(120));
 
-            let should_fire = schedule.after(&last_dt)
+            let should_fire = schedule
+                .after(&last_dt)
                 .next()
                 .map(|next| next <= now_dt)
                 .unwrap_or(false);
 
             if should_fire {
-                let session = task.session_id
-                    .map(SessionId)
-                    .unwrap_or(root_session);
+                let session = task.session_id.map(SessionId).unwrap_or(root_session);
 
                 eprintln!("[scheduler] firing '{}' → session {:?}", task.id, session);
                 bus.emit(Event::UserPrompt {
                     session,
                     text: task.prompt.clone(),
                     images: vec![],
-                }).await;
+                })
+                .await;
 
                 task.last_run = Some(now);
                 changed = true;
@@ -309,9 +349,9 @@ pub async fn run_scheduler(
 
 /// Op handler: receives (session, call_id, tool_name, args) from supervisor, processes, emits ToolResult.
 pub fn spawn_scheduler_handler(
-    state:  SchedulerState,
-    path:   PathBuf,
-    bus:    BusHandle,
+    state: SchedulerState,
+    path: PathBuf,
+    bus: BusHandle,
     mut rx: mpsc::Receiver<(SessionId, ActionId, String, serde_json::Value)>,
 ) {
     tokio::spawn(async move {
@@ -323,25 +363,43 @@ pub fn spawn_scheduler_handler(
                 "schedule_wakeup" => handle_schedule_wakeup(&state, &path, session, &args).await,
                 "list_wakeups" => handle_list_wakeups(&state).await,
                 "cancel_wakeup" => handle_cancel_wakeup(&state, &path, &args).await,
-                _ => ToolOutput { ok: false, content: serde_json::json!("unknown scheduler tool") },
+                _ => ToolOutput {
+                    ok: false,
+                    content: serde_json::json!("unknown scheduler tool"),
+                },
             };
-            bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+            bus.emit(Event::ToolResult {
+                session,
+                call: call_id,
+                output,
+            })
+            .await;
         }
     });
 }
 
 async fn handle_schedule_task(
     state: &SchedulerState,
-    path:  &PathBuf,
-    args:  &serde_json::Value,
+    path: &PathBuf,
+    args: &serde_json::Value,
 ) -> ToolOutput {
     let cron_expr = match args["cron"].as_str() {
         Some(c) => c.to_string(),
-        None => return ToolOutput { ok: false, content: serde_json::json!("cron is required") },
+        None => {
+            return ToolOutput {
+                ok: false,
+                content: serde_json::json!("cron is required"),
+            }
+        }
     };
     let prompt = match args["prompt"].as_str() {
         Some(p) => p.to_string(),
-        None => return ToolOutput { ok: false, content: serde_json::json!("prompt is required") },
+        None => {
+            return ToolOutput {
+                ok: false,
+                content: serde_json::json!("prompt is required"),
+            }
+        }
     };
 
     // Validate the cron expression before storing
@@ -354,14 +412,14 @@ async fn handle_schedule_task(
 
     let session_id = args["session_id"].as_u64();
     let task = ScheduledTask {
-        id:         unique_id(),
-        cron:       cron_expr,
+        id: unique_id(),
+        cron: cron_expr,
         prompt,
         session_id,
         created_at: now_secs(),
-        last_run:   None,
-        at:         None,
-        wakeup:     false,
+        last_run: None,
+        at: None,
+        wakeup: false,
     };
     let id = task.id.clone();
     let mut tasks = state.lock().await;
@@ -369,72 +427,95 @@ async fn handle_schedule_task(
     save_schedules(path, &tasks);
 
     ToolOutput {
-        ok:      true,
+        ok: true,
         content: serde_json::json!({ "schedule_id": id, "status": "scheduled" }),
     }
 }
 
 async fn handle_list_schedules(state: &SchedulerState) -> ToolOutput {
     let tasks = state.lock().await;
-    let list: Vec<serde_json::Value> = tasks.iter().map(|t| serde_json::json!({
-        "id":         t.id,
-        "cron":       t.cron,
-        "prompt":     t.prompt,
-        "session_id": t.session_id,
-        "created_at": t.created_at,
-        "last_run":   t.last_run,
-    })).collect();
+    let list: Vec<serde_json::Value> = tasks
+        .iter()
+        .map(|t| {
+            serde_json::json!({
+                "id":         t.id,
+                "cron":       t.cron,
+                "prompt":     t.prompt,
+                "session_id": t.session_id,
+                "created_at": t.created_at,
+                "last_run":   t.last_run,
+            })
+        })
+        .collect();
     ToolOutput {
-        ok:      true,
+        ok: true,
         content: serde_json::json!(list),
     }
 }
 
 async fn handle_cancel_schedule(
     state: &SchedulerState,
-    path:  &PathBuf,
-    args:  &serde_json::Value,
+    path: &PathBuf,
+    args: &serde_json::Value,
 ) -> ToolOutput {
     let schedule_id = match args["schedule_id"].as_str() {
         Some(id) => id.to_string(),
-        None => return ToolOutput { ok: false, content: serde_json::json!("schedule_id is required") },
+        None => {
+            return ToolOutput {
+                ok: false,
+                content: serde_json::json!("schedule_id is required"),
+            }
+        }
     };
     let mut tasks = state.lock().await;
     let before = tasks.len();
     tasks.retain(|t| t.id != schedule_id);
     if tasks.len() == before {
         return ToolOutput {
-            ok:      false,
+            ok: false,
             content: serde_json::json!(format!("schedule '{}' not found", schedule_id)),
         };
     }
     save_schedules(path, &tasks);
     ToolOutput {
-        ok:      true,
+        ok: true,
         content: serde_json::json!({ "cancelled": schedule_id }),
     }
 }
 
 async fn handle_schedule_wakeup(
     state: &SchedulerState,
-    path:  &PathBuf,
+    path: &PathBuf,
     session: SessionId,
-    args:  &serde_json::Value,
+    args: &serde_json::Value,
 ) -> ToolOutput {
     if !wakeup_enabled() {
-        return ToolOutput { ok: false, content: serde_json::json!("wakeups are disabled on this node (AGENTD_WAKEUP=0)") };
+        return ToolOutput {
+            ok: false,
+            content: serde_json::json!("wakeups are disabled on this node (AGENTD_WAKEUP=0)"),
+        };
     }
     let note = match args["note"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => n.to_string(),
         None => return ToolOutput { ok: false, content: serde_json::json!("note is required — write it to your future self: context, why it matters, the next concrete action") },
     };
     if note.len() > 4000 {
-        return ToolOutput { ok: false, content: serde_json::json!("note too long (>4000 chars) — put the detail in cerebro and reference it") };
+        return ToolOutput {
+            ok: false,
+            content: serde_json::json!(
+                "note too long (>4000 chars) — put the detail in cerebro and reference it"
+            ),
+        };
     }
     let now = now_secs();
     let fire = match resolve_fire_at(args, now) {
         Ok(f) => f,
-        Err(e) => return ToolOutput { ok: false, content: serde_json::json!(e) },
+        Err(e) => {
+            return ToolOutput {
+                ok: false,
+                content: serde_json::json!(e),
+            }
+        }
     };
 
     let mut tasks = state.lock().await;
@@ -461,21 +542,21 @@ async fn handle_schedule_wakeup(
 
     let home = wakeup_home_session(session.0);
     let task = ScheduledTask {
-        id:         unique_id(),
-        cron:       String::new(),
-        prompt:     note,
+        id: unique_id(),
+        cron: String::new(),
+        prompt: note,
         session_id: home, // the scheduling session (M2-smoke amendment); None = root
         created_at: now,
-        last_run:   None,
-        at:         Some(fire),
-        wakeup:     true,
+        last_run: None,
+        at: Some(fire),
+        wakeup: true,
     };
     let id = task.id.clone();
     tasks.push(task);
     save_schedules(path, &tasks);
 
     ToolOutput {
-        ok:      true,
+        ok: true,
         content: serde_json::json!({
             "wakeup_id":     id,
             "fires_at":      rfc3339(fire),
@@ -495,27 +576,31 @@ async fn handle_list_wakeups(state: &SchedulerState) -> ToolOutput {
     let pending: Vec<serde_json::Value> = tasks
         .iter()
         .filter(|t| t.wakeup && t.last_run.is_none())
-        .map(|t| serde_json::json!({
-            "id":            t.id,
-            "note":          t.prompt,
-            "fires_at":      t.at.map(rfc3339),
-            "fires_in_secs": t.at.map(|a| a.saturating_sub(now)),
-            "scheduled_at":  rfc3339(t.created_at),
-            "fires_into":    t.session_id.map(|s| serde_json::json!(s))
-                                 .unwrap_or(serde_json::json!("root")),
-        }))
+        .map(|t| {
+            serde_json::json!({
+                "id":            t.id,
+                "note":          t.prompt,
+                "fires_at":      t.at.map(rfc3339),
+                "fires_in_secs": t.at.map(|a| a.saturating_sub(now)),
+                "scheduled_at":  rfc3339(t.created_at),
+                "fires_into":    t.session_id.map(|s| serde_json::json!(s))
+                                     .unwrap_or(serde_json::json!("root")),
+            })
+        })
         .collect();
     let fired: Vec<serde_json::Value> = tasks
         .iter()
         .filter(|t| t.wakeup && t.last_run.is_some())
-        .map(|t| serde_json::json!({
-            "id":       t.id,
-            "note":     t.prompt,
-            "fired_at": t.last_run.map(rfc3339),
-        }))
+        .map(|t| {
+            serde_json::json!({
+                "id":       t.id,
+                "note":     t.prompt,
+                "fired_at": t.last_run.map(rfc3339),
+            })
+        })
         .collect();
     ToolOutput {
-        ok:      true,
+        ok: true,
         content: serde_json::json!({
             "pending":       pending,
             "recently_fired": fired,
@@ -528,12 +613,17 @@ async fn handle_list_wakeups(state: &SchedulerState) -> ToolOutput {
 
 async fn handle_cancel_wakeup(
     state: &SchedulerState,
-    path:  &PathBuf,
-    args:  &serde_json::Value,
+    path: &PathBuf,
+    args: &serde_json::Value,
 ) -> ToolOutput {
     let id = match args["wakeup_id"].as_str() {
         Some(i) => i.to_string(),
-        None => return ToolOutput { ok: false, content: serde_json::json!("wakeup_id is required") },
+        None => {
+            return ToolOutput {
+                ok: false,
+                content: serde_json::json!("wakeup_id is required"),
+            }
+        }
     };
     let mut tasks = state.lock().await;
     let before = tasks.len();
@@ -547,7 +637,10 @@ async fn handle_cancel_wakeup(
         };
     }
     save_schedules(path, &tasks);
-    ToolOutput { ok: true, content: serde_json::json!({ "cancelled": id }) }
+    ToolOutput {
+        ok: true,
+        content: serde_json::json!({ "cancelled": id }),
+    }
 }
 
 #[cfg(test)]
@@ -570,17 +663,28 @@ mod wakeup_tests {
     #[test]
     fn resolve_fire_at_delay_and_rfc3339_and_epoch() {
         let now = 1_751_800_000u64; // 2025-07-06-ish
-        assert_eq!(resolve_fire_at(&serde_json::json!({"delay_secs": 3600}), now), Ok(now + 3600));
-        assert_eq!(resolve_fire_at(&serde_json::json!({"at": now + 7200}), now), Ok(now + 7200));
+        assert_eq!(
+            resolve_fire_at(&serde_json::json!({"delay_secs": 3600}), now),
+            Ok(now + 3600)
+        );
+        assert_eq!(
+            resolve_fire_at(&serde_json::json!({"at": now + 7200}), now),
+            Ok(now + 7200)
+        );
         let rfc = rfc3339(now + 7200);
-        assert_eq!(resolve_fire_at(&serde_json::json!({"at": rfc}), now), Ok(now + 7200));
+        assert_eq!(
+            resolve_fire_at(&serde_json::json!({"at": rfc}), now),
+            Ok(now + 7200)
+        );
     }
 
     #[test]
     fn resolve_fire_at_rejects_bad_shapes() {
         let now = 1_751_800_000u64;
         assert!(resolve_fire_at(&serde_json::json!({}), now).is_err());
-        assert!(resolve_fire_at(&serde_json::json!({"delay_secs": 60, "at": now + 900}), now).is_err());
+        assert!(
+            resolve_fire_at(&serde_json::json!({"delay_secs": 60, "at": now + 900}), now).is_err()
+        );
         assert!(resolve_fire_at(&serde_json::json!({"at": "next tuesday"}), now).is_err());
         // Below the 60s floor and beyond the 90-day horizon both reject.
         assert!(resolve_fire_at(&serde_json::json!({"delay_secs": 5}), now).is_err());
@@ -591,10 +695,10 @@ mod wakeup_tests {
     fn caps_count_pending_and_fired_today() {
         let now = 10 * 86_400 + 3_600; // day 10, 01:00 UTC
         let tasks = vec![
-            wk("a", Some(now + 60), None, true),               // pending
-            wk("b", Some(now - 60), Some(now - 30), true),     // fired today
+            wk("a", Some(now + 60), None, true),                   // pending
+            wk("b", Some(now - 60), Some(now - 30), true),         // fired today
             wk("c", Some(now - 90_000), Some(now - 90_000), true), // fired yesterday
-            wk("d", None, Some(now - 30), false),              // cron task — never counted
+            wk("d", None, Some(now - 30), false),                  // cron task — never counted
         ];
         assert_eq!(pending_wakeups(&tasks), 1);
         assert_eq!(fired_today(&tasks, now), 1);
@@ -645,7 +749,10 @@ mod wakeup_tests {
         // a wakeup into a worker session would be a self-revive loop past
         // the park/TTL economy.
         assert_eq!(wakeup_home_session(0), None);
-        assert_eq!(wakeup_home_session(apexos_core::WORKER_SESSION_BASE + 7), None);
+        assert_eq!(
+            wakeup_home_session(apexos_core::WORKER_SESSION_BASE + 7),
+            None
+        );
         assert_eq!(wakeup_home_session(1 << 63), None);
     }
 

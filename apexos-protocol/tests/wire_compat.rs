@@ -16,10 +16,10 @@ fn map_bearing_proposal_wire_shape_is_map_impl_independent() {
     env.insert("A2A_ROLE".into(), "edge".into());
 
     let p = EvolutionProposal::RegisterMcpServer {
-        name:    "vision".into(),
+        name: "vision".into(),
         command: "/usr/local/bin/vision-mcp".into(),
         env,
-        reason:  "add image capture".into(),
+        reason: "add image capture".into(),
     };
 
     let v = serde_json::to_value(&p).unwrap();

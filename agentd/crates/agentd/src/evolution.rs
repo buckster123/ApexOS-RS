@@ -71,7 +71,11 @@ pub fn encode_soul_target(path: Option<&std::path::Path>) -> String {
             let s = p.to_string_lossy();
             // The codec is line-oriented — never let a newline split the marker.
             let line = s.lines().next().unwrap_or(GLOBAL_SOUL_TARGET);
-            if line.is_empty() { GLOBAL_SOUL_TARGET.to_string() } else { line.to_string() }
+            if line.is_empty() {
+                GLOBAL_SOUL_TARGET.to_string()
+            } else {
+                line.to_string()
+            }
         }
     }
 }
@@ -158,7 +162,11 @@ pub fn parse_rollback_record_from_text(text: &str) -> Option<RollbackRecord> {
     let target = marker_line(text, "undo_target: ")
         .unwrap_or(GLOBAL_SOUL_TARGET)
         .to_string();
-    Some(RollbackRecord { undo, owner, target })
+    Some(RollbackRecord {
+        undo,
+        owner,
+        target,
+    })
 }
 
 /// Recover an undo snapshot from a `get_episode_memories` result — a JSON array of
@@ -176,10 +184,18 @@ pub fn parse_undo_from_episode_memories(mems_text: &str) -> Option<EvolutionProp
 pub fn parse_rollback_from_episode_memories(mems_text: &str) -> Option<RollbackRecord> {
     let arr = serde_json::from_str::<serde_json::Value>(mems_text).ok()?;
     for n in arr.as_array()? {
-        let Some(content) = n["content"].as_str() else { continue };
-        let Some(mut rec) = parse_rollback_record_from_text(content) else { continue };
+        let Some(content) = n["content"].as_str() else {
+            continue;
+        };
+        let Some(mut rec) = parse_rollback_record_from_text(content) else {
+            continue;
+        };
         if rec.owner.is_empty() {
-            if let Some(aid) = n["agent_id"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(aid) = n["agent_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 rec.owner = aid.to_string();
             }
         }
@@ -212,10 +228,15 @@ pub fn snapshot_is_linked(mems_text: &str, memory_id: &str) -> bool {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(mems_text) else {
         return false;
     };
-    let Some(arr) = v.as_array() else { return false };
+    let Some(arr) = v.as_array() else {
+        return false;
+    };
     arr.iter().any(|n| {
         n["id"].as_str() == Some(memory_id)
-            && n["content"].as_str().and_then(parse_rollback_record_from_text).is_some()
+            && n["content"]
+                .as_str()
+                .and_then(parse_rollback_record_from_text)
+                .is_some()
     })
 }
 
@@ -235,13 +256,18 @@ pub fn fossil_heal_args(node: &serde_json::Value, agent_id: &str) -> Option<serd
     }
     let id = node["id"].as_str()?;
 
-    let tags: Vec<String> = node["tags"].as_array()
-        .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+    let tags: Vec<String> = node["tags"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default();
-    let has_tags   = tags.iter().any(|t| t == "undo_snapshot");
+    let has_tags = tags.iter().any(|t| t == "undo_snapshot");
     let is_private = node["visibility"].as_str() == Some("private");
-    let owned      = !node["agent_id"].is_null();
-    let salience   = node["salience"].as_f64().unwrap_or(1.0);
+    let owned = !node["agent_id"].is_null();
+    let salience = node["salience"].as_f64().unwrap_or(1.0);
 
     if has_tags && is_private && owned && salience <= 0.3 {
         return None; // already clean
@@ -289,10 +315,12 @@ pub struct Prior {
 /// there is no "remove rule" variant).
 pub fn invert(proposal: &EvolutionProposal, prior: &Prior) -> Option<EvolutionProposal> {
     match proposal {
-        EvolutionProposal::UpdateSystemPrompt { .. } => Some(EvolutionProposal::UpdateSystemPrompt {
-            content: prior.old_soul.clone()?,
-            reason: "rollback".into(),
-        }),
+        EvolutionProposal::UpdateSystemPrompt { .. } => {
+            Some(EvolutionProposal::UpdateSystemPrompt {
+                content: prior.old_soul.clone()?,
+                reason: "rollback".into(),
+            })
+        }
         EvolutionProposal::UpdatePolicyRule { tool_pattern, .. } => {
             Some(EvolutionProposal::UpdatePolicyRule {
                 tool_pattern: tool_pattern.clone(),
@@ -371,7 +399,10 @@ pub fn plugins_toml_add(
     env: &HashMap<String, String>,
 ) -> Result<String> {
     let mut doc = toml_text.parse::<DocumentMut>()?;
-    if let Some(arr) = doc.get_mut("plugin").and_then(|v| v.as_array_of_tables_mut()) {
+    if let Some(arr) = doc
+        .get_mut("plugin")
+        .and_then(|v| v.as_array_of_tables_mut())
+    {
         let mut tbl = Table::new();
         tbl.insert("id", toml_edit::value(name));
         tbl.insert("cmd", toml_edit::value(command));
@@ -391,9 +422,15 @@ pub fn plugins_toml_add(
 /// Remove the `[[plugin]]` table whose `id` is `name` (no-op if absent).
 pub fn plugins_toml_remove(toml_text: &str, name: &str) -> Result<String> {
     let mut doc = toml_text.parse::<DocumentMut>()?;
-    if let Some(arr) = doc.get_mut("plugin").and_then(|v| v.as_array_of_tables_mut()) {
+    if let Some(arr) = doc
+        .get_mut("plugin")
+        .and_then(|v| v.as_array_of_tables_mut())
+    {
         let idx = (0..arr.len()).find(|&i| {
-            arr.get(i).and_then(|t| t.get("id")).and_then(|v| v.as_str()) == Some(name)
+            arr.get(i)
+                .and_then(|t| t.get("id"))
+                .and_then(|v| v.as_str())
+                == Some(name)
         });
         if let Some(i) = idx {
             arr.remove(i);
@@ -424,8 +461,16 @@ pub fn wishlist_append(
     let mut doc = existing
         .map(str::to_owned)
         .unwrap_or_else(|| WISHLIST_HEADER.to_string());
-    let bus_line = if bus.is_empty() { String::new() } else { format!("- attaches: {bus}\n") };
-    let source_line = if source.is_empty() { String::new() } else { format!("- source: {source}\n") };
+    let bus_line = if bus.is_empty() {
+        String::new()
+    } else {
+        format!("- attaches: {bus}\n")
+    };
+    let source_line = if source.is_empty() {
+        String::new()
+    } else {
+        format!("- source: {source}\n")
+    };
     doc.push_str(&format!(
         "\n## [#{id}] {part} → {capability}\n{bus_line}{source_line}- why: {reason}\n\
          - status: REQUESTED — seat it, reboot; the embodiment probe confirms it live\n",
@@ -437,7 +482,13 @@ pub fn wishlist_append(
 mod fossil_tests {
     use super::*;
 
-    fn fossil(content: &str, tags: &[&str], vis: &str, agent: Option<&str>, sal: f64) -> serde_json::Value {
+    fn fossil(
+        content: &str,
+        tags: &[&str],
+        vis: &str,
+        agent: Option<&str>,
+        sal: f64,
+    ) -> serde_json::Value {
         serde_json::json!({
             "id": "mem_x",
             "content": content,
@@ -451,32 +502,63 @@ mod fossil_tests {
     #[test]
     fn heals_the_colony_reported_fossil_shape() {
         // The live shape all three nodes verified: untagged, shared, unowned, salience 1.0.
-        let n = fossil("evolution apply: soul\nundo_snapshot: {\"kind\":\"update_system_prompt\"}",
-                       &[], "shared", None, 1.0);
+        let n = fossil(
+            "evolution apply: soul\nundo_snapshot: {\"kind\":\"update_system_prompt\"}",
+            &[],
+            "shared",
+            None,
+            1.0,
+        );
         let args = fossil_heal_args(&n, "APEX").expect("must heal");
         assert_eq!(args["visibility"], "private");
         assert_eq!(args["set_agent_id"], "APEX");
         assert!((args["salience"].as_f64().unwrap() - 0.25).abs() < 1e-9);
-        let tags: Vec<&str> = args["tags"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+        let tags: Vec<&str> = args["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap())
+            .collect();
         assert!(tags.contains(&"undo_snapshot") && tags.contains(&"evolution"));
     }
 
     #[test]
     fn clean_nodes_and_non_snapshots_are_untouched() {
         // Already-healed snapshot → None (idempotence).
-        let clean = fossil("x\nundo_snapshot: {}", &["evolution", "undo_snapshot"], "private", Some("APEX"), 0.25);
+        let clean = fossil(
+            "x\nundo_snapshot: {}",
+            &["evolution", "undo_snapshot"],
+            "private",
+            Some("APEX"),
+            0.25,
+        );
         assert!(fossil_heal_args(&clean, "APEX").is_none());
         // An ordinary memory that merely mentions evolution → never touched.
-        let normal = fossil("note about the evolution system design", &[], "shared", None, 1.0);
+        let normal = fossil(
+            "note about the evolution system design",
+            &[],
+            "shared",
+            None,
+            1.0,
+        );
         assert!(fossil_heal_args(&normal, "APEX").is_none());
     }
 
     #[test]
     fn owned_fossil_keeps_its_owner() {
         // Attributed but leaked-shared: heal visibility/tags/salience, no re-attribution.
-        let n = fossil("undo_snapshot: {}", &["evolution"], "shared", Some("GUEST-1"), 0.9);
+        let n = fossil(
+            "undo_snapshot: {}",
+            &["evolution"],
+            "shared",
+            Some("GUEST-1"),
+            0.9,
+        );
         let args = fossil_heal_args(&n, "APEX").expect("must heal");
-        assert!(args.get("set_agent_id").is_none(), "ownership is preserved, not overwritten");
+        assert!(
+            args.get("set_agent_id").is_none(),
+            "ownership is preserved, not overwritten"
+        );
         assert_eq!(args["visibility"], "private");
     }
 }
@@ -492,37 +574,61 @@ mod tests {
 
     #[test]
     fn kind_reads_the_serde_tag() {
-        let p = EvolutionProposal::UpdateSystemPrompt { content: "x".into(), reason: "r".into() };
+        let p = EvolutionProposal::UpdateSystemPrompt {
+            content: "x".into(),
+            reason: "r".into(),
+        };
         assert_eq!(kind(&p), "update_system_prompt");
         let p = EvolutionProposal::UpdatePolicyRule {
-            tool_pattern: "git_push".into(), new_rule: PolicyRule::Allow, reason: "r".into(),
+            tool_pattern: "git_push".into(),
+            new_rule: PolicyRule::Allow,
+            reason: "r".into(),
         };
         assert_eq!(kind(&p), "update_policy_rule");
         let p = EvolutionProposal::RequestHardware {
-            part: "p".into(), capability: "c".into(), reason: "r".into(),
-            bus: String::new(), source: String::new(),
+            part: "p".into(),
+            capability: "c".into(),
+            reason: "r".into(),
+            bus: String::new(),
+            source: String::new(),
         };
         assert_eq!(kind(&p), "request_hardware");
     }
 
     #[test]
     fn parse_id_from_title() {
-        assert_eq!(parse_evolution_id_from_title("evolution 42: update_policy_rule"), Some(EvolutionId(42)));
-        assert_eq!(parse_evolution_id_from_title("evolution  7 : x"), Some(EvolutionId(7)));
-        assert_eq!(parse_evolution_id_from_title("not an evolution title"), None);
+        assert_eq!(
+            parse_evolution_id_from_title("evolution 42: update_policy_rule"),
+            Some(EvolutionId(42))
+        );
+        assert_eq!(
+            parse_evolution_id_from_title("evolution  7 : x"),
+            Some(EvolutionId(7))
+        );
+        assert_eq!(
+            parse_evolution_id_from_title("not an evolution title"),
+            None
+        );
         assert_eq!(parse_evolution_id_from_title("evolution X: x"), None);
     }
 
     #[test]
     fn undo_snapshot_round_trips() {
         let undo = EvolutionProposal::UpdateSystemPrompt {
-            content: "old soul\nwith a newline".into(), reason: "rollback".into(),
+            content: "old soul\nwith a newline".into(),
+            reason: "rollback".into(),
         };
         let line = undo_step_line(
-            "system prompt updated (8 chars)", &undo, "GUEST-1", "/etc/agentd/souls/GUEST-1.md",
+            "system prompt updated (8 chars)",
+            &undo,
+            "GUEST-1",
+            "/etc/agentd/souls/GUEST-1.md",
         );
         let parsed = parse_undo_snapshot_from_text(&line).expect("should parse back");
-        assert!(json_eq(&parsed, &undo), "round-trip must preserve the snapshot");
+        assert!(
+            json_eq(&parsed, &undo),
+            "round-trip must preserve the snapshot"
+        );
         let rec = parse_rollback_record_from_text(&line).expect("full record");
         assert_eq!(rec.owner, "GUEST-1");
         assert_eq!(rec.target, "/etc/agentd/souls/GUEST-1.md");
@@ -534,10 +640,15 @@ mod tests {
         // The shape get_episode_memories returns: a JSON array of memory nodes,
         // the marker living inside each node's `content` string.
         let undo = EvolutionProposal::UpdatePolicyRule {
-            tool_pattern: "git_push".into(), new_rule: PolicyRule::Ask, reason: "rollback".into(),
+            tool_pattern: "git_push".into(),
+            new_rule: PolicyRule::Ask,
+            reason: "rollback".into(),
         };
         let content = undo_step_line(
-            "policy rule 'git_push' set to 'allow'", &undo, "APEX", GLOBAL_SOUL_TARGET,
+            "policy rule 'git_push' set to 'allow'",
+            &undo,
+            "APEX",
+            GLOBAL_SOUL_TARGET,
         );
         let mems = serde_json::json!([
             { "id": "mem_noise", "content": "unrelated memory, no marker here" },
@@ -553,7 +664,8 @@ mod tests {
     #[test]
     fn legacy_snapshot_without_owner_target_still_parses() {
         let undo = EvolutionProposal::UpdateSystemPrompt {
-            content: "old".into(), reason: "rollback".into(),
+            content: "old".into(),
+            reason: "rollback".into(),
         };
         let legacy = format!(
             "evolution apply: soul\nundo_snapshot: {}",
@@ -575,7 +687,8 @@ mod tests {
             "id": "mem_g",
             "agent_id": "GUEST-1",
             "content": legacy,
-        }]).to_string();
+        }])
+        .to_string();
         let from_node = parse_rollback_from_episode_memories(&mems).expect("node owner");
         assert_eq!(from_node.owner, "GUEST-1");
         let mut healed = from_node;
@@ -583,10 +696,14 @@ mod tests {
         assert_eq!(healed.target, "/etc/agentd/souls/GUEST-1.md");
         // Policy undos stay global even when the owner is a guest.
         let policy = EvolutionProposal::UpdatePolicyRule {
-            tool_pattern: "git_push".into(), new_rule: PolicyRule::Ask, reason: "rollback".into(),
+            tool_pattern: "git_push".into(),
+            new_rule: PolicyRule::Ask,
+            reason: "rollback".into(),
         };
         let mut pol = RollbackRecord {
-            undo: policy, owner: "GUEST-1".into(), target: GLOBAL_SOUL_TARGET.into(),
+            undo: policy,
+            owner: "GUEST-1".into(),
+            target: GLOBAL_SOUL_TARGET.into(),
         };
         heal_legacy_target(&mut pol, "APEX", Some("/etc/agentd/souls/GUEST-1.md"));
         assert_eq!(pol.target, GLOBAL_SOUL_TARGET);
@@ -624,7 +741,8 @@ mod tests {
     #[test]
     fn snapshot_link_readback_requires_id_and_parseable_record() {
         let undo = EvolutionProposal::UpdateSystemPrompt {
-            content: "old".into(), reason: "rollback".into(),
+            content: "old".into(),
+            reason: "rollback".into(),
         };
         let content = undo_step_line("pre-apply", &undo, "APEX", GLOBAL_SOUL_TARGET);
         let linked = serde_json::json!([
@@ -647,47 +765,98 @@ mod tests {
     #[test]
     fn invert_is_the_inverse_for_each_kind() {
         // soul: needs the prior content.
-        let p = EvolutionProposal::UpdateSystemPrompt { content: "new".into(), reason: "r".into() };
-        let prior = Prior { old_soul: Some("old".into()), ..Default::default() };
+        let p = EvolutionProposal::UpdateSystemPrompt {
+            content: "new".into(),
+            reason: "r".into(),
+        };
+        let prior = Prior {
+            old_soul: Some("old".into()),
+            ..Default::default()
+        };
         let inv = invert(&p, &prior).unwrap();
-        assert!(json_eq(&inv, &EvolutionProposal::UpdateSystemPrompt {
-            content: "old".into(), reason: "rollback".into(),
-        }));
+        assert!(json_eq(
+            &inv,
+            &EvolutionProposal::UpdateSystemPrompt {
+                content: "old".into(),
+                reason: "rollback".into(),
+            }
+        ));
         // soul with no captured prior ⇒ no undo.
         assert!(invert(&p, &Prior::default()).is_none());
 
         // policy: restores the prior rule; brand-new rule (no prior) ⇒ no undo.
         let p = EvolutionProposal::UpdatePolicyRule {
-            tool_pattern: "git_push".into(), new_rule: PolicyRule::Allow, reason: "r".into(),
+            tool_pattern: "git_push".into(),
+            new_rule: PolicyRule::Allow,
+            reason: "r".into(),
         };
-        let prior = Prior { old_policy_rule: Some(PolicyRule::Ask), ..Default::default() };
+        let prior = Prior {
+            old_policy_rule: Some(PolicyRule::Ask),
+            ..Default::default()
+        };
         let inv = invert(&p, &prior).unwrap();
-        assert!(json_eq(&inv, &EvolutionProposal::UpdatePolicyRule {
-            tool_pattern: "git_push".into(), new_rule: PolicyRule::Ask, reason: "rollback".into(),
-        }));
+        assert!(json_eq(
+            &inv,
+            &EvolutionProposal::UpdatePolicyRule {
+                tool_pattern: "git_push".into(),
+                new_rule: PolicyRule::Ask,
+                reason: "rollback".into(),
+            }
+        ));
         assert!(invert(&p, &Prior::default()).is_none());
 
         // register ⇄ unregister.
         let p = EvolutionProposal::RegisterMcpServer {
-            name: "occipital".into(), command: "occipital-mcp".into(),
-            env: HashMap::new(), reason: "r".into(),
+            name: "occipital".into(),
+            command: "occipital-mcp".into(),
+            env: HashMap::new(),
+            reason: "r".into(),
         };
-        assert!(json_eq(&invert(&p, &Prior::default()).unwrap(),
-            &EvolutionProposal::UnregisterMcpServer { name: "occipital".into(), reason: "rollback".into() }));
+        assert!(json_eq(
+            &invert(&p, &Prior::default()).unwrap(),
+            &EvolutionProposal::UnregisterMcpServer {
+                name: "occipital".into(),
+                reason: "rollback".into()
+            }
+        ));
 
-        let p = EvolutionProposal::UnregisterMcpServer { name: "occipital".into(), reason: "r".into() };
-        let prior = Prior { old_plugin_cmd: Some("occipital-mcp".into()), ..Default::default() };
-        assert!(json_eq(&invert(&p, &prior).unwrap(), &EvolutionProposal::RegisterMcpServer {
-            name: "occipital".into(), command: "occipital-mcp".into(),
-            env: HashMap::new(), reason: "rollback".into(),
-        }));
+        let p = EvolutionProposal::UnregisterMcpServer {
+            name: "occipital".into(),
+            reason: "r".into(),
+        };
+        let prior = Prior {
+            old_plugin_cmd: Some("occipital-mcp".into()),
+            ..Default::default()
+        };
+        assert!(json_eq(
+            &invert(&p, &prior).unwrap(),
+            &EvolutionProposal::RegisterMcpServer {
+                name: "occipital".into(),
+                command: "occipital-mcp".into(),
+                env: HashMap::new(),
+                reason: "rollback".into(),
+            }
+        ));
 
         // not reversible.
-        assert!(invert(&EvolutionProposal::HotReloadSubsystem {
-            subsystem: apexos_core::Subsystem::Policy }, &Prior::default()).is_none());
-        assert!(invert(&EvolutionProposal::RequestHardware {
-            part: "p".into(), capability: "c".into(), reason: "r".into(),
-            bus: String::new(), source: String::new() }, &Prior::default()).is_none());
+        assert!(invert(
+            &EvolutionProposal::HotReloadSubsystem {
+                subsystem: apexos_core::Subsystem::Policy
+            },
+            &Prior::default()
+        )
+        .is_none());
+        assert!(invert(
+            &EvolutionProposal::RequestHardware {
+                part: "p".into(),
+                capability: "c".into(),
+                reason: "r".into(),
+                bus: String::new(),
+                source: String::new()
+            },
+            &Prior::default()
+        )
+        .is_none());
     }
 
     #[test]
@@ -697,18 +866,30 @@ mod tests {
         assert!(new_toml.contains("git_push"));
         assert!(new_toml.contains("allow"));
         // The round trip: read it back.
-        assert_eq!(policy_rule_from_toml(&new_toml, "git_push"), Some(PolicyRule::Allow));
+        assert_eq!(
+            policy_rule_from_toml(&new_toml, "git_push"),
+            Some(PolicyRule::Allow)
+        );
         // Overwrite an existing rule.
         let (newer, _) = policy_toml_set_rule(&new_toml, "git_push", PolicyRule::Ask).unwrap();
-        assert_eq!(policy_rule_from_toml(&newer, "git_push"), Some(PolicyRule::Ask));
+        assert_eq!(
+            policy_rule_from_toml(&newer, "git_push"),
+            Some(PolicyRule::Ask)
+        );
     }
 
     #[test]
     fn plugins_add_then_remove_and_read_cmd() {
         let base = "[[plugin]]\nid = \"existing\"\ncmd = \"existing-cmd\"\n";
         let added = plugins_toml_add(base, "occipital", "occipital-mcp", &HashMap::new()).unwrap();
-        assert_eq!(plugin_cmd_from_toml(&added, "occipital").as_deref(), Some("occipital-mcp"));
-        assert_eq!(plugin_cmd_from_toml(&added, "existing").as_deref(), Some("existing-cmd"));
+        assert_eq!(
+            plugin_cmd_from_toml(&added, "occipital").as_deref(),
+            Some("occipital-mcp")
+        );
+        assert_eq!(
+            plugin_cmd_from_toml(&added, "existing").as_deref(),
+            Some("existing-cmd")
+        );
         let removed = plugins_toml_remove(&added, "occipital").unwrap();
         assert!(plugin_cmd_from_toml(&removed, "occipital").is_none());
         assert!(plugin_cmd_from_toml(&removed, "existing").is_some());
@@ -716,7 +897,15 @@ mod tests {
 
     #[test]
     fn wishlist_seeds_header_then_appends() {
-        let first = wishlist_append(None, 3, "AMG8833", "thermal eyes", "see heat", "i2c", "inventory:amg8833");
+        let first = wishlist_append(
+            None,
+            3,
+            "AMG8833",
+            "thermal eyes",
+            "see heat",
+            "i2c",
+            "inventory:amg8833",
+        );
         assert!(first.starts_with("# ApexOS hardware wishlist"));
         assert!(first.contains("[#3] AMG8833 → thermal eyes"));
         assert!(first.contains("- attaches: i2c"));

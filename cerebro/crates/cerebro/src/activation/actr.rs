@@ -70,11 +70,8 @@ mod tests {
     fn more_recent_access_wins() {
         let now = now_fixed();
         let recent = vec![now - Duration::seconds(10)];
-        let stale  = vec![now - Duration::seconds(86400 * 30)];
-        assert!(
-            base_level_activation(&recent, now, 0.5) >
-            base_level_activation(&stale,  now, 0.5)
-        );
+        let stale = vec![now - Duration::seconds(86400 * 30)];
+        assert!(base_level_activation(&recent, now, 0.5) > base_level_activation(&stale, now, 0.5));
     }
 
     #[test]

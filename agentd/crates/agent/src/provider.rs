@@ -16,7 +16,11 @@ pub enum Chunk {
     /// Complete thinking block with signature — MUST be retained in history.
     ThinkingBlock { thinking: String, signature: String },
     /// Complete tool-use block — push to assistant_blocks + pending_tools.
-    ToolUse { id: String, name: String, input: Value },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
     /// End of this assistant turn.
     Done,
 }

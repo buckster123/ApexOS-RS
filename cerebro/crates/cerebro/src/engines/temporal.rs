@@ -14,7 +14,9 @@ impl Default for SemanticEngine {
 }
 
 impl SemanticEngine {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// Extract key concepts from text content.
     ///
@@ -46,14 +48,20 @@ impl SemanticEngine {
         let mut sorted: Vec<(String, u32)> = freq.into_iter().collect();
         // Sort by frequency desc, then alphabetically for determinism
         sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        sorted.into_iter().take(max_concepts).map(|(w, _)| w).collect()
+        sorted
+            .into_iter()
+            .take(max_concepts)
+            .map(|(w, _)| w)
+            .collect()
     }
 
     /// Enrich a node with extracted concepts stored in metadata.
     ///
     /// Only extracts if `node.metadata["concepts"]` is absent or null.
     pub fn enrich_node(&self, mut node: MemoryNode) -> MemoryNode {
-        let already_set = node.metadata.get("concepts")
+        let already_set = node
+            .metadata
+            .get("concepts")
             .map(|v| !v.is_null())
             .unwrap_or(false);
         if already_set {
@@ -83,11 +91,13 @@ fn tokenize_words(lower: &str) -> Vec<String> {
 
     for (i, &b) in bytes.iter().enumerate() {
         let in_word = match start {
-            None    => b.is_ascii_lowercase(),
+            None => b.is_ascii_lowercase(),
             Some(_) => b.is_ascii_alphanumeric() || b == b'_' || b == b'-',
         };
         if in_word {
-            if start.is_none() { start = Some(i); }
+            if start.is_none() {
+                start = Some(i);
+            }
         } else if let Some(s) = start.take() {
             words.push(lower[s..i].to_string());
         }
@@ -113,20 +123,121 @@ fn is_title_word(s: &str) -> bool {
 }
 
 fn is_stop_word(w: &str) -> bool {
-    matches!(w,
-        "the"|"a"|"an"|"is"|"are"|"was"|"were"|"be"|"been"|"being"|
-        "have"|"has"|"had"|"do"|"does"|"did"|"will"|"would"|"could"|
-        "should"|"may"|"might"|"shall"|"can"|"need"|"dare"|"ought"|
-        "used"|"to"|"of"|"in"|"for"|"on"|"with"|"at"|"by"|"from"|
-        "as"|"into"|"through"|"during"|"before"|"after"|"above"|
-        "below"|"between"|"out"|"off"|"over"|"under"|"again"|"further"|
-        "then"|"once"|"here"|"there"|"when"|"where"|"why"|"how"|"all"|
-        "each"|"every"|"both"|"few"|"more"|"most"|"other"|"some"|
-        "such"|"no"|"nor"|"not"|"only"|"own"|"same"|"so"|"than"|
-        "too"|"very"|"just"|"because"|"but"|"and"|"or"|"if"|"while"|
-        "that"|"this"|"these"|"those"|"it"|"its"|"i"|"you"|"he"|
-        "she"|"we"|"they"|"me"|"him"|"her"|"us"|"them"|"my"|"your"|
-        "his"|"our"|"their"|"what"|"which"|"who"|"whom"
+    matches!(
+        w,
+        "the"
+            | "a"
+            | "an"
+            | "is"
+            | "are"
+            | "was"
+            | "were"
+            | "be"
+            | "been"
+            | "being"
+            | "have"
+            | "has"
+            | "had"
+            | "do"
+            | "does"
+            | "did"
+            | "will"
+            | "would"
+            | "could"
+            | "should"
+            | "may"
+            | "might"
+            | "shall"
+            | "can"
+            | "need"
+            | "dare"
+            | "ought"
+            | "used"
+            | "to"
+            | "of"
+            | "in"
+            | "for"
+            | "on"
+            | "with"
+            | "at"
+            | "by"
+            | "from"
+            | "as"
+            | "into"
+            | "through"
+            | "during"
+            | "before"
+            | "after"
+            | "above"
+            | "below"
+            | "between"
+            | "out"
+            | "off"
+            | "over"
+            | "under"
+            | "again"
+            | "further"
+            | "then"
+            | "once"
+            | "here"
+            | "there"
+            | "when"
+            | "where"
+            | "why"
+            | "how"
+            | "all"
+            | "each"
+            | "every"
+            | "both"
+            | "few"
+            | "more"
+            | "most"
+            | "other"
+            | "some"
+            | "such"
+            | "no"
+            | "nor"
+            | "not"
+            | "only"
+            | "own"
+            | "same"
+            | "so"
+            | "than"
+            | "too"
+            | "very"
+            | "just"
+            | "because"
+            | "but"
+            | "and"
+            | "or"
+            | "if"
+            | "while"
+            | "that"
+            | "this"
+            | "these"
+            | "those"
+            | "it"
+            | "its"
+            | "i"
+            | "you"
+            | "he"
+            | "she"
+            | "we"
+            | "they"
+            | "me"
+            | "him"
+            | "her"
+            | "us"
+            | "them"
+            | "my"
+            | "your"
+            | "his"
+            | "our"
+            | "their"
+            | "what"
+            | "which"
+            | "who"
+            | "whom"
     )
 }
 
@@ -135,13 +246,21 @@ mod tests {
     use super::*;
     use crate::types::MemoryType;
 
-    fn engine() -> SemanticEngine { SemanticEngine::new() }
+    fn engine() -> SemanticEngine {
+        SemanticEngine::new()
+    }
 
     #[test]
     fn extract_concepts_filters_stop_words() {
         let concepts = engine().extract_concepts("the quick brown fox jumps over the lazy dog", 10);
-        assert!(!concepts.contains(&"the".to_string()), "stop word should be filtered");
-        assert!(!concepts.contains(&"over".to_string()), "stop word should be filtered");
+        assert!(
+            !concepts.contains(&"the".to_string()),
+            "stop word should be filtered"
+        );
+        assert!(
+            !concepts.contains(&"over".to_string()),
+            "stop word should be filtered"
+        );
         assert!(concepts.contains(&"quick".to_string()) || concepts.contains(&"brown".to_string()));
     }
 
@@ -163,20 +282,31 @@ mod tests {
     fn extract_concepts_bigrams_get_boost() {
         // "Rust Memory" is a bigram of title-case words — should appear boosted
         let concepts = engine().extract_concepts("Rust Memory is the best Rust Memory system", 10);
-        assert!(concepts.contains(&"rust memory".to_string()), "bigram should be extracted");
+        assert!(
+            concepts.contains(&"rust memory".to_string()),
+            "bigram should be extracted"
+        );
     }
 
     #[test]
     fn enrich_node_adds_concepts_when_empty() {
-        let node = MemoryNode::new("sqlite vector storage engine for rust", MemoryType::Semantic);
+        let node = MemoryNode::new(
+            "sqlite vector storage engine for rust",
+            MemoryType::Semantic,
+        );
         let enriched = engine().enrich_node(node);
-        let concepts = enriched.metadata["concepts"].as_array().expect("concepts array");
+        let concepts = enriched.metadata["concepts"]
+            .as_array()
+            .expect("concepts array");
         assert!(!concepts.is_empty(), "concepts should be added");
     }
 
     #[test]
     fn enrich_node_skips_when_already_set() {
-        let mut node = MemoryNode::new("sqlite vector storage engine for rust", MemoryType::Semantic);
+        let mut node = MemoryNode::new(
+            "sqlite vector storage engine for rust",
+            MemoryType::Semantic,
+        );
         node.metadata = serde_json::json!({"concepts": ["already", "set"]});
         let enriched = engine().enrich_node(node);
         let concepts = enriched.metadata["concepts"].as_array().unwrap();

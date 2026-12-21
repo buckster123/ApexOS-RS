@@ -328,9 +328,13 @@ impl FaceGl {
         unsafe {
             let gl = glow::Context::from_loader_function_cstr(|s| get_proc_address(s));
 
-            let program = gl.create_program().map_err(|e| format!("create_program: {e}"))?;
+            let program = gl
+                .create_program()
+                .map_err(|e| format!("create_program: {e}"))?;
             for (kind, src) in [(glow::VERTEX_SHADER, VERT), (glow::FRAGMENT_SHADER, FRAG)] {
-                let sh = gl.create_shader(kind).map_err(|e| format!("create_shader: {e}"))?;
+                let sh = gl
+                    .create_shader(kind)
+                    .map_err(|e| format!("create_shader: {e}"))?;
                 gl.shader_source(sh, src);
                 gl.compile_shader(sh);
                 if !gl.get_shader_compile_status(sh) {
@@ -341,7 +345,10 @@ impl FaceGl {
             }
             gl.link_program(program);
             if !gl.get_program_link_status(program) {
-                return Err(format!("program link: {}", gl.get_program_info_log(program)));
+                return Err(format!(
+                    "program link: {}",
+                    gl.get_program_info_log(program)
+                ));
             }
 
             // Fullscreen triangle.
@@ -350,12 +357,16 @@ impl FaceGl {
                 verts.as_ptr() as *const u8,
                 verts.len() * core::mem::size_of::<f32>(),
             );
-            let vao = gl.create_vertex_array().map_err(|e| format!("create_vao: {e}"))?;
+            let vao = gl
+                .create_vertex_array()
+                .map_err(|e| format!("create_vao: {e}"))?;
             let vbo = gl.create_buffer().map_err(|e| format!("create_vbo: {e}"))?;
             gl.bind_vertex_array(Some(vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes, glow::STATIC_DRAW);
-            let loc = gl.get_attrib_location(program, "pos").ok_or("attrib 'pos' missing")?;
+            let loc = gl
+                .get_attrib_location(program, "pos")
+                .ok_or("attrib 'pos' missing")?;
             gl.enable_vertex_attrib_array(loc);
             gl.vertex_attrib_pointer_f32(loc, 2, glow::FLOAT, false, 0, 0);
             gl.bind_vertex_array(None);
@@ -376,9 +387,23 @@ impl FaceGl {
             let u_cheek = gl.get_uniform_location(program, "u_cheek");
 
             Ok(Self {
-                gl, program, vao, vbo, u_time, u_res, u_origin,
-                u_accent, u_eyes, u_brow, u_mouth, u_gaze, u_intensity, u_blush,
-                u_head, u_anim, u_cheek,
+                gl,
+                program,
+                vao,
+                vbo,
+                u_time,
+                u_res,
+                u_origin,
+                u_accent,
+                u_eyes,
+                u_brow,
+                u_mouth,
+                u_gaze,
+                u_intensity,
+                u_blush,
+                u_head,
+                u_anim,
+                u_cheek,
             })
         }
     }
@@ -422,7 +447,8 @@ impl FaceGl {
 
             self.gl.disable(glow::DEPTH_TEST);
             self.gl.enable(glow::BLEND);
-            self.gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl
+                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
             self.gl.use_program(Some(self.program));
             if let Some(u) = self.u_time.as_ref() {
                 self.gl.uniform_1_f32(Some(u), time);
@@ -435,13 +461,15 @@ impl FaceGl {
             }
             // Expression uniforms (mirrored from the 2D FaceView via FaceGl).
             if let Some(u) = self.u_accent.as_ref() {
-                self.gl.uniform_3_f32(Some(u), expr.accent[0], expr.accent[1], expr.accent[2]);
+                self.gl
+                    .uniform_3_f32(Some(u), expr.accent[0], expr.accent[1], expr.accent[2]);
             }
             if let Some(u) = self.u_eyes.as_ref() {
                 self.gl.uniform_2_f32(Some(u), expr.eye_l, expr.eye_r);
             }
             if let Some(u) = self.u_brow.as_ref() {
-                self.gl.uniform_3_f32(Some(u), expr.brow, expr.brow_skew, expr.brow_angle);
+                self.gl
+                    .uniform_3_f32(Some(u), expr.brow, expr.brow_skew, expr.brow_angle);
             }
             if let Some(u) = self.u_mouth.as_ref() {
                 self.gl.uniform_2_f32(Some(u), expr.mouth, expr.open);
@@ -456,7 +484,8 @@ impl FaceGl {
                 self.gl.uniform_1_f32(Some(u), expr.blush);
             }
             if let Some(u) = self.u_head.as_ref() {
-                self.gl.uniform_2_f32(Some(u), expr.head_roll, expr.head_pitch);
+                self.gl
+                    .uniform_2_f32(Some(u), expr.head_roll, expr.head_pitch);
             }
             if let Some(u) = self.u_anim.as_ref() {
                 self.gl.uniform_2_f32(Some(u), expr.talk, expr.tear);

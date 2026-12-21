@@ -14,8 +14,12 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
-pub fn sqlite_db() -> PathBuf { data_dir().join("cerebro.db") }
-pub fn export_dir() -> PathBuf { data_dir().join("exports") }
+pub fn sqlite_db() -> PathBuf {
+    data_dir().join("cerebro.db")
+}
+pub fn export_dir() -> PathBuf {
+    data_dir().join("exports")
+}
 
 // ---------------------------------------------------------------------------
 // Embedding
@@ -43,19 +47,19 @@ pub const FSRS_MAX_STABILITY: f32 = 365.0;
 // ---------------------------------------------------------------------------
 // Recall scoring weights
 // ---------------------------------------------------------------------------
-pub const SCORE_WEIGHT_VECTOR: f32       = 0.35;
-pub const SCORE_WEIGHT_ACTIVATION: f32   = 0.30;
+pub const SCORE_WEIGHT_VECTOR: f32 = 0.35;
+pub const SCORE_WEIGHT_ACTIVATION: f32 = 0.30;
 pub const SCORE_WEIGHT_RETRIEVABILITY: f32 = 0.20;
-pub const SCORE_WEIGHT_SALIENCE: f32     = 0.15;
+pub const SCORE_WEIGHT_SALIENCE: f32 = 0.15;
 
 // ---------------------------------------------------------------------------
 // Spreading activation
 // ---------------------------------------------------------------------------
-pub const SPREADING_MAX_HOPS: u8         = 2;
-pub const SPREADING_DECAY_PER_HOP: f32   = 0.6;
+pub const SPREADING_MAX_HOPS: u8 = 2;
+pub const SPREADING_DECAY_PER_HOP: f32 = 0.6;
 pub const SPREADING_ACTIVATION_THRESHOLD: f32 = 0.05;
 pub const SPREADING_MAX_ACTIVATED: usize = 50;
-pub const LINK_DECAY_HALFLIFE_DAYS: f32  = 30.0;
+pub const LINK_DECAY_HALFLIFE_DAYS: f32 = 30.0;
 
 // ---------------------------------------------------------------------------
 // Dream engine
@@ -78,18 +82,18 @@ pub const PRUNE_CANDIDATE_SALIENCE: f32 = 0.25;
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub db_path:       PathBuf,
+    pub db_path: PathBuf,
     pub anthropic_key: Option<String>,
-    pub embed_model:   String,
+    pub embed_model: String,
 }
 
 impl Config {
     pub fn from_env() -> anyhow::Result<Self> {
         Ok(Self {
-            db_path:       sqlite_db(),
+            db_path: sqlite_db(),
             anthropic_key: env::var("ANTHROPIC_API_KEY").ok(),
-            embed_model:   env::var("CEREBRO_EMBED_MODEL")
-                               .unwrap_or_else(|_| EMBED_MODEL.to_string()),
+            embed_model: env::var("CEREBRO_EMBED_MODEL")
+                .unwrap_or_else(|_| EMBED_MODEL.to_string()),
         })
     }
 }

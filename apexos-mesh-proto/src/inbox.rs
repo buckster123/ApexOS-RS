@@ -68,9 +68,9 @@ impl InboxTable {
     }
 
     pub fn contains(&self, sender: u16, ctr: u64) -> bool {
-        self.slots.iter().any(|s| {
-            matches!(s, Some(e) if e.sender == sender && e.ctr == ctr)
-        })
+        self.slots
+            .iter()
+            .any(|s| matches!(s, Some(e) if e.sender == sender && e.ctr == ctr))
     }
 
     /// Insert or ignore a duplicate. `Err` if the packet is too large or

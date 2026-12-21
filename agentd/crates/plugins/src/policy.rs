@@ -1,6 +1,6 @@
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
-use serde::Deserialize;
 // ── config types (loaded from policy.toml) ────────────────────────────────────
 
 // PolicyMode lives in apexos_core so EvolutionProposal can reference it
@@ -21,7 +21,10 @@ pub enum Rule {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Decision { Allow, Ask }
+pub enum Decision {
+    Allow,
+    Ask,
+}
 
 // NOTE: do NOT `#[derive(Default)]` here. PolicyConfig.subagents is
 // `#[serde(default)]`, so a policy.toml with NO `[subagents]` table (the shipped
@@ -44,16 +47,22 @@ pub struct SubagentsConfig {
 impl Default for SubagentsConfig {
     fn default() -> Self {
         Self {
-            max_depth:      default_max_depth(),
+            max_depth: default_max_depth(),
             max_concurrent: default_max_concurrent(),
-            inherit_mode:   default_inherit_mode(),
+            inherit_mode: default_inherit_mode(),
         }
     }
 }
 
-fn default_max_depth()      -> u32  { 4 }
-fn default_max_concurrent() -> u32  { 16 }
-fn default_inherit_mode()   -> bool { true }
+fn default_max_depth() -> u32 {
+    4
+}
+fn default_max_concurrent() -> u32 {
+    16
+}
+fn default_inherit_mode() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct PolicyConfig {
@@ -75,8 +84,7 @@ impl PolicyConfig {
     /// Parse a policy config from a TOML string. Shared by `load` and by the
     /// evolution applier's validate-before-persist check.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
-        toml::from_str(text)
-            .map_err(|e| anyhow::anyhow!("policy.toml parse error: {}", e))
+        toml::from_str(text).map_err(|e| anyhow::anyhow!("policy.toml parse error: {}", e))
     }
 }
 
@@ -91,8 +99,9 @@ pub fn policy_toml_set_mode(
         .map_err(|e| anyhow::anyhow!("policy.toml parse error: {e}"))?;
     doc["mode"] = toml_edit::value(mode.as_toml_str());
     let new_toml = doc.to_string();
-    let config = PolicyConfig::parse(&new_toml)
-        .map_err(|e| anyhow::anyhow!("rejected policy mode edit (would corrupt policy.toml): {e}"))?;
+    let config = PolicyConfig::parse(&new_toml).map_err(|e| {
+        anyhow::anyhow!("rejected policy mode edit (would corrupt policy.toml): {e}")
+    })?;
     if config.mode != mode {
         anyhow::bail!(
             "policy mode did not round-trip (wanted {}, got {:?})",
@@ -106,8 +115,8 @@ pub fn policy_toml_set_mode(
 impl From<apexos_core::PolicyRule> for Rule {
     fn from(r: apexos_core::PolicyRule) -> Self {
         match r {
-            apexos_core::PolicyRule::Allow     => Rule::Allow,
-            apexos_core::PolicyRule::Ask       => Rule::Ask,
+            apexos_core::PolicyRule::Allow => Rule::Allow,
+            apexos_core::PolicyRule::Ask => Rule::Ask,
             apexos_core::PolicyRule::Workspace => Rule::Workspace,
         }
     }
@@ -121,7 +130,9 @@ pub struct PolicyEngine {
 }
 
 impl PolicyEngine {
-    pub fn new(config: PolicyConfig) -> Self { Self { config } }
+    pub fn new(config: PolicyConfig) -> Self {
+        Self { config }
+    }
 
     /// Evaluate whether `tool_name` may proceed without user confirmation.
     /// `path` is the filesystem path argument from the tool call, if any.
@@ -159,9 +170,9 @@ impl PolicyEngine {
 
     fn apply_rule(&self, rule: Option<&Rule>, path: Option<&str>) -> Decision {
         match rule {
-            None                  => Decision::Ask,   // unknown tool → safe default
-            Some(Rule::Allow)     => Decision::Allow,
-            Some(Rule::Ask)       => Decision::Ask,
+            None => Decision::Ask, // unknown tool → safe default
+            Some(Rule::Allow) => Decision::Allow,
+            Some(Rule::Ask) => Decision::Ask,
             Some(Rule::Workspace) => self.workspace_decision(path),
         }
     }
@@ -171,12 +182,17 @@ impl PolicyEngine {
         // Reject traversal: a non-existent write target with `..` would otherwise
         // canonicalize-fail and slip past the component-prefix check below.
         // Mirrors the guard delete_path already applies.
-        if p.contains("..") { return Decision::Ask; }
-        let Ok(ws) = std::env::var("AGENTD_WORKSPACE") else { return Decision::Ask };
-        if ws.is_empty() { return Decision::Ask; }
+        if p.contains("..") {
+            return Decision::Ask;
+        }
+        let Ok(ws) = std::env::var("AGENTD_WORKSPACE") else {
+            return Decision::Ask;
+        };
+        if ws.is_empty() {
+            return Decision::Ask;
+        }
 
-        let ws_canon = std::fs::canonicalize(&ws)
-            .unwrap_or_else(|_| std::path::PathBuf::from(&ws));
+        let ws_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| std::path::PathBuf::from(&ws));
         // Canonicalize the target. A not-yet-existing target resolves through
         // its nearest EXISTING ancestor (canonicalize_lenient), so a symlinked
         // parent dir can't smuggle an "inside the workspace" string whose real
@@ -206,7 +222,9 @@ pub fn requests_yolo_elevation(tool: &str, args: &serde_json::Value) -> bool {
 }
 
 pub fn yolo_grant_present(args: &serde_json::Value) -> bool {
-    args.get(YOLO_GRANT_KEY).and_then(|v| v.as_bool()).unwrap_or(false)
+    args.get(YOLO_GRANT_KEY)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 /// Strip any model-supplied grant key, then stamp only if `approved`.
@@ -246,26 +264,50 @@ mod tests {
     fn engine(mode: PolicyMode, rules: &[(&str, Rule)]) -> PolicyEngine {
         PolicyEngine::new(PolicyConfig {
             mode,
-            rules: rules.iter().map(|(k, v)| (k.to_string(), v.clone())).collect(),
+            rules: rules
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
             ..Default::default()
         })
     }
 
     #[test]
     fn yolo_elevation_is_goal_create_true_only() {
-        assert!(requests_yolo_elevation("goal_create", &serde_json::json!({"yolo": true})));
-        assert!(!requests_yolo_elevation("goal_create", &serde_json::json!({"yolo": false})));
-        assert!(!requests_yolo_elevation("goal_create", &serde_json::json!({})));
-        assert!(!requests_yolo_elevation("goal_create", &serde_json::json!({"yolo": "true"})));
-        assert!(!requests_yolo_elevation("goal_resume", &serde_json::json!({"yolo": true})));
-        assert!(!requests_yolo_elevation("run_command", &serde_json::json!({"yolo": true})));
+        assert!(requests_yolo_elevation(
+            "goal_create",
+            &serde_json::json!({"yolo": true})
+        ));
+        assert!(!requests_yolo_elevation(
+            "goal_create",
+            &serde_json::json!({"yolo": false})
+        ));
+        assert!(!requests_yolo_elevation(
+            "goal_create",
+            &serde_json::json!({})
+        ));
+        assert!(!requests_yolo_elevation(
+            "goal_create",
+            &serde_json::json!({"yolo": "true"})
+        ));
+        assert!(!requests_yolo_elevation(
+            "goal_resume",
+            &serde_json::json!({"yolo": true})
+        ));
+        assert!(!requests_yolo_elevation(
+            "run_command",
+            &serde_json::json!({"yolo": true})
+        ));
     }
 
     #[test]
     fn yolo_grant_ignores_model_key_until_stamped() {
         let mut args = serde_json::json!({"yolo": true, "__yolo_granted": true});
         apply_yolo_grant("goal_create", &mut args, false);
-        assert!(!yolo_grant_present(&args), "model-supplied grant must be stripped");
+        assert!(
+            !yolo_grant_present(&args),
+            "model-supplied grant must be stripped"
+        );
         apply_yolo_grant("goal_create", &mut args, true);
         assert!(yolo_grant_present(&args));
         let mut gated = serde_json::json!({"objective": "x"});
@@ -292,7 +334,7 @@ mod tests {
     fn yolo_allows_everything() {
         let e = engine(PolicyMode::Yolo, &[("shell.exec", Rule::Ask)]);
         assert_eq!(e.check("shell.exec", None), Decision::Allow);
-        assert_eq!(e.check("anything", None),   Decision::Allow);
+        assert_eq!(e.check("anything", None), Decision::Allow);
     }
 
     #[test]
@@ -317,18 +359,18 @@ mod tests {
     fn wildcard_matches_prefixed_tools() {
         let e = engine(PolicyMode::Suggest, &[("cerebro.*", Rule::Allow)]);
         assert_eq!(e.check("cerebro.recall", None), Decision::Allow);
-        assert_eq!(e.check("cerebro.store", None),  Decision::Allow);
-        assert_eq!(e.check("cerebro", None),        Decision::Ask);  // bare name, no dot
-        assert_eq!(e.check("cerebro_other", None),  Decision::Ask);  // wrong separator
+        assert_eq!(e.check("cerebro.store", None), Decision::Allow);
+        assert_eq!(e.check("cerebro", None), Decision::Ask); // bare name, no dot
+        assert_eq!(e.check("cerebro_other", None), Decision::Ask); // wrong separator
     }
 
     #[test]
     fn exact_match_wins_over_wildcard() {
-        let e = engine(PolicyMode::Suggest, &[
-            ("cerebro.*",    Rule::Allow),
-            ("cerebro.exec", Rule::Ask),
-        ]);
-        assert_eq!(e.check("cerebro.exec", None),   Decision::Ask);
+        let e = engine(
+            PolicyMode::Suggest,
+            &[("cerebro.*", Rule::Allow), ("cerebro.exec", Rule::Ask)],
+        );
+        assert_eq!(e.check("cerebro.exec", None), Decision::Ask);
         assert_eq!(e.check("cerebro.recall", None), Decision::Allow);
     }
 
@@ -352,7 +394,10 @@ mod tests {
         std::env::set_var("AGENTD_WORKSPACE", "/tmp");
         let e = engine(PolicyMode::Suggest, &[("write_file", Rule::Workspace)]);
         // /tmp exists so canonicalize succeeds
-        assert_eq!(e.check("write_file", Some("/tmp/file.txt")), Decision::Allow);
+        assert_eq!(
+            e.check("write_file", Some("/tmp/file.txt")),
+            Decision::Allow
+        );
         std::env::remove_var("AGENTD_WORKSPACE");
     }
 
@@ -385,8 +430,9 @@ mod tests {
         // symlink's REAL destination, not the raw string — the old fallback
         // (`canonicalize(p).unwrap_or(raw)`) trusted the unresolved prefix.
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let base = std::env::temp_dir().join(format!("apexos_policy_symlink_{}", std::process::id()));
-        let ws      = base.join("ws");
+        let base =
+            std::env::temp_dir().join(format!("apexos_policy_symlink_{}", std::process::id()));
+        let ws = base.join("ws");
         let outside = base.join("outside");
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
@@ -396,10 +442,16 @@ mod tests {
 
         let e = engine(PolicyMode::Suggest, &[("write_file", Rule::Workspace)]);
         let sneaky = ws.join("escape").join("new_file.txt");
-        assert_eq!(e.check("write_file", Some(sneaky.to_str().unwrap())), Decision::Ask);
+        assert_eq!(
+            e.check("write_file", Some(sneaky.to_str().unwrap())),
+            Decision::Ask
+        );
         // ...while an honest not-yet-existing nested target inside the ws stays Allow
         let honest = ws.join("newdir").join("new_file.txt");
-        assert_eq!(e.check("write_file", Some(honest.to_str().unwrap())), Decision::Allow);
+        assert_eq!(
+            e.check("write_file", Some(honest.to_str().unwrap())),
+            Decision::Allow
+        );
 
         std::env::remove_var("AGENTD_WORKSPACE");
         let _ = std::fs::remove_dir_all(&base);
@@ -448,10 +500,10 @@ inherit_mode    = false
 "#;
         let cfg: PolicyConfig = toml::from_str(toml).unwrap();
         assert_eq!(cfg.mode, PolicyMode::AutoEdit);
-        assert_eq!(cfg.rules["fs.read"],    Rule::Allow);
+        assert_eq!(cfg.rules["fs.read"], Rule::Allow);
         assert_eq!(cfg.rules["shell.exec"], Rule::Ask);
-        assert_eq!(cfg.rules["cerebro.*"],  Rule::Allow);
-        assert_eq!(cfg.rules["fs.write"],   Rule::Workspace);
+        assert_eq!(cfg.rules["cerebro.*"], Rule::Allow);
+        assert_eq!(cfg.rules["fs.write"], Rule::Workspace);
         assert_eq!(cfg.subagents.max_depth, 3);
         assert_eq!(cfg.subagents.max_concurrent, 8);
         assert!(!cfg.subagents.inherit_mode);
@@ -464,7 +516,10 @@ inherit_mode    = false
     #[test]
     fn absent_subagents_section_keeps_intended_defaults() {
         let cfg = PolicyConfig::parse("mode = \"yolo\"\n").unwrap();
-        assert_eq!(cfg.subagents.max_depth, 4, "absent [subagents] must NOT yield max_depth=0");
+        assert_eq!(
+            cfg.subagents.max_depth, 4,
+            "absent [subagents] must NOT yield max_depth=0"
+        );
         assert_eq!(cfg.subagents.max_concurrent, 16);
         assert!(cfg.subagents.inherit_mode);
         // And SubagentsConfig::default() (what serde calls for the absent section).

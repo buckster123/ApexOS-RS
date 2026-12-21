@@ -1,17 +1,17 @@
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
-use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PluginConfig {
-    pub id:      String,
-    pub cmd:     String,
+    pub id: String,
+    pub cmd: String,
     #[serde(default)]
-    pub args:    Vec<String>,
+    pub args: Vec<String>,
     #[serde(default)]
     pub restart: RestartPolicy,
-    pub cwd:     Option<String>,
-    pub env:     Option<HashMap<String, String>>,
+    pub cwd: Option<String>,
+    pub env: Option<HashMap<String, String>>,
     /// `stdio` (default — spawn `cmd`) or `unix` (connect to `socket`).
     #[serde(default)]
     pub transport: PluginTransport,
@@ -44,8 +44,8 @@ struct PluginsFile {
 pub fn load(path: &Path) -> anyhow::Result<Vec<PluginConfig>> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("cannot read {}: {}", path.display(), e))?;
-    let file: PluginsFile = toml::from_str(&text)
-        .map_err(|e| anyhow::anyhow!("plugins.toml parse error: {}", e))?;
+    let file: PluginsFile =
+        toml::from_str(&text).map_err(|e| anyhow::anyhow!("plugins.toml parse error: {}", e))?;
     Ok(file.plugin)
 }
 

@@ -3,8 +3,10 @@ pub mod fsrs;
 pub mod spreading;
 
 pub use actr::{actr_activation, base_level_activation};
-pub use fsrs::{retrievability, update_difficulty_on_recall,
-               update_stability_on_lapse, update_stability_on_recall};
+pub use fsrs::{
+    retrievability, update_difficulty_on_recall, update_stability_on_lapse,
+    update_stability_on_recall,
+};
 pub use spreading::{reachable_frontier, spread, spread_events, spread_traced, TraceEvent};
 
 // ---------------------------------------------------------------------------
@@ -16,7 +18,9 @@ pub use spreading::{reachable_frontier, spread, spread_events, spread_traced, Tr
 /// `threshold` (τ) and `noise` (s) from config: default 0.0 and 0.4.
 /// Matches Python `recall_probability(activation, threshold, noise)`.
 pub fn recall_probability(activation: f32, threshold: f32, noise: f32) -> f32 {
-    if activation == f32::NEG_INFINITY { return 0.0; }
+    if activation == f32::NEG_INFINITY {
+        return 0.0;
+    }
     if noise <= 0.0 {
         return if activation >= threshold { 1.0 } else { 0.0 };
     }
@@ -42,15 +46,18 @@ pub fn recall_score(
     salience: f32,
 ) -> f32 {
     use crate::config::{
-        ACTR_NOISE, ACTR_RETRIEVAL_THRESHOLD,
-        SCORE_WEIGHT_ACTIVATION, SCORE_WEIGHT_RETRIEVABILITY,
+        ACTR_NOISE, ACTR_RETRIEVAL_THRESHOLD, SCORE_WEIGHT_ACTIVATION, SCORE_WEIGHT_RETRIEVABILITY,
         SCORE_WEIGHT_SALIENCE, SCORE_WEIGHT_VECTOR,
     };
-    let activation_score = recall_probability(base_level + associative, ACTR_RETRIEVAL_THRESHOLD, ACTR_NOISE);
-    let score = SCORE_WEIGHT_VECTOR        * vector_sim.clamp(0.0, 1.0)
-              + SCORE_WEIGHT_ACTIVATION    * activation_score
-              + SCORE_WEIGHT_RETRIEVABILITY * fsrs.clamp(0.0, 1.0)
-              + SCORE_WEIGHT_SALIENCE       * salience.clamp(0.0, 1.0);
+    let activation_score = recall_probability(
+        base_level + associative,
+        ACTR_RETRIEVAL_THRESHOLD,
+        ACTR_NOISE,
+    );
+    let score = SCORE_WEIGHT_VECTOR * vector_sim.clamp(0.0, 1.0)
+        + SCORE_WEIGHT_ACTIVATION * activation_score
+        + SCORE_WEIGHT_RETRIEVABILITY * fsrs.clamp(0.0, 1.0)
+        + SCORE_WEIGHT_SALIENCE * salience.clamp(0.0, 1.0);
     score.clamp(0.0, 1.0)
 }
 

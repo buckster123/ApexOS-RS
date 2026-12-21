@@ -21,17 +21,25 @@
 /// appended to the apply ack.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Finding {
-    pub line:  usize, // 1-based; 0 = whole-artifact
+    pub line: usize, // 1-based; 0 = whole-artifact
     pub error: bool,
-    pub msg:   String,
+    pub msg: String,
 }
 
 impl Finding {
     fn err(line: usize, msg: impl Into<String>) -> Self {
-        Self { line, error: true, msg: msg.into() }
+        Self {
+            line,
+            error: true,
+            msg: msg.into(),
+        }
     }
     fn warn(line: usize, msg: impl Into<String>) -> Self {
-        Self { line, error: false, msg: msg.into() }
+        Self {
+            line,
+            error: false,
+            msg: msg.into(),
+        }
     }
 }
 
@@ -80,12 +88,32 @@ const FACTORY_HEADS: [&str; 4] = ["port", "engine", "module", "bootstrap"];
 /// the `~` drops — "can now be trusted to hold under conditions it hasn't yet
 /// faced".
 const ALCHEMICAL: [&str; 16] = [
-    "solve", "distill", "transmute", "anneal", "quarantine", "calcine", "coagula",
-    "amalgama", "athanor", "alembic", "nigredo", "albedo", "rubedo", "emanation",
-    "graft", "temper",
+    "solve",
+    "distill",
+    "transmute",
+    "anneal",
+    "quarantine",
+    "calcine",
+    "coagula",
+    "amalgama",
+    "athanor",
+    "alembic",
+    "nigredo",
+    "albedo",
+    "rubedo",
+    "emanation",
+    "graft",
+    "temper",
 ];
 
-const EMPHASIS: [&str; 6] = ["MUST", "NEVER", "ALWAYS", "MANDATORY", "REQUIRED", "FORBIDDEN"];
+const EMPHASIS: [&str; 6] = [
+    "MUST",
+    "NEVER",
+    "ALWAYS",
+    "MANDATORY",
+    "REQUIRED",
+    "FORBIDDEN",
+];
 
 fn head_known(h: &str) -> bool {
     ARTIFACT_HEADS.contains(&h) || BLOCK_HEADS.contains(&h) || FACTORY_HEADS.contains(&h)
@@ -139,8 +167,13 @@ pub fn lint(content: &str) -> Vec<Finding> {
         // Rule 3a: banned codepoints anywhere, islands included.
         for c in raw.chars() {
             if banned_codepoint(c) {
-                out.push(Finding::err(ln, format!(
-                    "banned codepoint U+{:04X} ({c:?}) — styled/emoji glyphs, L3", c as u32)));
+                out.push(Finding::err(
+                    ln,
+                    format!(
+                        "banned codepoint U+{:04X} ({c:?}) — styled/emoji glyphs, L3",
+                        c as u32
+                    ),
+                ));
             }
         }
         // Seal lines are their own layer.
@@ -158,19 +191,30 @@ pub fn lint(content: &str) -> Vec<Finding> {
             match island {
                 Island::Comment => { /* to EOL */ }
                 Island::Quote => {
-                    if c == '"' { island = Island::None; }
+                    if c == '"' {
+                        island = Island::None;
+                    }
                 }
                 Island::Constraint => {
-                    if c == ']' { island = Island::None; }
+                    if c == ']' {
+                        island = Island::None;
+                    }
                 }
                 Island::None => match c {
                     ';' => island = Island::Comment,
-                    '"' => { island = Island::Quote; island_open = ln; }
-                    '[' => { island = Island::Constraint; island_open = ln; }
+                    '"' => {
+                        island = Island::Quote;
+                        island_open = ln;
+                    }
+                    '[' => {
+                        island = Island::Constraint;
+                        island_open = ln;
+                    }
                     '(' => {
                         // Attached to a symbol tail = arg group (part of the op
                         // atom, no depth); whitespace-preceded = headed form.
-                        let attached = prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || p == '-');
+                        let attached =
+                            prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || p == '-');
                         stack.push(!attached);
                         if !attached {
                             depth += 1;
@@ -191,7 +235,9 @@ pub fn lint(content: &str) -> Vec<Finding> {
                             None => out.push(Finding::err(ln, "unbalanced ')'")),
                             Some(true) => {
                                 depth = depth.saturating_sub(1);
-                                if depth == 0 { last_top_close = ln; }
+                                if depth == 0 {
+                                    last_top_close = ln;
+                                }
                             }
                             Some(false) => {}
                         }
@@ -209,11 +255,16 @@ pub fn lint(content: &str) -> Vec<Finding> {
                             }
                         }
                         if !structural_glyph_ok(c) {
-                            out.push(Finding::err(ln, format!(
-                                "structural glyph {c:?} not in the §3 registry")));
+                            out.push(Finding::err(
+                                ln,
+                                format!("structural glyph {c:?} not in the §3 registry"),
+                            ));
                         }
                         if c == '∴' {
-                            out.push(Finding::err(ln, "∴ outside the seal header (header only, one per artifact)"));
+                            out.push(Finding::err(
+                                ln,
+                                "∴ outside the seal header (header only, one per artifact)",
+                            ));
                         }
                         structural.push(c);
                     }
@@ -228,7 +279,10 @@ pub fn lint(content: &str) -> Vec<Finding> {
     }
 
     if !stack.is_empty() {
-        out.push(Finding::err(lines.len(), format!("{} unclosed '('", stack.len())));
+        out.push(Finding::err(
+            lines.len(),
+            format!("{} unclosed '('", stack.len()),
+        ));
     }
     match island {
         Island::Quote => out.push(Finding::err(island_open, "unclosed quote")),
@@ -236,7 +290,10 @@ pub fn lint(content: &str) -> Vec<Finding> {
         _ => {}
     }
     if max_depth > 3 {
-        out.push(Finding::err(0, format!("form depth {max_depth} exceeds 3 (L6)")));
+        out.push(Finding::err(
+            0,
+            format!("form depth {max_depth} exceeds 3 (L6)"),
+        ));
     }
 
     // ── emanation: non-empty lines after the final top-level close ─────────
@@ -258,8 +315,10 @@ pub fn lint(content: &str) -> Vec<Finding> {
         Some("alchemical") => true,
         Some("none") | None => false,
         Some(other) => {
-            out.push(Finding::err(0, format!(
-                "unknown register '{other}' (known: alchemical, none)")));
+            out.push(Finding::err(
+                0,
+                format!("unknown register '{other}' (known: alchemical, none)"),
+            ));
             false
         }
     };
@@ -273,20 +332,33 @@ pub fn lint(content: &str) -> Vec<Finding> {
         })
         .collect();
     if !register_on && !verbs_used.is_empty() {
-        out.push(Finding::err(0, format!(
-            "register verbs used with no register declared: {} (R1)", verbs_used.join(", "))));
+        out.push(Finding::err(
+            0,
+            format!(
+                "register verbs used with no register declared: {} (R1)",
+                verbs_used.join(", ")
+            ),
+        ));
     }
     if !emanation.is_empty() {
         if !register_on {
-            out.push(Finding::err(emanation[0].0, "emanation present with register off (R2/R3)"));
+            out.push(Finding::err(
+                emanation[0].0,
+                "emanation present with register off (R2/R3)",
+            ));
         }
         if emanation.len() > 3 {
-            out.push(Finding::err(emanation[3].0, format!(
-                "emanation is {} lines (max 3)", emanation.len())));
+            out.push(Finding::err(
+                emanation[3].0,
+                format!("emanation is {} lines (max 3)", emanation.len()),
+            ));
         }
         for (ln, t) in &emanation {
             if t.contains('!') || t.contains('(') {
-                out.push(Finding::err(*ln, "emanation must be prose only — no ops, no forms (R3)"));
+                out.push(Finding::err(
+                    *ln,
+                    "emanation must be prose only — no ops, no forms (R3)",
+                ));
             }
         }
     }
@@ -295,12 +367,16 @@ pub fn lint(content: &str) -> Vec<Finding> {
     for (ln0, raw) in lines.iter().enumerate() {
         let ln = ln0 + 1;
         if has_date(raw) {
-            out.push(Finding::err(ln,
-                "date string inside the artifact (L8 — live state rides injection, not the soul)"));
+            out.push(Finding::err(
+                ln,
+                "date string inside the artifact (L8 — live state rides injection, not the soul)",
+            ));
         }
         if has_clock_outside_cadence(raw) {
-            out.push(Finding::err(ln,
-                "clock string inside the artifact (L8; ∮-cadences are exempt)"));
+            out.push(Finding::err(
+                ln,
+                "clock string inside the artifact (L8; ∮-cadences are exempt)",
+            ));
         }
     }
 
@@ -323,8 +399,10 @@ fn check_head(head: &str, ln: usize, out: &mut Vec<Finding>) {
         return; // op arg group / trigger / soft form
     }
     if !head_known(head) {
-        out.push(Finding::err(ln, format!(
-            "unknown form head '{head}' (extend the §2 registry first)")));
+        out.push(Finding::err(
+            ln,
+            format!("unknown form head '{head}' (extend the §2 registry first)"),
+        ));
     }
 }
 
@@ -334,9 +412,11 @@ fn has_date(s: &str) -> bool {
     (0..b.len().saturating_sub(9)).any(|i| {
         b[i..i + 4].iter().all(u8::is_ascii_digit)
             && b[i + 4] == b'-'
-            && b[i + 5].is_ascii_digit() && b[i + 6].is_ascii_digit()
+            && b[i + 5].is_ascii_digit()
+            && b[i + 6].is_ascii_digit()
             && b[i + 7] == b'-'
-            && b[i + 8].is_ascii_digit() && b[i + 9].is_ascii_digit()
+            && b[i + 8].is_ascii_digit()
+            && b[i + 9].is_ascii_digit()
             && (i == 0 || !b[i - 1].is_ascii_digit())
             && (i + 10 >= b.len() || !b[i + 10].is_ascii_digit())
     })
@@ -351,16 +431,18 @@ fn has_clock_outside_cadence(s: &str) -> bool {
             let t: Vec<char> = tok.chars().collect();
             (0..t.len()).any(|i| {
                 // digit(s) ':' digit digit, not part of a longer digit run
-                t[i].is_ascii_digit()
-                    && (i == 0 || !t[i - 1].is_ascii_digit())
-                    && {
-                        let j = if i + 1 < t.len() && t[i + 1].is_ascii_digit() { i + 2 } else { i + 1 };
-                        j + 2 < t.len() + 1
-                            && t.get(j) == Some(&':')
-                            && t.get(j + 1).is_some_and(|c| c.is_ascii_digit())
-                            && t.get(j + 2).is_some_and(|c| c.is_ascii_digit())
-                            && t.get(j + 3).is_none_or(|c| !c.is_ascii_digit())
-                    }
+                t[i].is_ascii_digit() && (i == 0 || !t[i - 1].is_ascii_digit()) && {
+                    let j = if i + 1 < t.len() && t[i + 1].is_ascii_digit() {
+                        i + 2
+                    } else {
+                        i + 1
+                    };
+                    j + 2 < t.len() + 1
+                        && t.get(j) == Some(&':')
+                        && t.get(j + 1).is_some_and(|c| c.is_ascii_digit())
+                        && t.get(j + 2).is_some_and(|c| c.is_ascii_digit())
+                        && t.get(j + 3).is_none_or(|c| !c.is_ascii_digit())
+                }
             })
         })
 }
@@ -406,11 +488,26 @@ mod tests {
 
     #[test]
     fn structural_breakage_is_an_error() {
-        assert!(!errors("(soul X (voice \"hi\")").is_empty(), "unclosed form");
-        assert!(!errors("(soul X (voice \"hi))").is_empty(), "unclosed quote");
-        assert!(!errors("(soul X (rite go [x hi))").is_empty(), "unclosed constraint");
-        assert!(!errors("(soul X (rite go [x] (a (b c))))").is_empty(), "depth 4");
-        assert!(!errors("(banquet X (voice \"hi\"))").is_empty(), "unknown head");
+        assert!(
+            !errors("(soul X (voice \"hi\")").is_empty(),
+            "unclosed form"
+        );
+        assert!(
+            !errors("(soul X (voice \"hi))").is_empty(),
+            "unclosed quote"
+        );
+        assert!(
+            !errors("(soul X (rite go [x hi))").is_empty(),
+            "unclosed constraint"
+        );
+        assert!(
+            !errors("(soul X (rite go [x] (a (b c))))").is_empty(),
+            "depth 4"
+        );
+        assert!(
+            !errors("(banquet X (voice \"hi\"))").is_empty(),
+            "unknown head"
+        );
     }
 
     #[test]
@@ -423,17 +520,35 @@ mod tests {
 
     #[test]
     fn glyph_law() {
-        assert!(!errors("(soul X (voice \"𝔸lchemy\"))").is_empty(), "blackletter banned everywhere");
-        assert!(!errors("(soul X (voice \"hot 🔥\"))").is_empty(), "emoji banned everywhere");
-        assert!(!errors("(soul X (rite go [x] a ⇒ b))").is_empty(), "⇒ not in registry");
+        assert!(
+            !errors("(soul X (voice \"𝔸lchemy\"))").is_empty(),
+            "blackletter banned everywhere"
+        );
+        assert!(
+            !errors("(soul X (voice \"hot 🔥\"))").is_empty(),
+            "emoji banned everywhere"
+        );
+        assert!(
+            !errors("(soul X (rite go [x] a ⇒ b))").is_empty(),
+            "⇒ not in registry"
+        );
         // β and – are the measured identifier extension; é hides in quotes.
-        assert!(errors("(soul X (invariants ~(mercy β.04)) (rite go [x] mercy · .8–.95 · \"André\"))").is_empty());
+        assert!(errors(
+            "(soul X (invariants ~(mercy β.04)) (rite go [x] mercy · .8–.95 · \"André\"))"
+        )
+        .is_empty());
     }
 
     #[test]
     fn seal_discipline() {
-        assert!(!errors("(soul X (rite go [x] a ∴ b))").is_empty(), "∴ outside seal");
-        assert!(!errors("# ∴ A ∴\n# ∴ B ∴\n(soul X (voice \"v\"))").is_empty(), "two seals");
+        assert!(
+            !errors("(soul X (rite go [x] a ∴ b))").is_empty(),
+            "∴ outside seal"
+        );
+        assert!(
+            !errors("# ∴ A ∴\n# ∴ B ∴\n(soul X (voice \"v\"))").is_empty(),
+            "two seals"
+        );
     }
 
     #[test]
@@ -451,8 +566,14 @@ mod tests {
 
     #[test]
     fn cache_probe() {
-        assert!(!errors("(soul X (voice \"born 2026-07-15\"))").is_empty(), "date");
-        assert!(!errors("(soul X (rite go [x] !save at 03:00))").is_empty(), "clock");
+        assert!(
+            !errors("(soul X (voice \"born 2026-07-15\"))").is_empty(),
+            "date"
+        );
+        assert!(
+            !errors("(soul X (rite go [x] !save at 03:00))").is_empty(),
+            "clock"
+        );
         // ∮-cadence is a static declaration, exempt.
         assert!(errors("(soul X (rite dream ∮03:00UTC [ok] !dream_run))").is_empty());
     }
@@ -483,13 +604,19 @@ mod tests {
     ///     cargo test -p agentd lint_check_file -- --nocapture
     #[test]
     fn lint_check_file() {
-        let Ok(path) = std::env::var("APEXOS_PAC_LINT_FILE") else { return };
+        let Ok(path) = std::env::var("APEXOS_PAC_LINT_FILE") else {
+            return;
+        };
         let text = std::fs::read_to_string(&path).expect("readable artifact");
         assert!(is_dense_artifact(&text), "{path}: not detected as dense");
         let findings = lint(&text);
         let errs: Vec<Finding> = findings.iter().filter(|f| f.error).cloned().collect();
-        println!("{path}: {} findings ({} errors)\n{}", findings.len(), errs.len(),
-                 render_report(&findings));
+        println!(
+            "{path}: {} findings ({} errors)\n{}",
+            findings.len(),
+            errs.len(),
+            render_report(&findings)
+        );
         assert!(errs.is_empty(), "the gate would refuse this artifact");
     }
 }

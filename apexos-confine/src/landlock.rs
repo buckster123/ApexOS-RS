@@ -512,13 +512,8 @@ mod tests {
 
     #[test]
     fn net_profile_does_not_grant_dev_as_a_parent() {
-        let rules = tools_worker_rules_for(
-            Path::new("/var/lib/agentd/workspace"),
-            &[],
-            &[],
-            &[],
-            false,
-        );
+        let rules =
+            tools_worker_rules_for(Path::new("/var/lib/agentd/workspace"), &[], &[], &[], false);
         assert!(!rules.rw.iter().any(|p| p == Path::new("/dev")));
         assert!(rules.rw.iter().any(|p| p == Path::new("/dev/null")));
         assert!(rules.rw.iter().any(|p| p == Path::new("/tmp")));

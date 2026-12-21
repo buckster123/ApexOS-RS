@@ -2,10 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use petgraph::graph::NodeIndex;
 
-use crate::{
-    storage::graph::GraphStore,
-    types::MemoryId,
-};
+use crate::{storage::graph::GraphStore, types::MemoryId};
 
 /// LinkEngine — association cortex.
 /// Traverses and analyzes the typed associative link network.
@@ -20,7 +17,9 @@ impl Default for LinkEngine {
 }
 
 impl LinkEngine {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 
     /// Find the shortest directed path between two memories using BFS.
     ///
@@ -58,7 +57,9 @@ impl LinkEngine {
                     loop {
                         path.push(graph.graph[n].clone());
                         let p = parent[&n];
-                        if p == n { break; } // hit the source sentinel
+                        if p == n {
+                            break;
+                        } // hit the source sentinel
                         n = p;
                     }
                     path.reverse();
@@ -79,13 +80,17 @@ impl LinkEngine {
     ) -> Vec<MemoryId> {
         let neighbors_a: HashSet<MemoryId> = match graph.index.get(id_a) {
             None => HashSet::new(),
-            Some(&idx) => graph.graph.neighbors(idx)
+            Some(&idx) => graph
+                .graph
+                .neighbors(idx)
                 .map(|n| graph.graph[n].clone())
                 .collect(),
         };
         let neighbors_b: HashSet<MemoryId> = match graph.index.get(id_b) {
             None => HashSet::new(),
-            Some(&idx) => graph.graph.neighbors(idx)
+            Some(&idx) => graph
+                .graph
+                .neighbors(idx)
                 .map(|n| graph.graph[n].clone())
                 .collect(),
         };
@@ -128,16 +133,23 @@ mod tests {
         let g = make_graph(&["a", "b", "c"], &[("a", "b"), ("b", "c")]);
         let engine = LinkEngine::new();
         let path = engine.find_path(&g, &MemoryId("a".into()), &MemoryId("c".into()));
-        assert_eq!(path, Some(vec![
-            MemoryId("a".into()), MemoryId("b".into()), MemoryId("c".into()),
-        ]));
+        assert_eq!(
+            path,
+            Some(vec![
+                MemoryId("a".into()),
+                MemoryId("b".into()),
+                MemoryId("c".into()),
+            ])
+        );
     }
 
     #[test]
     fn find_path_returns_none_when_disconnected() {
         let g = make_graph(&["a", "b"], &[]); // no edges
         let engine = LinkEngine::new();
-        assert!(engine.find_path(&g, &MemoryId("a".into()), &MemoryId("b".into())).is_none());
+        assert!(engine
+            .find_path(&g, &MemoryId("a".into()), &MemoryId("b".into()))
+            .is_none());
     }
 
     #[test]

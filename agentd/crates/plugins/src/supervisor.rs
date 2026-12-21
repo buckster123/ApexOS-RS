@@ -1,9 +1,3 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
-use std::path::PathBuf;
-use tokio::sync::{mpsc, oneshot, RwLock};
-use tokio::process::Command;
-use std::process::Stdio;
-use apexos_core::{ActionId, BusHandle, Event, EvolutionId, EvolutionProposal, PluginId, SessionId, ToolCall, ToolOutput};
 use crate::config::{PluginConfig, PluginTransport, RestartPolicy};
 use crate::mcp::McpClient;
 use crate::plugin_env::plugin_child_env;
@@ -11,7 +5,16 @@ use crate::policy::{
     apply_yolo_grant, requests_yolo_elevation, Decision, PolicyEngine, PolicyMode,
 };
 use crate::tool_claim::{claim_tool_name, stamps_agent_id, stamps_workspace};
-use crate::vast::{VastState, VastPhase, VastInstance, vastai, load_recipes};
+use crate::vast::{load_recipes, vastai, VastInstance, VastPhase, VastState};
+use apexos_core::{
+    ActionId, BusHandle, Event, EvolutionId, EvolutionProposal, PluginId, SessionId, ToolCall,
+    ToolOutput,
+};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::process::Command;
+use tokio::sync::{mpsc, oneshot, RwLock};
 
 /// Process-global monotonic source of `EvolutionId`s. Each proposed evolution
 /// gets a unique id for the lifetime of the process, so the rollback-snapshot
@@ -35,8 +38,8 @@ struct Plugin {
 
 struct PendingApproval {
     session: SessionId,
-    call:    ToolCall,
-    nonce:   u64,
+    call: ToolCall,
+    nonce: u64,
 }
 
 /// Non-zero CSPRNG nonce. Zero is reserved for "missing" on the wire.
@@ -58,17 +61,12 @@ fn take_matching_approval(
     nonce: u64,
 ) -> Option<PendingApproval> {
     match map.get(&action) {
-        Some(p) if p.session == session && p.nonce != 0 && p.nonce == nonce => {
-            map.remove(&action)
-        }
+        Some(p) if p.session == session && p.nonce != 0 && p.nonce == nonce => map.remove(&action),
         _ => None,
     }
 }
 
-fn purge_session_approvals(
-    map: &mut HashMap<ActionId, PendingApproval>,
-    session: SessionId,
-) {
+fn purge_session_approvals(map: &mut HashMap<ActionId, PendingApproval>, session: SessionId) {
     map.retain(|_, p| p.session != session);
 }
 
@@ -77,25 +75,35 @@ pub enum SupervisorCmd {
     /// exit (status 0) — needed so a `RestartPolicy::OnFailure` plugin restarts
     /// on a crash but not on a clean shutdown (the exit status was discarded
     /// before, so `OnFailure` silently behaved like `Never`).
-    PluginDied  { id: PluginId, success: bool },
+    PluginDied { id: PluginId, success: bool },
     /// Start a brand-new plugin (appended to plugins.toml by evolution applier).
     SpawnPlugin { config: PluginConfig },
     /// Kill a plugin and remove it from the registry; does NOT restart.
-    KillPlugin  { id: PluginId },
+    KillPlugin { id: PluginId },
     /// Kill a plugin and restart it (in-place upgrade / config change).
-    HotReload   { id: PluginId },
+    HotReload { id: PluginId },
     /// Direct tool call bypassing policy — reply arrives on the oneshot sender.
-    DirectCall  { tool: String, args: serde_json::Value, reply: oneshot::Sender<ToolOutput> },
+    DirectCall {
+        tool: String,
+        args: serde_json::Value,
+        reply: oneshot::Sender<ToolOutput>,
+    },
     /// Wire the live soul.md Arc so read_soul_md returns current content.
-    SetSoulArc  { arc: Arc<RwLock<String>> },
+    SetSoulArc { arc: Arc<RwLock<String>> },
     /// Wire the scheduler op channel so schedule_* tools route to the scheduler task.
-    SetScheduleTx { tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)> },
+    SetScheduleTx {
+        tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>,
+    },
     /// Wire the council op channel so convene_council routes to the council handler.
-    SetCouncilTx  { tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)> },
+    SetCouncilTx {
+        tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
+    },
     /// Wire the VastState Arc so vast_* virtual tools can read/write instance state.
-    SetVastState  { state: VastState },
+    SetVastState { state: VastState },
     /// Wire the self-update channel so apply_daemon_update routes to its handler.
-    SetSelfUpdateTx { tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)> },
+    SetSelfUpdateTx {
+        tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
+    },
 }
 
 /// Thin handle for calling plugin tools directly from non-agent code (e.g. the
@@ -106,10 +114,13 @@ pub struct ToolProxy {
 }
 
 impl ToolProxy {
-    pub fn new(tx: mpsc::Sender<SupervisorCmd>) -> Self { Self { tx } }
+    pub fn new(tx: mpsc::Sender<SupervisorCmd>) -> Self {
+        Self { tx }
+    }
 
     pub async fn call(&self, tool: &str, args: serde_json::Value) -> anyhow::Result<ToolOutput> {
-        self.call_with_timeout(tool, args, Duration::from_secs(10)).await
+        self.call_with_timeout(tool, args, Duration::from_secs(10))
+            .await
     }
 
     /// Like `call`, but with a caller-chosen patience window. The 10s `call`
@@ -124,18 +135,24 @@ impl ToolProxy {
         timeout: Duration,
     ) -> anyhow::Result<ToolOutput> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        self.tx.send(SupervisorCmd::DirectCall {
-            tool:  tool.to_string(),
-            args,
-            reply: reply_tx,
-        }).await.map_err(|_| anyhow::anyhow!("supervisor channel closed"))?;
-        tokio::time::timeout(timeout, reply_rx).await
-            .map_err(|_| anyhow::anyhow!(
-                "direct call timed out after {}s: {tool} — the dispatched tool keeps \
+        self.tx
+            .send(SupervisorCmd::DirectCall {
+                tool: tool.to_string(),
+                args,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("supervisor channel closed"))?;
+        tokio::time::timeout(timeout, reply_rx)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "direct call timed out after {}s: {tool} — the dispatched tool keeps \
                  running; only this caller stopped waiting (a genuinely long tool \
                  needs a longer caller timeout, cf. the nightly-dream 10s lesson)",
-                timeout.as_secs()
-            ))?
+                    timeout.as_secs()
+                )
+            })?
             .map_err(|_| anyhow::anyhow!("reply dropped"))
     }
 }
@@ -187,7 +204,11 @@ fn spawn_scope_system(parent_agent: &str) -> String {
 /// array when absent, and never double-stamps.
 fn stamp_spawn_provenance(args: &mut serde_json::Value, tool: &str) {
     const MINT_TOOLS: &[&str] = &[
-        "remember", "memory_store", "store_procedure", "store_intention", "create_schema",
+        "remember",
+        "memory_store",
+        "store_procedure",
+        "store_intention",
+        "create_schema",
     ];
     if !MINT_TOOLS.contains(&tool) {
         return;
@@ -195,7 +216,9 @@ fn stamp_spawn_provenance(args: &mut serde_json::Value, tool: &str) {
     if !args.is_object() {
         *args = serde_json::json!({});
     }
-    let Some(obj) = args.as_object_mut() else { return };
+    let Some(obj) = args.as_object_mut() else {
+        return;
+    };
     let tags = obj.entry("tags").or_insert_with(|| serde_json::json!([]));
     // A bare-string tag (schema-sanctioned) becomes a one-element array first.
     if let Some(s) = tags.as_str() {
@@ -230,7 +253,10 @@ fn stamp_agent_id(args: &mut serde_json::Value, agent_id: &str) {
         *args = serde_json::json!({});
     }
     if let Some(obj) = args.as_object_mut() {
-        obj.insert("agent_id".to_string(), serde_json::Value::String(agent_id.to_string()));
+        obj.insert(
+            "agent_id".to_string(),
+            serde_json::Value::String(agent_id.to_string()),
+        );
         for alias in CALLER_IDENTITY_ALIASES {
             if obj.contains_key(*alias) {
                 obj.insert(
@@ -254,71 +280,74 @@ fn stamp_workspace(args: &mut serde_json::Value, workspace: &str) {
         *args = serde_json::json!({});
     }
     if let Some(obj) = args.as_object_mut() {
-        obj.insert("__workspace".to_string(), serde_json::Value::String(workspace.to_string()));
+        obj.insert(
+            "__workspace".to_string(),
+            serde_json::Value::String(workspace.to_string()),
+        );
     }
 }
 
 pub struct Supervisor {
-    bus:               BusHandle,
-    plugins:           HashMap<PluginId, Plugin>,
-    tool_registry:     HashMap<String, PluginId>,
-    configs:           HashMap<PluginId, PluginConfig>,
+    bus: BusHandle,
+    plugins: HashMap<PluginId, Plugin>,
+    tool_registry: HashMap<String, PluginId>,
+    configs: HashMap<PluginId, PluginConfig>,
     /// Shared with the evolution applier; writing here updates policy live.
-    policy:            Arc<RwLock<PolicyEngine>>,
+    policy: Arc<RwLock<PolicyEngine>>,
     pending_approvals: HashMap<ActionId, PendingApproval>,
-    sv_tx:             mpsc::Sender<SupervisorCmd>,
-    sv_rx:             Option<mpsc::Receiver<SupervisorCmd>>,
+    sv_tx: mpsc::Sender<SupervisorCmd>,
+    sv_rx: Option<mpsc::Receiver<SupervisorCmd>>,
     /// Set by main.rs so rollback_evolution can route to the applier task.
-    rollback_tx:       Option<mpsc::Sender<(SessionId, ActionId, EvolutionId)>>,
+    rollback_tx: Option<mpsc::Sender<(SessionId, ActionId, EvolutionId)>>,
     /// Set by main.rs so schedule_* tools route to the scheduler task.
-    schedule_tx:       Option<mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>>,
+    schedule_tx: Option<mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>>,
     /// Set by main.rs so convene_council routes to the council handler.
-    council_tx:        Option<mpsc::Sender<(SessionId, ActionId, serde_json::Value)>>,
-    goal_tx:           Option<mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>>,
+    council_tx: Option<mpsc::Sender<(SessionId, ActionId, serde_json::Value)>>,
+    goal_tx: Option<mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>>,
     /// Set by main.rs so task_fanout / list_workers route to the worker driver
     /// (Fabrica W tier — the goal_tx pattern exactly).
-    worker_tx:         Option<mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>>,
+    worker_tx: Option<mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>>,
     /// Sessions of goals running with goal-scoped yolo (`goal_create{yolo:true}`).
     /// Shared with the goal driver, which arms/disarms a session. The approval gate
     /// auto-approves an `ask` tool whose session is in this set — scoped strictly to
     /// that goal, never root. `None` until wired. (goal-driver-design.md #3)
-    goal_yolo:         Option<apexos_core::GoalYoloSessions>,
+    goal_yolo: Option<apexos_core::GoalYoloSessions>,
     /// Shared with engine so read_soul_md returns the live system prompt.
-    soul_arc:          Option<Arc<RwLock<String>>>,
+    soul_arc: Option<Arc<RwLock<String>>>,
     /// Path to the events log directory so query_event_log can read JSONL files.
-    events_dir:        Option<PathBuf>,
+    events_dir: Option<PathBuf>,
     /// Session JSONL dir (`<log>/sessions`) so session_search / session_list
     /// can read transcripts (`docs/session-rag.md`).
-    sessions_dir:      Option<PathBuf>,
+    sessions_dir: Option<PathBuf>,
     /// Derived FTS5 overlay (S2). Search prefers this; JSONL scan is fallback.
-    session_index:     Option<apexos_core::SessionIndex>,
+    session_index: Option<apexos_core::SessionIndex>,
     /// Vast.ai instance/tunnel state — shared with gateway for API routes.
-    vast_state:        Option<VastState>,
+    vast_state: Option<VastState>,
     /// Per-session agent bindings (multi-agent runtime). The Cerebro stamp
     /// resolves the calling session's identity here (bound agent → else the node
     /// default), so routing/isolation can't depend on what the model typed.
     /// See docs/agent-identity.md (slices 1 & 3b).
-    session_bindings:  apexos_core::SessionBindings,
+    session_bindings: apexos_core::SessionBindings,
     /// Inbound mesh hop count per session — outbound `agent_spawn(node)`
     /// sends stored+1 (finding 13).
-    mesh_hops:         apexos_core::MeshHops,
+    mesh_hops: apexos_core::MeshHops,
     /// Identity registry — lets `read_soul_md` return a bound agent's OWN
     /// soul_file (per-agent souls, docs/agent-identity.md 3b-2) rather than the
     /// global soul.md. `None` until wired → reads fall back to the global soul.
-    identities:        Option<Arc<RwLock<apexos_core::Identities>>>,
+    identities: Option<Arc<RwLock<apexos_core::Identities>>>,
     /// Dedicated channel to the evolution applier for `propose_evolution`. A
     /// dedicated mpsc (not the broadcast bus) guarantees delivery so the DEFERRED
     /// tool-result ack — emitted by the applier once the apply truly lands — can't
     /// be lag-dropped on a busy turn. `None` until wired.
-    propose_tx:        Option<mpsc::Sender<(SessionId, ActionId, EvolutionId, EvolutionProposal)>>,
+    propose_tx: Option<mpsc::Sender<(SessionId, ActionId, EvolutionId, EvolutionProposal)>>,
     /// Dedicated channel to the self-update handler for `apply_daemon_update`
     /// (docs/self-update.md slice 3) — forwards `(session, call_id, args)` to the
     /// handler in main.rs, which runs the build/test gates and files the swap
     /// request. `None` until wired.
-    self_update_tx:    Option<mpsc::Sender<(SessionId, ActionId, serde_json::Value)>>,
+    self_update_tx: Option<mpsc::Sender<(SessionId, ActionId, serde_json::Value)>>,
     /// `soul_rehearse` → the agentd rehearse worker (owns the provider; the soul
     /// fitting room, colony H4 tier 2). `None` until wired.
-    rehearse_tx:       Option<mpsc::Sender<(SessionId, ActionId, serde_json::Value)>>,
+    rehearse_tx: Option<mpsc::Sender<(SessionId, ActionId, serde_json::Value)>>,
 }
 
 impl Supervisor {
@@ -331,30 +360,30 @@ impl Supervisor {
         let (sv_tx, sv_rx) = mpsc::channel::<SupervisorCmd>(64);
         Self {
             bus,
-            plugins:           HashMap::new(),
-            tool_registry:     HashMap::new(),
-            configs:           HashMap::new(),
+            plugins: HashMap::new(),
+            tool_registry: HashMap::new(),
+            configs: HashMap::new(),
             policy,
             pending_approvals: HashMap::new(),
             sv_tx,
             sv_rx: Some(sv_rx),
-            rollback_tx:       None,
-            soul_arc:          None,
-            schedule_tx:       None,
-            council_tx:        None,
-            goal_tx:           None,
-            worker_tx:         None,
-            goal_yolo:         None,
-            events_dir:        None,
-            sessions_dir:      None,
-            session_index:     None,
-            vast_state:        None,
+            rollback_tx: None,
+            soul_arc: None,
+            schedule_tx: None,
+            council_tx: None,
+            goal_tx: None,
+            worker_tx: None,
+            goal_yolo: None,
+            events_dir: None,
+            sessions_dir: None,
+            session_index: None,
+            vast_state: None,
             session_bindings,
             mesh_hops,
-            identities:        None,
-            propose_tx:        None,
-            self_update_tx:    None,
-            rehearse_tx:       None,
+            identities: None,
+            propose_tx: None,
+            self_update_tx: None,
+            rehearse_tx: None,
         }
     }
 
@@ -370,12 +399,18 @@ impl Supervisor {
 
     /// Wires the propose channel so `propose_evolution` hands the apply to the
     /// applier over a guaranteed-delivery mpsc (deferred tool-result ack).
-    pub fn set_propose_tx(&mut self, tx: mpsc::Sender<(SessionId, ActionId, EvolutionId, EvolutionProposal)>) {
+    pub fn set_propose_tx(
+        &mut self,
+        tx: mpsc::Sender<(SessionId, ActionId, EvolutionId, EvolutionProposal)>,
+    ) {
         self.propose_tx = Some(tx);
     }
 
     /// Wires the self-update channel so `apply_daemon_update` reaches its handler.
-    pub fn set_self_update_tx(&mut self, tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)>) {
+    pub fn set_self_update_tx(
+        &mut self,
+        tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
+    ) {
         self.self_update_tx = Some(tx);
     }
 
@@ -405,7 +440,10 @@ impl Supervisor {
     }
 
     /// Wires the scheduler channel so schedule_* tools route to the scheduler task.
-    pub fn set_schedule_tx(&mut self, tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>) {
+    pub fn set_schedule_tx(
+        &mut self,
+        tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>,
+    ) {
         self.schedule_tx = Some(tx);
     }
 
@@ -414,13 +452,19 @@ impl Supervisor {
         self.council_tx = Some(tx);
     }
 
-    pub fn set_goal_tx(&mut self, tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>) {
+    pub fn set_goal_tx(
+        &mut self,
+        tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>,
+    ) {
         self.goal_tx = Some(tx);
     }
 
     /// Wires the worker channel so task_fanout / list_workers route to the
     /// worker driver (Fabrica W tier).
-    pub fn set_worker_tx(&mut self, tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>) {
+    pub fn set_worker_tx(
+        &mut self,
+        tx: mpsc::Sender<(SessionId, ActionId, String, serde_json::Value)>,
+    ) {
         self.worker_tx = Some(tx);
     }
 
@@ -796,7 +840,8 @@ impl Supervisor {
                                 state.as_str()
                             )),
                         },
-                    }).await;
+                    })
+                    .await;
                 });
                 return;
             }
@@ -811,9 +856,10 @@ impl Supervisor {
             // Process-global monotonic id — must NOT be derived from the per-turn
             // ActionId (call.id resets each turn, so successive evolutions would
             // collide and corrupt the rollback-snapshot map keyed by EvolutionId).
-            let evolution_id = EvolutionId(NEXT_EVOLUTION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            let call_id      = call.id;
-            let bus          = self.bus.clone();
+            let evolution_id =
+                EvolutionId(NEXT_EVOLUTION_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+            let call_id = call.id;
+            let bus = self.bus.clone();
             match serde_json::from_value::<EvolutionProposal>(call.args.clone()) {
                 Ok(proposal) => {
                     // DEFERRED ACK: hand the apply to the applier over a DEDICATED
@@ -829,21 +875,38 @@ impl Supervisor {
                             id: evolution_id,
                             proposal: proposal.clone(),
                             proposed_by: session,
-                        }).await;
+                        })
+                        .await;
                         match propose_tx {
                             Some(tx) => {
-                                if tx.send((session, call_id, evolution_id, proposal)).await.is_err() {
+                                if tx
+                                    .send((session, call_id, evolution_id, proposal))
+                                    .await
+                                    .is_err()
+                                {
                                     bus.emit(Event::ToolResult {
-                                        session, call: call_id,
-                                        output: ToolOutput { ok: false, content: serde_json::json!("evolution applier unavailable") },
-                                    }).await;
+                                        session,
+                                        call: call_id,
+                                        output: ToolOutput {
+                                            ok: false,
+                                            content: serde_json::json!(
+                                                "evolution applier unavailable"
+                                            ),
+                                        },
+                                    })
+                                    .await;
                                 }
                             }
                             None => {
                                 bus.emit(Event::ToolResult {
-                                    session, call: call_id,
-                                    output: ToolOutput { ok: false, content: serde_json::json!("evolution applier not wired") },
-                                }).await;
+                                    session,
+                                    call: call_id,
+                                    output: ToolOutput {
+                                        ok: false,
+                                        content: serde_json::json!("evolution applier not wired"),
+                                    },
+                                })
+                                .await;
                             }
                         }
                     });
@@ -856,12 +919,13 @@ impl Supervisor {
                             session,
                             call: call_id,
                             output: ToolOutput {
-                                ok:      false,
-                                content: serde_json::json!(
-                                    format!("invalid evolution proposal: {err}")
-                                ),
+                                ok: false,
+                                content: serde_json::json!(format!(
+                                    "invalid evolution proposal: {err}"
+                                )),
                             },
-                        }).await;
+                        })
+                        .await;
                     });
                 }
             }
@@ -871,8 +935,8 @@ impl Supervisor {
         // Virtual tool: rollback_evolution — routes to the applier via rollback channel.
         if call.tool == "rollback_evolution" {
             let evolution_id = call.args["evolution_id"].as_u64().map(EvolutionId);
-            let call_id      = call.id;
-            let bus          = self.bus.clone();
+            let call_id = call.id;
+            let bus = self.bus.clone();
             match (evolution_id, self.rollback_tx.as_ref()) {
                 (Some(eid), Some(tx)) => {
                     let tx = tx.clone();
@@ -882,10 +946,11 @@ impl Supervisor {
                                 session,
                                 call: call_id,
                                 output: ToolOutput {
-                                    ok:      false,
+                                    ok: false,
                                     content: serde_json::json!("rollback channel closed"),
                                 },
-                            }).await;
+                            })
+                            .await;
                         }
                     });
                 }
@@ -895,10 +960,11 @@ impl Supervisor {
                             session,
                             call: call_id,
                             output: ToolOutput {
-                                ok:      false,
+                                ok: false,
                                 content: serde_json::json!("missing evolution_id"),
                             },
-                        }).await;
+                        })
+                        .await;
                     });
                 }
                 (_, None) => {
@@ -907,10 +973,11 @@ impl Supervisor {
                             session,
                             call: call_id,
                             output: ToolOutput {
-                                ok:      false,
+                                ok: false,
                                 content: serde_json::json!("rollback not available"),
                             },
-                        }).await;
+                        })
+                        .await;
                     });
                 }
             }
@@ -920,10 +987,10 @@ impl Supervisor {
         // Virtual tool: read_soul_md — returns live soul.md content so the agent can
         // read the current system prompt before proposing update_system_prompt.
         if call.tool == "read_soul_md" {
-            let call_id    = call.id;
-            let bus        = self.bus.clone();
-            let soul       = self.soul_arc.clone();
-            let bindings   = self.session_bindings.clone();
+            let call_id = call.id;
+            let bus = self.bus.clone();
+            let soul = self.soul_arc.clone();
+            let bindings = self.session_bindings.clone();
             let identities = self.identities.clone();
             tokio::spawn(async move {
                 // Per-agent souls (docs/agent-identity.md 3b-2): a bound non-default
@@ -933,13 +1000,18 @@ impl Supervisor {
                 let agent_id = apexos_core::resolve_agent_id(&bindings, session);
                 let per_agent = if agent_id != apexos_core::node_agent_id() {
                     let soul_file = match &identities {
-                        Some(ids) => ids.read().await.agent(&agent_id).map(|r| r.soul_file.clone()),
-                        None      => None,
+                        Some(ids) => ids
+                            .read()
+                            .await
+                            .agent(&agent_id)
+                            .map(|r| r.soul_file.clone()),
+                        None => None,
                     };
                     match soul_file {
-                        Some(f) => Some(tokio::fs::read_to_string(&f).await
-                            .unwrap_or_else(|_| format!("agent '{agent_id}' soul not initialized"))),
-                        None => None,   // registry unavailable → fall back to global
+                        Some(f) => Some(tokio::fs::read_to_string(&f).await.unwrap_or_else(|_| {
+                            format!("agent '{agent_id}' soul not initialized")
+                        })),
+                        None => None, // registry unavailable → fall back to global
                     }
                 } else {
                     None
@@ -948,17 +1020,18 @@ impl Supervisor {
                     Some(c) => c,
                     None => match soul {
                         Some(arc) => arc.read().await.clone(),
-                        None      => String::from("soul.md not yet initialized"),
+                        None => String::from("soul.md not yet initialized"),
                     },
                 };
                 bus.emit(Event::ToolResult {
                     session,
                     call: call_id,
                     output: ToolOutput {
-                        ok:      true,
+                        ok: true,
                         content: serde_json::json!(content),
                     },
-                }).await;
+                })
+                .await;
             });
             return;
         }
@@ -968,8 +1041,12 @@ impl Supervisor {
         // — all forwarded to the scheduler task.
         if matches!(
             call.tool.as_str(),
-            "schedule_task" | "list_schedules" | "cancel_schedule"
-                | "schedule_wakeup" | "list_wakeups" | "cancel_wakeup"
+            "schedule_task"
+                | "list_schedules"
+                | "cancel_schedule"
+                | "schedule_wakeup"
+                | "list_wakeups"
+                | "cancel_wakeup"
         ) {
             // Wakeups fire into the SESSION THAT SCHEDULED THEM (the M2-smoke
             // amendment; root for old records and worker/spawn-range callers) under
@@ -998,10 +1075,10 @@ impl Supervisor {
                     return;
                 }
             }
-            let call_id  = call.id;
-            let tool     = call.tool.clone();
-            let args     = call.args.clone();
-            let bus      = self.bus.clone();
+            let call_id = call.id;
+            let tool = call.tool.clone();
+            let args = call.args.clone();
+            let bus = self.bus.clone();
             match &self.schedule_tx {
                 Some(tx) => {
                     let tx = tx.clone();
@@ -1010,8 +1087,12 @@ impl Supervisor {
                             bus.emit(Event::ToolResult {
                                 session,
                                 call: call_id,
-                                output: ToolOutput { ok: false, content: serde_json::json!("scheduler not available") },
-                            }).await;
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!("scheduler not available"),
+                                },
+                            })
+                            .await;
                         }
                     });
                 }
@@ -1020,8 +1101,12 @@ impl Supervisor {
                         bus.emit(Event::ToolResult {
                             session,
                             call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!("scheduler not initialized") },
-                        }).await;
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!("scheduler not initialized"),
+                            },
+                        })
+                        .await;
                     });
                 }
             }
@@ -1030,29 +1115,48 @@ impl Supervisor {
 
         // Virtual tools: task_fanout / worker_report / worker_cancel / list_workers —
         // route to the worker driver (deferred ack, the goal_tx shape; Fabrica W tier).
-        if matches!(call.tool.as_str(), "task_fanout" | "worker_report" | "worker_cancel" | "list_workers" | "mandala_create" | "mandala_status" | "mandala_close") {
+        if matches!(
+            call.tool.as_str(),
+            "task_fanout"
+                | "worker_report"
+                | "worker_cancel"
+                | "list_workers"
+                | "mandala_create"
+                | "mandala_status"
+                | "mandala_close"
+        ) {
             let call_id = call.id;
-            let tool    = call.tool.clone();
-            let args    = call.args.clone();
-            let bus     = self.bus.clone();
+            let tool = call.tool.clone();
+            let args = call.args.clone();
+            let bus = self.bus.clone();
             match &self.worker_tx {
                 Some(tx) => {
                     let tx = tx.clone();
                     tokio::spawn(async move {
                         if tx.send((session, call_id, tool, args)).await.is_err() {
                             bus.emit(Event::ToolResult {
-                                session, call: call_id,
-                                output: ToolOutput { ok: false, content: serde_json::json!("worker driver not available") },
-                            }).await;
+                                session,
+                                call: call_id,
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!("worker driver not available"),
+                                },
+                            })
+                            .await;
                         }
                     });
                 }
                 None => {
                     tokio::spawn(async move {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!("worker driver not initialized") },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!("worker driver not initialized"),
+                            },
+                        })
+                        .await;
                     });
                 }
             }
@@ -1060,29 +1164,42 @@ impl Supervisor {
         }
 
         // Virtual tools: goal_create / goal_step / list_goals / goal_resume / goal_cancel — route to the goal driver (deferred ack).
-        if matches!(call.tool.as_str(), "goal_create" | "goal_step" | "list_goals" | "goal_resume" | "goal_cancel") {
+        if matches!(
+            call.tool.as_str(),
+            "goal_create" | "goal_step" | "list_goals" | "goal_resume" | "goal_cancel"
+        ) {
             let call_id = call.id;
-            let tool    = call.tool.clone();
-            let args    = call.args.clone();
-            let bus     = self.bus.clone();
+            let tool = call.tool.clone();
+            let args = call.args.clone();
+            let bus = self.bus.clone();
             match &self.goal_tx {
                 Some(tx) => {
                     let tx = tx.clone();
                     tokio::spawn(async move {
                         if tx.send((session, call_id, tool, args)).await.is_err() {
                             bus.emit(Event::ToolResult {
-                                session, call: call_id,
-                                output: ToolOutput { ok: false, content: serde_json::json!("goal driver not available") },
-                            }).await;
+                                session,
+                                call: call_id,
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!("goal driver not available"),
+                                },
+                            })
+                            .await;
                         }
                     });
                 }
                 None => {
                     tokio::spawn(async move {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!("goal driver not initialized") },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!("goal driver not initialized"),
+                            },
+                        })
+                        .await;
                     });
                 }
             }
@@ -1092,8 +1209,8 @@ impl Supervisor {
         // Virtual tool: convene_council — routes to the council handler task.
         if call.tool == "convene_council" {
             let call_id = call.id;
-            let args    = call.args.clone();
-            let bus     = self.bus.clone();
+            let args = call.args.clone();
+            let bus = self.bus.clone();
             match &self.council_tx {
                 Some(tx) => {
                     let tx = tx.clone();
@@ -1102,8 +1219,12 @@ impl Supervisor {
                             bus.emit(Event::ToolResult {
                                 session,
                                 call: call_id,
-                                output: ToolOutput { ok: false, content: serde_json::json!("council handler not available") },
-                            }).await;
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!("council handler not available"),
+                                },
+                            })
+                            .await;
                         }
                     });
                 }
@@ -1112,8 +1233,12 @@ impl Supervisor {
                         bus.emit(Event::ToolResult {
                             session,
                             call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!("council not initialized") },
-                        }).await;
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!("council not initialized"),
+                            },
+                        })
+                        .await;
                     });
                 }
             }
@@ -1130,26 +1255,36 @@ impl Supervisor {
         // pure compute — it reads the live embodiment and touches no real soul.
         if call.tool == "soul_rehearse" {
             let call_id = call.id;
-            let args    = call.args.clone();
-            let bus     = self.bus.clone();
+            let args = call.args.clone();
+            let bus = self.bus.clone();
             match &self.rehearse_tx {
                 Some(tx) => {
                     let tx = tx.clone();
                     tokio::spawn(async move {
                         if tx.send((session, call_id, args)).await.is_err() {
                             bus.emit(Event::ToolResult {
-                                session, call: call_id,
-                                output: ToolOutput { ok: false, content: serde_json::json!("rehearse worker not available") },
-                            }).await;
+                                session,
+                                call: call_id,
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!("rehearse worker not available"),
+                                },
+                            })
+                            .await;
                         }
                     });
                 }
                 None => {
                     tokio::spawn(async move {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!("rehearse worker not wired") },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!("rehearse worker not wired"),
+                            },
+                        })
+                        .await;
                     });
                 }
             }
@@ -1158,26 +1293,36 @@ impl Supervisor {
 
         if call.tool == "apply_daemon_update" {
             let call_id = call.id;
-            let args    = call.args.clone();
-            let bus     = self.bus.clone();
+            let args = call.args.clone();
+            let bus = self.bus.clone();
             match &self.self_update_tx {
                 Some(tx) => {
                     let tx = tx.clone();
                     tokio::spawn(async move {
                         if tx.send((session, call_id, args)).await.is_err() {
                             bus.emit(Event::ToolResult {
-                                session, call: call_id,
-                                output: ToolOutput { ok: false, content: serde_json::json!("self-update handler not available") },
-                            }).await;
+                                session,
+                                call: call_id,
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!("self-update handler not available"),
+                                },
+                            })
+                            .await;
                         }
                     });
                 }
                 None => {
                     tokio::spawn(async move {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!("self-update handler not wired") },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!("self-update handler not wired"),
+                            },
+                        })
+                        .await;
                     });
                 }
             }
@@ -1187,23 +1332,29 @@ impl Supervisor {
         // Virtual tool: query_event_log — reads recent JSONL events and returns
         // human-readable summaries for agent analysis / Cerebro ingestion.
         if call.tool == "query_event_log" {
-            let hours      = call.args["hours"].as_u64().unwrap_or(24).min(168);
-            let types_arg  = call.args["types"].as_str().map(str::to_owned);
+            let hours = call.args["hours"].as_u64().unwrap_or(24).min(168);
+            let types_arg = call.args["types"].as_str().map(str::to_owned);
             let max_events = call.args["max"].as_u64().unwrap_or(500).min(2000) as usize;
             let events_dir = self.events_dir.clone();
-            let bus        = self.bus.clone();
-            let call_id    = call.id;
+            let bus = self.bus.clone();
+            let call_id = call.id;
             tokio::spawn(async move {
                 let Some(dir) = events_dir else {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
-                        output: ToolOutput { ok: false, content: serde_json::json!("events_dir not configured") },
-                    }).await;
+                        session,
+                        call: call_id,
+                        output: ToolOutput {
+                            ok: false,
+                            content: serde_json::json!("events_dir not configured"),
+                        },
+                    })
+                    .await;
                     return;
                 };
 
-                let type_filter: Option<std::collections::HashSet<String>> =
-                    types_arg.as_deref().map(|s| s.split(',').map(|t| t.trim().to_owned()).collect());
+                let type_filter: Option<std::collections::HashSet<String>> = types_arg
+                    .as_deref()
+                    .map(|s| s.split(',').map(|t| t.trim().to_owned()).collect());
 
                 // Determine which date files to read based on hours window.
                 let days_back = ((hours as f64) / 24.0).ceil() as u64 + 1;
@@ -1220,14 +1371,22 @@ impl Supervisor {
 
                 let mut lines: Vec<String> = Vec::new();
                 for path in &date_files {
-                    let Ok(text) = tokio::fs::read_to_string(path).await else { continue };
+                    let Ok(text) = tokio::fs::read_to_string(path).await else {
+                        continue;
+                    };
                     for line in text.lines() {
                         let line = line.trim();
-                        if line.is_empty() { continue }
-                        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                            continue;
+                        };
                         let ev_type = val["type"].as_str().unwrap_or("").to_owned();
                         if let Some(ref filter) = type_filter {
-                            if !filter.contains(&ev_type) { continue }
+                            if !filter.contains(&ev_type) {
+                                continue;
+                            }
                         }
                         if let Some(summary) = format_event_line(&val) {
                             lines.push(summary);
@@ -1244,14 +1403,23 @@ impl Supervisor {
                 let text = if lines.is_empty() {
                     format!("No matching events found in the last {hours}h.")
                 } else {
-                    format!("Last {hours}h event log ({} events, showing {}):\n\n{}",
-                        total, lines.len(), lines.join("\n"))
+                    format!(
+                        "Last {hours}h event log ({} events, showing {}):\n\n{}",
+                        total,
+                        lines.len(),
+                        lines.join("\n")
+                    )
                 };
 
                 bus.emit(Event::ToolResult {
-                    session, call: call_id,
-                    output: ToolOutput { ok: true, content: serde_json::json!(text) },
-                }).await;
+                    session,
+                    call: call_id,
+                    output: ToolOutput {
+                        ok: true,
+                        content: serde_json::json!(text),
+                    },
+                })
+                .await;
             });
             return;
         }
@@ -1270,9 +1438,14 @@ impl Supervisor {
             tokio::spawn(async move {
                 let Some(dir) = sessions_dir else {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
-                        output: ToolOutput { ok: false, content: serde_json::json!("sessions_dir not configured") },
-                    }).await;
+                        session,
+                        call: call_id,
+                        output: ToolOutput {
+                            ok: false,
+                            content: serde_json::json!("sessions_dir not configured"),
+                        },
+                    })
+                    .await;
                     return;
                 };
                 let caller_is_node = apexos_core::resolve_agent_id(&bindings, session)
@@ -1280,16 +1453,28 @@ impl Supervisor {
                 let result = if tool == "session_list" {
                     handle_session_list(&dir, session.0, caller_is_node).await
                 } else {
-                    handle_session_search(&dir, session_index.as_ref(), session.0, caller_is_node, &args).await
+                    handle_session_search(
+                        &dir,
+                        session_index.as_ref(),
+                        session.0,
+                        caller_is_node,
+                        &args,
+                    )
+                    .await
                 };
                 let (ok, text) = match result {
                     Ok(t) => (true, t),
                     Err(e) => (false, e),
                 };
                 bus.emit(Event::ToolResult {
-                    session, call: call_id,
-                    output: ToolOutput { ok, content: serde_json::json!(text) },
-                }).await;
+                    session,
+                    call: call_id,
+                    output: ToolOutput {
+                        ok,
+                        content: serde_json::json!(text),
+                    },
+                })
+                .await;
             });
             return;
         }
@@ -1297,12 +1482,12 @@ impl Supervisor {
         // Virtual tool: send_to_agent — local or cross-node A2A message.
         // With node: routes via HTTP to a registered peer's /api/sessions/{id}/message.
         if call.tool == "send_to_agent" {
-            let to_id    = call.args["session_id"].as_u64().map(SessionId);
-            let body     = call.args["message"].as_str().unwrap_or("").to_owned();
+            let to_id = call.args["session_id"].as_u64().map(SessionId);
+            let body = call.args["message"].as_str().unwrap_or("").to_owned();
             let node_arg = call.args["node"].as_str().map(str::to_owned);
-            let call_id  = call.id;
-            let msg_id   = call.id.0;
-            let bus      = self.bus.clone();
+            let call_id = call.id;
+            let msg_id = call.id.0;
+            let bus = self.bus.clone();
 
             // Cross-node: routed by class (P5d). WifiLan wraps today's HTTP
             // POST; if that lane is down / fails, Gossip falls through to BLE
@@ -1317,14 +1502,16 @@ impl Supervisor {
                 tokio::spawn(async move {
                     if crate::wifi_lan::lookup_peer(&node_id).is_none() {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
+                            session,
+                            call: call_id,
                             output: ToolOutput {
                                 ok: false,
                                 content: serde_json::json!(format!(
                                     "send_to_agent: peer '{node_id}' not found in peers.toml"
                                 )),
                             },
-                        }).await;
+                        })
+                        .await;
                         return;
                     }
                     let env = crate::wifi_lan::A2aEnvelope {
@@ -1338,9 +1525,12 @@ impl Supervisor {
                     let (ok, content) = if !apexos_core::mesh_lanes::installed() {
                         match crate::wifi_lan::http_deliver_a2a(&env).await {
                             Ok(c) => (true, c),
-                            Err(e) => (false, serde_json::json!({
-                                "status": "error", "detail": e, "node": node_id,
-                            })),
+                            Err(e) => (
+                                false,
+                                serde_json::json!({
+                                    "status": "error", "detail": e, "node": node_id,
+                                }),
+                            ),
                         }
                     } else {
                         match crate::wifi_lan::encode_a2a_frame(radio, &env) {
@@ -1350,11 +1540,8 @@ impl Supervisor {
                                     &frame,
                                 )
                                 .await;
-                                let via: Vec<&str> = outcome
-                                    .sent
-                                    .iter()
-                                    .map(|r| r.via.as_str())
-                                    .collect();
+                                let via: Vec<&str> =
+                                    outcome.sent.iter().map(|r| r.via.as_str()).collect();
                                 let ok = outcome.delivered();
                                 let detail = if ok {
                                     "sent".to_string()
@@ -1371,7 +1558,8 @@ impl Supervisor {
                                         .collect();
                                     format!("delivery failed ({})", reasons.join("; "))
                                 } else {
-                                    "delivery failed (no usable lane matched frame size/health)".to_string()
+                                    "delivery failed (no usable lane matched frame size/health)"
+                                        .to_string()
                                 };
                                 let mut c = serde_json::json!({
                                     "status": if ok { "sent" } else { "error" },
@@ -1386,15 +1574,20 @@ impl Supervisor {
                                 }
                                 (ok, c)
                             }
-                            Err(e) => (false, serde_json::json!({
-                                "status": "error", "detail": e, "node": node_id,
-                            })),
+                            Err(e) => (
+                                false,
+                                serde_json::json!({
+                                    "status": "error", "detail": e, "node": node_id,
+                                }),
+                            ),
                         }
                     };
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
+                        session,
+                        call: call_id,
                         output: ToolOutput { ok, content },
-                    }).await;
+                    })
+                    .await;
                 });
                 return;
             }
@@ -1403,15 +1596,22 @@ impl Supervisor {
             match to_id {
                 Some(to) => {
                     tokio::spawn(async move {
-                        bus.emit(Event::AgentMessage { from: session, to, body, msg_id }).await;
+                        bus.emit(Event::AgentMessage {
+                            from: session,
+                            to,
+                            body,
+                            msg_id,
+                        })
+                        .await;
                         bus.emit(Event::ToolResult {
                             session,
                             call: call_id,
                             output: ToolOutput {
-                                ok:      true,
+                                ok: true,
                                 content: serde_json::json!({ "status": "sent", "msg_id": msg_id }),
                             },
-                        }).await;
+                        })
+                        .await;
                     });
                 }
                 None => {
@@ -1435,17 +1635,23 @@ impl Supervisor {
         // Reads a workspace-confined source, POSTs the raw bytes to the peer's
         // token-gated /api/mesh/file (x-dest header = remote relative path).
         if call.tool == "mesh_file_send" {
-            let node    = call.args["node"].as_str().map(str::to_owned);
-            let path    = call.args["path"].as_str().unwrap_or("").to_owned();
-            let dest    = call.args["dest"].as_str().map(str::to_owned);
+            let node = call.args["node"].as_str().map(str::to_owned);
+            let path = call.args["path"].as_str().unwrap_or("").to_owned();
+            let dest = call.args["dest"].as_str().map(str::to_owned);
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             // Resolve the caller's workspace from its bound identity (system-stamped,
             // not model-supplied) so the source read can't escape the agent's root.
             let agent_id = apexos_core::resolve_agent_id(&self.session_bindings, session);
             tokio::spawn(async move {
-                let output = mesh_file_send(node.as_deref(), &agent_id, &path, dest.as_deref()).await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                let output =
+                    mesh_file_send(node.as_deref(), &agent_id, &path, dest.as_deref()).await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
@@ -1455,26 +1661,36 @@ impl Supervisor {
         // next APEX-* stick; if one is already mounted it's loaded (and its
         // manifest gossiped) immediately. Source confined like mesh_file_send.
         if call.tool == "courier_queue" {
-            let node    = call.args["node"].as_str().map(str::to_owned);
-            let path    = call.args["path"].as_str().unwrap_or("").to_owned();
+            let node = call.args["node"].as_str().map(str::to_owned);
+            let path = call.args["path"].as_str().unwrap_or("").to_owned();
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             let agent_id = apexos_core::resolve_agent_id(&self.session_bindings, session);
             tokio::spawn(async move {
                 let output = courier_queue(node.as_deref(), &agent_id, &path).await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
 
         // Virtual tool: courier_cancel — withdraw an undelivered outbox entry.
         if call.tool == "courier_cancel" {
-            let id      = call.args["id"].as_u64();
+            let id = call.args["id"].as_u64();
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             tokio::spawn(async move {
                 let output = courier_cancel(id).await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
@@ -1483,10 +1699,15 @@ impl Supervisor {
         // receipts heard, PSK availability, mounted sticks.
         if call.tool == "courier_status" {
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             tokio::spawn(async move {
                 let output = courier_status().await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
@@ -1498,19 +1719,31 @@ impl Supervisor {
         // the record to the peer's token-gated /api/mesh/memory; the RECEIVER
         // stamps provenance (colony / from:<node> / origin:<id> tags) on import.
         if call.tool == "mesh_memory_send" {
-            let node      = call.args["node"].as_str().map(str::to_owned);
+            let node = call.args["node"].as_str().map(str::to_owned);
             let memory_id = call.args["memory_id"].as_str().unwrap_or("").to_owned();
-            let note      = call.args["note"].as_str().map(str::to_owned);
-            let call_id   = call.id;
-            let bus       = self.bus.clone();
-            let agent_id  = apexos_core::resolve_agent_id(&self.session_bindings, session);
+            let note = call.args["note"].as_str().map(str::to_owned);
+            let call_id = call.id;
+            let bus = self.bus.clone();
+            let agent_id = apexos_core::resolve_agent_id(&self.session_bindings, session);
             // A proxy back into this supervisor for the local get_memory read —
             // safe here because the DirectCall arm replies from a spawned task.
             let proxy = ToolProxy::new(self.sv_tx.clone());
             tokio::spawn(async move {
-                let output =
-                    mesh_memory_send(&proxy, node.as_deref(), &agent_id, &memory_id, note.as_deref(), &[]).await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                let output = mesh_memory_send(
+                    &proxy,
+                    node.as_deref(),
+                    &agent_id,
+                    &memory_id,
+                    note.as_deref(),
+                    &[],
+                )
+                .await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
@@ -1522,18 +1755,28 @@ impl Supervisor {
         // imports with fresh local darwin stats (salience dropped, ledger empty):
         // a skill's trust is re-earned per node.
         if call.tool == "mesh_procedure_send" {
-            let node         = call.args["node"].as_str().map(str::to_owned);
+            let node = call.args["node"].as_str().map(str::to_owned);
             let procedure_id = call.args["procedure_id"].as_str().unwrap_or("").to_owned();
-            let note         = call.args["note"].as_str().map(str::to_owned);
-            let call_id      = call.id;
-            let bus          = self.bus.clone();
-            let agent_id     = apexos_core::resolve_agent_id(&self.session_bindings, session);
-            let proxy        = ToolProxy::new(self.sv_tx.clone());
+            let note = call.args["note"].as_str().map(str::to_owned);
+            let call_id = call.id;
+            let bus = self.bus.clone();
+            let agent_id = apexos_core::resolve_agent_id(&self.session_bindings, session);
+            let proxy = ToolProxy::new(self.sv_tx.clone());
             tokio::spawn(async move {
                 let output = mesh_procedure_send(
-                    &proxy, node.as_deref(), &agent_id, &procedure_id, note.as_deref(),
-                ).await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                    &proxy,
+                    node.as_deref(),
+                    &agent_id,
+                    &procedure_id,
+                    note.as_deref(),
+                )
+                .await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
@@ -1543,14 +1786,19 @@ impl Supervisor {
         // POST /api/mesh/recall (colony-federation Slice 2). Read-only; private
         // memories never cross (the peer answers with the shared_only scope).
         if call.tool == "mesh_recall" {
-            let node    = call.args["node"].as_str().map(str::to_owned);
-            let query   = call.args["query"].as_str().unwrap_or("").to_owned();
-            let limit   = call.args["limit"].as_u64();
+            let node = call.args["node"].as_str().map(str::to_owned);
+            let query = call.args["query"].as_str().unwrap_or("").to_owned();
+            let limit = call.args["limit"].as_u64();
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             tokio::spawn(async move {
                 let output = mesh_recall(node.as_deref(), &query, limit).await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
@@ -1558,12 +1806,17 @@ impl Supervisor {
         // Virtual tool: mesh_capabilities — query a peer's (or all peers') live
         // senses/tools/tier via their GET /api/capabilities. Capability discovery.
         if call.tool == "mesh_capabilities" {
-            let node    = call.args["node"].as_str().map(str::to_owned);
+            let node = call.args["node"].as_str().map(str::to_owned);
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             tokio::spawn(async move {
                 let output = mesh_capabilities(node.as_deref()).await;
-                bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
             });
             return;
         }
@@ -1571,16 +1824,22 @@ impl Supervisor {
         // Virtual tool: list_mesh_peers — returns current peers.toml as JSON.
         if call.tool == "list_mesh_peers" {
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             tokio::spawn(async move {
-                let path = std::env::var("PEERS_TOML")
-                    .unwrap_or_else(|_| "/etc/agentd/peers.toml".into());
-                let content = tokio::fs::read_to_string(&path).await
+                let path =
+                    std::env::var("PEERS_TOML").unwrap_or_else(|_| "/etc/agentd/peers.toml".into());
+                let content = tokio::fs::read_to_string(&path)
+                    .await
                     .unwrap_or_else(|_| "# no peers registered\n".into());
                 bus.emit(Event::ToolResult {
-                    session, call: call_id,
-                    output: ToolOutput { ok: true, content: serde_json::json!(content) },
-                }).await;
+                    session,
+                    call: call_id,
+                    output: ToolOutput {
+                        ok: true,
+                        content: serde_json::json!(content),
+                    },
+                })
+                .await;
             });
             return;
         }
@@ -1588,24 +1847,33 @@ impl Supervisor {
         // Virtual tool: bootstrap_node — SSH to target, clone ApexOS repo, background install.sh.
         // Returns quickly; install takes 15-20 min and node appears in mesh via mDNS.
         if call.tool == "bootstrap_node" {
-            let target_ip   = call.args["target_ip"].as_str().unwrap_or("").to_owned();
+            let target_ip = call.args["target_ip"].as_str().unwrap_or("").to_owned();
             let ssh_password = call.args["ssh_password"].as_str().unwrap_or("").to_owned();
-            let ssh_user    = call.args["ssh_user"].as_str().unwrap_or("apexos").to_owned();
-            let api_key     = call.args["api_key"].as_str().unwrap_or("").to_owned();
-            let repo_url    = call.args["repo_url"].as_str()
-                .unwrap_or("https://github.com/buckster123/ApexOS-RS.git").to_owned();
-            let call_id     = call.id;
-            let bus         = self.bus.clone();
+            let ssh_user = call.args["ssh_user"]
+                .as_str()
+                .unwrap_or("apexos")
+                .to_owned();
+            let api_key = call.args["api_key"].as_str().unwrap_or("").to_owned();
+            let repo_url = call.args["repo_url"]
+                .as_str()
+                .unwrap_or("https://github.com/buckster123/ApexOS-RS.git")
+                .to_owned();
+            let call_id = call.id;
+            let bus = self.bus.clone();
 
             if target_ip.is_empty() || ssh_password.is_empty() {
                 tokio::spawn(async move {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
+                        session,
+                        call: call_id,
                         output: ToolOutput {
-                            ok:      false,
-                            content: serde_json::json!("bootstrap_node: target_ip and ssh_password are required"),
+                            ok: false,
+                            content: serde_json::json!(
+                                "bootstrap_node: target_ip and ssh_password are required"
+                            ),
                         },
-                    }).await;
+                    })
+                    .await;
                 });
                 return;
             }
@@ -1636,8 +1904,10 @@ impl Supervisor {
                     "sshpass".to_string(),
                     format!("-p{ssh_password}"),
                     "ssh".into(),
-                    "-o".into(), "StrictHostKeyChecking=accept-new".into(),
-                    "-o".into(), "ConnectTimeout=5".into(),
+                    "-o".into(),
+                    "StrictHostKeyChecking=accept-new".into(),
+                    "-o".into(),
+                    "ConnectTimeout=5".into(),
                     "--".into(), // end ssh option parsing — destination can't be read as a flag
                     format!("{ssh_user}@{target_ip}"),
                 ];
@@ -1646,27 +1916,36 @@ impl Supervisor {
                 let ok = tokio::process::Command::new(&ssh_base[0])
                     .args(&ssh_base[1..])
                     .arg("echo OK")
-                    .output().await;
+                    .output()
+                    .await;
                 match ok {
                     Err(e) => {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
+                            session,
+                            call: call_id,
                             output: ToolOutput {
-                                ok:      false,
-                                content: serde_json::json!(format!("SSH to {target_ip} failed: {e}")),
+                                ok: false,
+                                content: serde_json::json!(format!(
+                                    "SSH to {target_ip} failed: {e}"
+                                )),
                             },
-                        }).await;
+                        })
+                        .await;
                         return;
                     }
                     Ok(o) if !o.status.success() => {
                         let stderr = String::from_utf8_lossy(&o.stderr);
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
+                            session,
+                            call: call_id,
                             output: ToolOutput {
-                                ok:      false,
-                                content: serde_json::json!(format!("SSH auth failed for {ssh_user}@{target_ip}: {stderr}")),
+                                ok: false,
+                                content: serde_json::json!(format!(
+                                    "SSH auth failed for {ssh_user}@{target_ip}: {stderr}"
+                                )),
                             },
-                        }).await;
+                        })
+                        .await;
                         return;
                     }
                     _ => {}
@@ -1676,7 +1955,8 @@ impl Supervisor {
                 let check = tokio::process::Command::new(&ssh_base[0])
                     .args(&ssh_base[1..])
                     .arg("systemctl is-active agentd 2>/dev/null || echo inactive")
-                    .output().await;
+                    .output()
+                    .await;
                 if let Ok(o) = check {
                     let out = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     if out == "active" {
@@ -1710,15 +1990,18 @@ impl Supervisor {
                             shell_single_quote(&prep_cmd),
                         ))
                         .output(),
-                ).await;
+                )
+                .await;
                 if prep.is_err() {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
+                        session,
+                        call: call_id,
                         output: ToolOutput {
-                            ok:      false,
+                            ok: false,
                             content: serde_json::json!("bootstrap_node: git clone timed out"),
                         },
-                    }).await;
+                    })
+                    .await;
                     return;
                 }
 
@@ -1726,7 +2009,10 @@ impl Supervisor {
                 let api_key_export = if api_key.is_empty() {
                     String::new()
                 } else {
-                    format!("export ANTHROPIC_API_KEY={}; ", shell_single_quote(&api_key))
+                    format!(
+                        "export ANTHROPIC_API_KEY={}; ",
+                        shell_single_quote(&api_key)
+                    )
                 };
                 let install_cmd = format!(
                     "cd /home/{ssh_user}/ApexOS-RS && \
@@ -1741,9 +2027,12 @@ impl Supervisor {
                         shell_single_quote(&ssh_password),
                         shell_single_quote(&install_cmd),
                     ))
-                    .output().await;
+                    .output()
+                    .await;
 
-                let pid_line = launch.as_ref().ok()
+                let pid_line = launch
+                    .as_ref()
+                    .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                     .unwrap_or_default();
 
@@ -1754,9 +2043,14 @@ impl Supervisor {
                      The node will appear in the mesh automatically once Avahi starts."
                 );
                 bus.emit(Event::ToolResult {
-                    session, call: call_id,
-                    output: ToolOutput { ok: true, content: serde_json::json!(msg) },
-                }).await;
+                    session,
+                    call: call_id,
+                    output: ToolOutput {
+                        ok: true,
+                        content: serde_json::json!(msg),
+                    },
+                })
+                .await;
             });
             return;
         }
@@ -1766,35 +2060,49 @@ impl Supervisor {
         // vast_list_recipes — read recipes.toml, return JSON array (no Vast API).
         if call.tool == "vast_list_recipes" {
             let call_id = call.id;
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             tokio::spawn(async move {
                 let result = load_recipes();
                 match result {
                     Ok(rf) => {
-                        let summary: Vec<serde_json::Value> = rf.recipes.iter().map(|r| {
-                            let tier = rf.gpu_tiers.get(&r.gpu);
-                            serde_json::json!({
-                                "name":        r.name,
-                                "label":       r.label,
-                                "gpu":         r.gpu,
-                                "gpu_label":   tier.map(|t| t.label.as_str()).unwrap_or(&r.gpu),
-                                "model_repo":  r.model_repo,
-                                "model_quant": r.model_quant,
-                                "ctx":         r.ctx,
-                                "parallel":    r.parallel,
-                                "description": r.description,
+                        let summary: Vec<serde_json::Value> = rf
+                            .recipes
+                            .iter()
+                            .map(|r| {
+                                let tier = rf.gpu_tiers.get(&r.gpu);
+                                serde_json::json!({
+                                    "name":        r.name,
+                                    "label":       r.label,
+                                    "gpu":         r.gpu,
+                                    "gpu_label":   tier.map(|t| t.label.as_str()).unwrap_or(&r.gpu),
+                                    "model_repo":  r.model_repo,
+                                    "model_quant": r.model_quant,
+                                    "ctx":         r.ctx,
+                                    "parallel":    r.parallel,
+                                    "description": r.description,
+                                })
                             })
-                        }).collect();
+                            .collect();
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: true, content: serde_json::json!(summary) },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: true,
+                                content: serde_json::json!(summary),
+                            },
+                        })
+                        .await;
                     }
                     Err(e) => {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!(e.to_string()) },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!(e.to_string()),
+                            },
+                        })
+                        .await;
                     }
                 }
             });
@@ -1803,8 +2111,8 @@ impl Supervisor {
 
         // vast_status — return current VastState as JSON.
         if call.tool == "vast_status" {
-            let call_id    = call.id;
-            let bus        = self.bus.clone();
+            let call_id = call.id;
+            let bus = self.bus.clone();
             let vast_state = self.vast_state.clone();
             tokio::spawn(async move {
                 let Some(vs) = vast_state else {
@@ -1814,12 +2122,12 @@ impl Supervisor {
                     }).await;
                     return;
                 };
-                let inst  = vs.instance.read().await.clone();
+                let inst = vs.instance.read().await.clone();
                 let phase = vs.phase.read().await.clone();
                 let status = match &phase {
-                    VastPhase::Idle       => "idle",
+                    VastPhase::Idle => "idle",
                     VastPhase::Launching { .. } => "launching",
-                    VastPhase::Ready      => "ready",
+                    VastPhase::Ready => "ready",
                     VastPhase::Destroying => "destroying",
                 };
                 let mut val = serde_json::json!({ "status": status });
@@ -1836,30 +2144,44 @@ impl Supervisor {
                     });
                 }
                 bus.emit(Event::ToolResult {
-                    session, call: call_id,
-                    output: ToolOutput { ok: true, content: val },
-                }).await;
+                    session,
+                    call: call_id,
+                    output: ToolOutput {
+                        ok: true,
+                        content: val,
+                    },
+                })
+                .await;
             });
             return;
         }
 
         // vast_launch — full async lifecycle: find offer → create → tunnel → health → hot-swap.
         if call.tool == "vast_launch" {
-            let recipe_name = call.args["recipe"].as_str().unwrap_or("qwen36-27b-q6-5090").to_owned();
-            let geo         = call.args["geo"].as_str()
+            let recipe_name = call.args["recipe"]
+                .as_str()
+                .unwrap_or("qwen36-27b-q6-5090")
+                .to_owned();
+            let geo = call.args["geo"]
+                .as_str()
                 .map(str::to_owned)
                 .or_else(|| std::env::var("VAST_DEFAULT_GEO").ok())
                 .unwrap_or_else(|| "EU_NORDIC".into());
-            let call_id     = call.id;
-            let bus         = self.bus.clone();
-            let vast_state  = self.vast_state.clone();
+            let call_id = call.id;
+            let bus = self.bus.clone();
+            let vast_state = self.vast_state.clone();
 
             let Some(vs) = vast_state else {
                 tokio::spawn(async move {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
-                        output: ToolOutput { ok: false, content: serde_json::json!("vast not configured") },
-                    }).await;
+                        session,
+                        call: call_id,
+                        output: ToolOutput {
+                            ok: false,
+                            content: serde_json::json!("vast not configured"),
+                        },
+                    })
+                    .await;
                 });
                 return;
             };
@@ -1869,9 +2191,9 @@ impl Supervisor {
                 if vs.instance.read().await.is_some() {
                     let phase_str = match *vs.phase.read().await {
                         VastPhase::Launching { ref phase } => format!("launching ({})", phase),
-                        VastPhase::Ready      => "ready".into(),
+                        VastPhase::Ready => "ready".into(),
                         VastPhase::Destroying => "destroying".into(),
-                        VastPhase::Idle       => "idle".into(),
+                        VastPhase::Idle => "idle".into(),
                     };
                     bus.emit(Event::ToolResult {
                         session, call: call_id,
@@ -1888,12 +2210,17 @@ impl Supervisor {
 
                 // Step 2: load recipe
                 let rf = match load_recipes() {
-                    Ok(r)  => r,
+                    Ok(r) => r,
                     Err(e) => {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!(e.to_string()) },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!(e.to_string()),
+                            },
+                        })
+                        .await;
                         return;
                     }
                 };
@@ -1901,12 +2228,17 @@ impl Supervisor {
                     Some(r) => r.clone(),
                     None => {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
+                            session,
+                            call: call_id,
                             output: ToolOutput {
                                 ok: false,
-                                content: serde_json::json!(format!("recipe '{}' not found", recipe_name)),
+                                content: serde_json::json!(format!(
+                                    "recipe '{}' not found",
+                                    recipe_name
+                                )),
                             },
-                        }).await;
+                        })
+                        .await;
                         return;
                     }
                 };
@@ -1914,24 +2246,35 @@ impl Supervisor {
                     Some(t) => t.clone(),
                     None => {
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
+                            session,
+                            call: call_id,
                             output: ToolOutput {
                                 ok: false,
-                                content: serde_json::json!(format!("gpu tier '{}' not found", recipe.gpu)),
+                                content: serde_json::json!(format!(
+                                    "gpu tier '{}' not found",
+                                    recipe.gpu
+                                )),
                             },
-                        }).await;
+                        })
+                        .await;
                         return;
                     }
                 };
                 let docker_image = rf.docker.prebuilt.clone();
                 let local_port: u16 = std::env::var("VAST_LOCAL_PORT")
-                    .ok().and_then(|s| s.parse().ok()).unwrap_or(8000);
+                    .ok()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(8000);
 
-                *vs.phase.write().await = VastPhase::Launching { phase: "searching for offer".into() };
+                *vs.phase.write().await = VastPhase::Launching {
+                    phase: "searching for offer".into(),
+                };
                 eprintln!("[vast] launching recipe={} geo={}", recipe.name, geo);
 
                 // Step 3: search offers
-                let gpu_filter = tier.vast_names.iter()
+                let gpu_filter = tier
+                    .vast_names
+                    .iter()
                     .map(|n| format!("gpu_name={}", n))
                     .collect::<Vec<_>>()
                     .join(" | ");
@@ -1941,49 +2284,67 @@ impl Supervisor {
                     tier.max_price, tier.min_disk_gb
                 );
                 eprintln!("[vast] offer search: {query}");
-                let offers_out = match vastai(&["search", "offers", &query, "--order", "dph_total", "--raw"]).await {
-                    Ok(o) => o,
-                    Err(e) => {
-                        *vs.phase.write().await = VastPhase::Idle;
-                        bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!(format!("offer search failed: {e}")) },
-                        }).await;
-                        return;
-                    }
-                };
+                let offers_out =
+                    match vastai(&["search", "offers", &query, "--order", "dph_total", "--raw"])
+                        .await
+                    {
+                        Ok(o) => o,
+                        Err(e) => {
+                            *vs.phase.write().await = VastPhase::Idle;
+                            bus.emit(Event::ToolResult {
+                                session,
+                                call: call_id,
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!(format!("offer search failed: {e}")),
+                                },
+                            })
+                            .await;
+                            return;
+                        }
+                    };
 
                 // Parse JSON array from offers — filter by geo, take cheapest
-                let offers: Vec<serde_json::Value> = serde_json::from_str(&offers_out)
-                    .unwrap_or_default();
+                let offers: Vec<serde_json::Value> =
+                    serde_json::from_str(&offers_out).unwrap_or_default();
                 let geo_re = match geo.as_str() {
                     "EU_NORDIC" => vec!["SE", "NO", "FI", "DK", "IS"],
-                    "EU"        => vec!["SE", "NO", "FI", "DK", "IS", "DE", "NL", "FR", "GB", "PL"],
-                    "US"        => vec!["US"],
-                    _           => vec![],
+                    "EU" => vec!["SE", "NO", "FI", "DK", "IS", "DE", "NL", "FR", "GB", "PL"],
+                    "US" => vec!["US"],
+                    _ => vec![],
                 };
-                let offer = offers.iter().find(|o| {
-                    if geo_re.is_empty() { return true; }
-                    let geo_str = o["geolocation"].as_str().unwrap_or("");
-                    geo_re.iter().any(|code| geo_str.contains(code))
-                }).or_else(|| offers.first());
+                let offer = offers
+                    .iter()
+                    .find(|o| {
+                        if geo_re.is_empty() {
+                            return true;
+                        }
+                        let geo_str = o["geolocation"].as_str().unwrap_or("");
+                        geo_re.iter().any(|code| geo_str.contains(code))
+                    })
+                    .or_else(|| offers.first());
 
                 let offer_id = match offer.and_then(|o| o["id"].as_u64()) {
                     Some(id) => id.to_string(),
                     None => {
                         *vs.phase.write().await = VastPhase::Idle;
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!("no matching offers found") },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!("no matching offers found"),
+                            },
+                        })
+                        .await;
                         return;
                     }
                 };
-                let cost_per_hr = offer
-                    .and_then(|o| o["dph_total"].as_f64())
-                    .unwrap_or(0.0);
+                let cost_per_hr = offer.and_then(|o| o["dph_total"].as_f64()).unwrap_or(0.0);
                 eprintln!("[vast] selected offer {offer_id} at ${cost_per_hr:.3}/hr");
-                *vs.phase.write().await = VastPhase::Launching { phase: "creating instance".into() };
+                *vs.phase.write().await = VastPhase::Launching {
+                    phase: "creating instance".into(),
+                };
 
                 // Step 4: create instance
                 let onstart = format!(
@@ -1995,44 +2356,69 @@ impl Supervisor {
                     recipe.model_repo, recipe.model_quant, recipe.ctx, recipe.parallel
                 );
                 let create_out = match vastai(&[
-                    "create", "instance", &offer_id,
-                    "--image", &docker_image,
-                    "--disk",  &tier.min_disk_gb.to_string(),
-                    "--env",   &env_str,
-                    "--onstart-cmd", &onstart,
+                    "create",
+                    "instance",
+                    &offer_id,
+                    "--image",
+                    &docker_image,
+                    "--disk",
+                    &tier.min_disk_gb.to_string(),
+                    "--env",
+                    &env_str,
+                    "--onstart-cmd",
+                    &onstart,
                     "--raw",
-                ]).await {
+                ])
+                .await
+                {
                     Ok(o) => o,
                     Err(e) => {
                         *vs.phase.write().await = VastPhase::Idle;
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!(format!("create failed: {e}")) },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!(format!("create failed: {e}")),
+                            },
+                        })
+                        .await;
                         return;
                     }
                 };
-                let create_json: serde_json::Value = serde_json::from_str(&create_out).unwrap_or_default();
-                let instance_id = match create_json["new_contract"].as_u64()
+                let create_json: serde_json::Value =
+                    serde_json::from_str(&create_out).unwrap_or_default();
+                let instance_id = match create_json["new_contract"]
+                    .as_u64()
                     .or_else(|| create_json["id"].as_u64())
                 {
                     Some(id) => id.to_string(),
                     None => {
                         *vs.phase.write().await = VastPhase::Idle;
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!(format!("create returned unexpected JSON: {create_out}")) },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!(format!(
+                                    "create returned unexpected JSON: {create_out}"
+                                )),
+                            },
+                        })
+                        .await;
                         return;
                     }
                 };
                 eprintln!("[vast] instance created: {instance_id}");
                 bus.emit(Event::VastInstanceLaunched {
                     instance_id: instance_id.clone(),
-                    recipe:      recipe.name.clone(),
+                    recipe: recipe.name.clone(),
                     cost_per_hr,
-                }).await;
-                *vs.phase.write().await = VastPhase::Launching { phase: "waiting for SSH".into() };
+                })
+                .await;
+                *vs.phase.write().await = VastPhase::Launching {
+                    phase: "waiting for SSH".into(),
+                };
 
                 // Step 5: poll until running + SSH available (5 min timeout)
                 let (ssh_host, ssh_port) = {
@@ -2041,21 +2427,29 @@ impl Supervisor {
                     while attempts < 30 {
                         tokio::time::sleep(Duration::from_secs(10)).await;
                         attempts += 1;
-                        let show = match vastai(&["show", "instance", &instance_id, "--raw"]).await {
+                        let show = match vastai(&["show", "instance", &instance_id, "--raw"]).await
+                        {
                             Ok(o) => o,
                             Err(_) => continue,
                         };
-                        let info: serde_json::Value = serde_json::from_str(&show).unwrap_or_default();
-                        let arr = if info.is_array() { &info } else { &serde_json::json!([info]) };
+                        let info: serde_json::Value =
+                            serde_json::from_str(&show).unwrap_or_default();
+                        let arr = if info.is_array() {
+                            &info
+                        } else {
+                            &serde_json::json!([info])
+                        };
                         if let Some(inst_info) = arr.as_array().and_then(|a| a.first()) {
                             let status = inst_info["actual_status"].as_str().unwrap_or("");
-                            let host   = inst_info["ssh_host"].as_str().unwrap_or("");
-                            let port   = inst_info["ssh_port"].as_u64().unwrap_or(0) as u16;
+                            let host = inst_info["ssh_host"].as_str().unwrap_or("");
+                            let port = inst_info["ssh_port"].as_u64().unwrap_or(0) as u16;
                             if status == "running" && !host.is_empty() && port > 0 {
                                 found = Some((host.to_owned(), port));
                                 break;
                             }
-                            eprintln!("[vast] waiting for SSH: status={status} attempt={attempts}/30");
+                            eprintln!(
+                                "[vast] waiting for SSH: status={status} attempt={attempts}/30"
+                            );
                         }
                     }
                     match found {
@@ -2065,9 +2459,16 @@ impl Supervisor {
                             let _ = vastai(&["destroy", "instance", &instance_id]).await;
                             *vs.phase.write().await = VastPhase::Idle;
                             bus.emit(Event::ToolResult {
-                                session, call: call_id,
-                                output: ToolOutput { ok: false, content: serde_json::json!("timed out waiting for instance to come up (5 min)") },
-                            }).await;
+                                session,
+                                call: call_id,
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!(
+                                        "timed out waiting for instance to come up (5 min)"
+                                    ),
+                                },
+                            })
+                            .await;
                             return;
                         }
                     }
@@ -2077,9 +2478,9 @@ impl Supervisor {
                 // Step 6: write instance state + persist
                 let now = chrono::Utc::now().to_rfc3339();
                 let inst = VastInstance {
-                    id:          instance_id.clone(),
-                    recipe:      recipe.name.clone(),
-                    ssh_host:    ssh_host.clone(),
+                    id: instance_id.clone(),
+                    recipe: recipe.name.clone(),
+                    ssh_host: ssh_host.clone(),
                     ssh_port,
                     local_port,
                     cost_per_hr,
@@ -2087,7 +2488,9 @@ impl Supervisor {
                 };
                 *vs.instance.write().await = Some(inst.clone());
                 vs.persist_instance().await;
-                *vs.phase.write().await = VastPhase::Launching { phase: "opening tunnel".into() };
+                *vs.phase.write().await = VastPhase::Launching {
+                    phase: "opening tunnel".into(),
+                };
 
                 // Step 7: open SSH tunnel.
                 // -N (forward only, no remote command) and crucially NO -f: the
@@ -2104,12 +2507,18 @@ impl Supervisor {
                 let mut ssh = tokio::process::Command::new("ssh");
                 ssh.args([
                     "-N",
-                    "-o", "StrictHostKeyChecking=accept-new",
-                    "-o", "ServerAliveInterval=30",
-                    "-o", "ServerAliveCountMax=3",
-                    "-o", "ExitOnForwardFailure=yes",
-                    "-L", &format!("{local_port}:127.0.0.1:8000"),
-                    "-p", &ssh_port.to_string(),
+                    "-o",
+                    "StrictHostKeyChecking=accept-new",
+                    "-o",
+                    "ServerAliveInterval=30",
+                    "-o",
+                    "ServerAliveCountMax=3",
+                    "-o",
+                    "ExitOnForwardFailure=yes",
+                    "-L",
+                    &format!("{local_port}:127.0.0.1:8000"),
+                    "-p",
+                    &ssh_port.to_string(),
                     &format!("root@{ssh_host}"),
                 ])
                 .stdout(std::process::Stdio::null())
@@ -2120,19 +2529,29 @@ impl Supervisor {
                         let _ = vastai(&["destroy", "instance", &instance_id]).await;
                         vs.clear_instance().await;
                         bus.emit(Event::ToolResult {
-                            session, call: call_id,
-                            output: ToolOutput { ok: false, content: serde_json::json!(format!("SSH tunnel spawn failed: {e}")) },
-                        }).await;
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!(format!("SSH tunnel spawn failed: {e}")),
+                            },
+                        })
+                        .await;
                         return;
                     }
                 };
                 {
                     use crate::vast::TunnelHandle;
-                    *vs.tunnel.lock().await = Some(TunnelHandle { child: tunnel_child, local_port });
+                    *vs.tunnel.lock().await = Some(TunnelHandle {
+                        child: tunnel_child,
+                        local_port,
+                    });
                 }
                 // Give SSH a moment to establish
                 tokio::time::sleep(Duration::from_secs(3)).await;
-                *vs.phase.write().await = VastPhase::Launching { phase: "waiting for model load".into() };
+                *vs.phase.write().await = VastPhase::Launching {
+                    phase: "waiting for model load".into(),
+                };
 
                 // Step 8: poll health until model ready (20 min timeout)
                 let health_url = format!("http://127.0.0.1:{local_port}/health");
@@ -2159,9 +2578,14 @@ impl Supervisor {
                     let _ = vastai(&["destroy", "instance", &instance_id]).await;
                     vs.clear_instance().await;
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
-                        output: ToolOutput { ok: false, content: serde_json::json!("model failed to load in 20 minutes") },
-                    }).await;
+                        session,
+                        call: call_id,
+                        output: ToolOutput {
+                            ok: false,
+                            content: serde_json::json!("model failed to load in 20 minutes"),
+                        },
+                    })
+                    .await;
                     return;
                 }
 
@@ -2174,12 +2598,13 @@ impl Supervisor {
                     // Served model id — the daemon swaps to this so it doesn't keep
                     // sending the leftover Anthropic id to the vast OAI endpoint.
                     model: recipe.model_repo.clone(),
-                }).await;
+                })
+                .await;
 
                 // Spawn keepalive loop
-                let vs_ka  = vs.clone();
+                let vs_ka = vs.clone();
                 let bus_ka = bus.clone();
-                let id_ka  = instance_id.clone();
+                let id_ka = instance_id.clone();
                 tokio::spawn(async move {
                     let c = reqwest::Client::builder()
                         .timeout(Duration::from_secs(5))
@@ -2190,9 +2615,13 @@ impl Supervisor {
                     loop {
                         tokio::time::sleep(Duration::from_secs(30)).await;
                         let alive = vs_ka.instance.read().await.is_some();
-                        if !alive { break; }
+                        if !alive {
+                            break;
+                        }
                         match c.get(&url).send().await {
-                            Ok(r) if r.status().is_success() => { fails = 0; }
+                            Ok(r) if r.status().is_success() => {
+                                fails = 0;
+                            }
                             _ => {
                                 fails += 1;
                                 eprintln!("[vast] keepalive fail {fails}/3");
@@ -2210,7 +2639,11 @@ impl Supervisor {
                                     }
                                     vs_ka.clear_instance().await;
                                     // Tell main.rs to revert the inference backend.
-                                    bus_ka.emit(Event::VastTunnelLost { instance_id: id_ka.clone() }).await;
+                                    bus_ka
+                                        .emit(Event::VastTunnelLost {
+                                            instance_id: id_ka.clone(),
+                                        })
+                                        .await;
                                     break;
                                 }
                             }
@@ -2242,16 +2675,21 @@ impl Supervisor {
 
         // vast_destroy — tear down instance + tunnel + revert backend.
         if call.tool == "vast_destroy" {
-            let call_id    = call.id;
-            let bus        = self.bus.clone();
+            let call_id = call.id;
+            let bus = self.bus.clone();
             let vast_state = self.vast_state.clone();
 
             let Some(vs) = vast_state else {
                 tokio::spawn(async move {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
-                        output: ToolOutput { ok: true, content: serde_json::json!("no vast state") },
-                    }).await;
+                        session,
+                        call: call_id,
+                        output: ToolOutput {
+                            ok: true,
+                            content: serde_json::json!("no vast state"),
+                        },
+                    })
+                    .await;
                 });
                 return;
             };
@@ -2260,9 +2698,14 @@ impl Supervisor {
                 let inst = vs.instance.read().await.clone();
                 let Some(i) = inst else {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
-                        output: ToolOutput { ok: true, content: serde_json::json!("no active instance") },
-                    }).await;
+                        session,
+                        call: call_id,
+                        output: ToolOutput {
+                            ok: true,
+                            content: serde_json::json!("no active instance"),
+                        },
+                    })
+                    .await;
                     return;
                 };
                 *vs.phase.write().await = VastPhase::Destroying;
@@ -2280,15 +2723,19 @@ impl Supervisor {
 
                 // Destroy Vast instance
                 match vastai(&["destroy", "instance", &instance_id]).await {
-                    Ok(_)  => eprintln!("[vast] instance {instance_id} destroyed"),
+                    Ok(_) => eprintln!("[vast] instance {instance_id} destroyed"),
                     Err(e) => eprintln!("[vast] destroy error (continuing): {e}"),
                 }
 
                 vs.clear_instance().await;
-                bus.emit(Event::VastInstanceDestroyed { instance_id: instance_id.clone() }).await;
+                bus.emit(Event::VastInstanceDestroyed {
+                    instance_id: instance_id.clone(),
+                })
+                .await;
 
                 bus.emit(Event::ToolResult {
-                    session, call: call_id,
+                    session,
+                    call: call_id,
                     output: ToolOutput {
                         ok: true,
                         content: serde_json::json!({
@@ -2297,7 +2744,8 @@ impl Supervisor {
                             "message":     "Instance destroyed. Backend reverted to default."
                         }),
                     },
-                }).await;
+                })
+                .await;
             });
             return;
         }
@@ -2306,9 +2754,9 @@ impl Supervisor {
 
         // Virtual tool: agent_spawn is handled by the async router, not an MCP plugin.
         if call.tool == "agent_spawn" {
-            let prompt  = call.args["prompt"].as_str().unwrap_or("").to_owned();
+            let prompt = call.args["prompt"].as_str().unwrap_or("").to_owned();
             let explicit = call.args["system"].as_str().map(str::to_owned);
-            let inherit  = call.args["inherit_soul"].as_bool().unwrap_or(false);
+            let inherit = call.args["inherit_soul"].as_bool().unwrap_or(false);
             // H6 task-scoping by SUBTRACTION (colony §5 follow-on, apex2's ask:
             // spawns should get LESS default context, not more): with no explicit
             // system and no inherit_soul, the child gets a minimal task charter
@@ -2319,16 +2767,20 @@ impl Supervisor {
             // "inherit the executing node's soul" downstream (with_system(None)),
             // now reachable only by deliberate inherit_soul:true.
             let system = resolve_spawn_system(
-                explicit, inherit,
+                explicit,
+                inherit,
                 &apexos_core::resolve_agent_id(&self.session_bindings, session),
             );
-            let node    = call.args["node"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+            let node = call.args["node"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
             // Default 90s, not 30 — a cold cross-node sub-agent start (remote Pi spins
             // up the model + does real work) routinely exceeds 30s; APEX hit this live
             // running a roadmap-fetch goal (step stalled on the spawn timeout). 90s is
             // the confirmed floor; callers can still override down to 5 for fast paths.
             let timeout_s = call.args["timeout_s"].as_u64().unwrap_or(90).clamp(5, 300);
-            let bus     = self.bus.clone();
+            let bus = self.bus.clone();
             let call_id = call.id;
             match node {
                 // Cross-node: BLOCKING spawn on the peer (colony-mesh keystone). Run a
@@ -2336,14 +2788,27 @@ impl Supervisor {
                 Some(node_id) => {
                     let hops = apexos_core::mesh_hops_get(&self.mesh_hops, session);
                     tokio::spawn(async move {
-                        let output = mesh_agent_spawn(&node_id, &prompt, system.as_deref(), timeout_s, hops).await;
-                        bus.emit(Event::ToolResult { session, call: call_id, output }).await;
+                        let output =
+                            mesh_agent_spawn(&node_id, &prompt, system.as_deref(), timeout_s, hops)
+                                .await;
+                        bus.emit(Event::ToolResult {
+                            session,
+                            call: call_id,
+                            output,
+                        })
+                        .await;
                     });
                 }
                 // Local: the existing sub-agent flow (SpawnAgent → child_turn).
                 None => {
                     tokio::spawn(async move {
-                        bus.emit(Event::SpawnAgent { parent: session, call_id, prompt, system }).await;
+                        bus.emit(Event::SpawnAgent {
+                            parent: session,
+                            call_id,
+                            prompt,
+                            system,
+                        })
+                        .await;
                     });
                 }
             }
@@ -2353,8 +2818,8 @@ impl Supervisor {
         let tool_name = call.tool.clone();
         if let Some(pid) = self.tool_registry.get(&tool_name).cloned() {
             if let Some(plugin) = self.plugins.get(&pid) {
-                let client   = plugin.client.clone();
-                let bus      = self.bus.clone();
+                let client = plugin.client.clone();
+                let bus = self.bus.clone();
                 let mut call = call;
                 // System-stamp the agent identity onto Cerebro calls: routing and
                 // private/shared isolation must not depend on the agent_id the
@@ -2383,13 +2848,18 @@ impl Supervisor {
                 }
                 tokio::spawn(async move {
                     let output = match client.call_tool(&call.tool, &call.args).await {
-                        Ok(o)  => o,
+                        Ok(o) => o,
                         Err(e) => ToolOutput {
-                            ok:      false,
+                            ok: false,
                             content: serde_json::json!(e.to_string()),
                         },
                     };
-                    bus.emit(Event::ToolResult { session, call: call.id, output }).await;
+                    bus.emit(Event::ToolResult {
+                        session,
+                        call: call.id,
+                        output,
+                    })
+                    .await;
                 });
                 return;
             }
@@ -2399,7 +2869,9 @@ impl Supervisor {
         // that vanished mid-session looks "unknown" — name any down plugin so the
         // agent can attribute (and retry after the restart) instead of concluding
         // the tool never existed.
-        let down: Vec<String> = self.configs.keys()
+        let down: Vec<String> = self
+            .configs
+            .keys()
             .filter(|id| !self.plugins.contains_key(*id))
             .map(|id| id.0.clone())
             .collect();
@@ -2416,17 +2888,18 @@ impl Supervisor {
                 down.join(", ")
             )
         };
-        let bus     = self.bus.clone();
+        let bus = self.bus.clone();
         let call_id = call.id;
         tokio::spawn(async move {
             bus.emit(Event::ToolResult {
                 session,
                 call: call_id,
                 output: ToolOutput {
-                    ok:      false,
+                    ok: false,
                     content: serde_json::json!(content),
                 },
-            }).await;
+            })
+            .await;
         });
     }
 
@@ -2439,9 +2912,11 @@ impl Supervisor {
         self.configs.insert(plugin_id.clone(), cfg.clone());
 
         let client = if use_unix_transport(cfg) {
-            self.attach_unix_plugin(cfg, &plugin_id, sv_tx.clone()).await?
+            self.attach_unix_plugin(cfg, &plugin_id, sv_tx.clone())
+                .await?
         } else {
-            self.attach_stdio_plugin(cfg, &plugin_id, sv_tx.clone()).await?
+            self.attach_stdio_plugin(cfg, &plugin_id, sv_tx.clone())
+                .await?
         };
 
         client.initialize().await?;
@@ -2520,7 +2995,9 @@ impl Supervisor {
         let id_w = plugin_id.clone();
         tokio::spawn(async move {
             let success = child.wait().await.map(|s| s.success()).unwrap_or(false);
-            let _ = sv_tx.send(SupervisorCmd::PluginDied { id: id_w, success }).await;
+            let _ = sv_tx
+                .send(SupervisorCmd::PluginDied { id: id_w, success })
+                .await;
         });
         Ok(client)
     }
@@ -2540,10 +3017,12 @@ impl Supervisor {
                 let id_w = plugin_id.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(1)).await;
-                    let _ = sv_tx.send(SupervisorCmd::PluginDied {
-                        id: id_w,
-                        success: false,
-                    }).await;
+                    let _ = sv_tx
+                        .send(SupervisorCmd::PluginDied {
+                            id: id_w,
+                            success: false,
+                        })
+                        .await;
                 });
                 return Err(e);
             }
@@ -2553,15 +3032,22 @@ impl Supervisor {
         let id_w = plugin_id.clone();
         tokio::spawn(async move {
             let _ = closed.await;
-            let _ = sv_tx.send(SupervisorCmd::PluginDied {
-                id: id_w,
-                success: false,
-            }).await;
+            let _ = sv_tx
+                .send(SupervisorCmd::PluginDied {
+                    id: id_w,
+                    success: false,
+                })
+                .await;
         });
         Ok(Arc::new(client))
     }
 
-    async fn handle_died(&mut self, id: PluginId, success: bool, sv_tx: mpsc::Sender<SupervisorCmd>) {
+    async fn handle_died(
+        &mut self,
+        id: PluginId,
+        success: bool,
+        sv_tx: mpsc::Sender<SupervisorCmd>,
+    ) {
         self.tool_registry.retain(|_, owner| owner != &id);
         // Only emit PluginDown if the plugin was still in our live set.
         // HotReload removes it first, so this avoids a duplicate PluginDown event.
@@ -2569,20 +3055,25 @@ impl Supervisor {
 
         if was_live {
             eprintln!("[supervisor] plugin '{}' died", id.0);
-            self.bus.emit(Event::PluginDown {
-                plugin: id.clone(),
-                reason: "process exited".into(),
-            }).await;
+            self.bus
+                .emit(Event::PluginDown {
+                    plugin: id.clone(),
+                    reason: "process exited".into(),
+                })
+                .await;
         }
 
         let cfg = match self.configs.get(&id) {
             Some(c) => c.clone(),
-            None    => return,
+            None => return,
         };
 
         if should_restart(&cfg.restart, success) {
-            eprintln!("[supervisor] restarting '{}' in 1s… (exited {})",
-                id.0, if success { "cleanly" } else { "with failure" });
+            eprintln!(
+                "[supervisor] restarting '{}' in 1s… (exited {})",
+                id.0,
+                if success { "cleanly" } else { "with failure" }
+            );
             tokio::time::sleep(Duration::from_secs(1)).await;
             if let Err(e) = self.spawn_plugin(&cfg, sv_tx).await {
                 eprintln!("[supervisor] restart of '{}' failed: {e}", id.0);
@@ -2627,9 +3118,9 @@ async fn connect_unix_retry(path: &str) -> anyhow::Result<tokio::net::UnixStream
 
 fn should_restart(policy: &RestartPolicy, exited_success: bool) -> bool {
     match policy {
-        RestartPolicy::Always    => true,
+        RestartPolicy::Always => true,
         RestartPolicy::OnFailure => !exited_success,
-        RestartPolicy::Never     => false,
+        RestartPolicy::Never => false,
     }
 }
 
@@ -2679,7 +3170,9 @@ async fn handle_session_list(
         .map_err(|e| format!("sessions dir: {e}"))?;
     while let Ok(Some(entry)) = rd.next_entry().await {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
         let Some(id) = apexos_core::session_gzip::session_id_from_filename(name) else {
             continue;
         };
@@ -2691,14 +3184,15 @@ async fn handle_session_list(
     let mut rows = Vec::new();
     for id in ids {
         let path = dir.join(format!("{id}.jsonl"));
-        let (count, preview) = tokio::task::spawn_blocking(move || {
-            match apexos_core::session_gzip::open_jsonl_or_gz(&path) {
+        let (count, preview) =
+            tokio::task::spawn_blocking(move || match apexos_core::session_gzip::open_jsonl_or_gz(
+                &path,
+            ) {
                 Ok(r) => apexos_core::transcript::jsonl_count_and_preview(r, 80),
                 Err(_) => (0, String::new()),
-            }
-        })
-        .await
-        .unwrap_or((0, String::new()));
+            })
+            .await
+            .unwrap_or((0, String::new()));
         if count == 0 {
             continue;
         }
@@ -2717,82 +3211,108 @@ fn format_event_line(v: &serde_json::Value) -> Option<String> {
 
         "user_prompt" => {
             let session = v["session"].as_u64().unwrap_or(0);
-            let text    = v["text"].as_str().unwrap_or("").chars().take(120).collect::<String>();
+            let text = v["text"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect::<String>();
             format!("Session {session}: user said '{text}'")
         }
         "tool_requested" => {
             let session = v["session"].as_u64().unwrap_or(0);
-            let tool    = v["call"]["tool"].as_str().unwrap_or("?");
+            let tool = v["call"]["tool"].as_str().unwrap_or("?");
             format!("Session {session}: tool '{tool}' called")
         }
         "approval_pending" => {
             let session = v["session"].as_u64().unwrap_or(0);
-            let tool    = v["call"]["tool"].as_str().unwrap_or("?");
+            let tool = v["call"]["tool"].as_str().unwrap_or("?");
             format!("Session {session}: tool '{tool}' awaiting approval")
         }
         "user_approval" => {
             let session = v["session"].as_u64().unwrap_or(0);
             let granted = v["granted"].as_bool().unwrap_or(false);
-            format!("Session {session}: approval {}", if granted { "granted" } else { "denied" })
+            format!(
+                "Session {session}: approval {}",
+                if granted { "granted" } else { "denied" }
+            )
         }
         "evolution_proposed" => {
-            let kind   = v["proposal"]["kind"].as_str().unwrap_or("?");
+            let kind = v["proposal"]["kind"].as_str().unwrap_or("?");
             let reason = v["proposal"]["reason"].as_str().unwrap_or("");
             format!("Evolution proposed: {kind} — '{reason}'")
         }
         "evolution_applied" => {
-            let kind   = v["proposal"]["kind"].as_str().unwrap_or("?");
+            let kind = v["proposal"]["kind"].as_str().unwrap_or("?");
             let reason = v["proposal"]["reason"].as_str().unwrap_or("");
             format!("Evolution applied: {kind} — '{reason}'")
         }
         "evolution_rolled_back" => {
-            format!("Evolution rolled back (id={})", v["id"].as_u64().unwrap_or(0))
+            format!(
+                "Evolution rolled back (id={})",
+                v["id"].as_u64().unwrap_or(0)
+            )
         }
         "plugin_up" => {
             let plugin = v["plugin"].as_str().unwrap_or("?");
-            let n      = v["tools"].as_array().map(|a| a.len()).unwrap_or(0);
+            let n = v["tools"].as_array().map(|a| a.len()).unwrap_or(0);
             format!("Plugin '{plugin}' started ({n} tools)")
         }
         "plugin_down" => {
             let plugin = v["plugin"].as_str().unwrap_or("?");
             format!("Plugin '{plugin}' stopped")
         }
-        "wake_triggered"   => "Wake word triggered".into(),
-        "spawn_agent"      => {
+        "wake_triggered" => "Wake word triggered".into(),
+        "spawn_agent" => {
             let parent = v["parent"].as_u64().unwrap_or(0);
-            let prompt = v["prompt"].as_str().unwrap_or("").chars().take(80).collect::<String>();
+            let prompt = v["prompt"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect::<String>();
             format!("Session {parent}: spawned sub-agent — '{prompt}'")
         }
         "sub_agent_started" => {
-            let child  = v["child"].as_u64().unwrap_or(0);
+            let child = v["child"].as_u64().unwrap_or(0);
             let parent = v["parent"].as_u64().unwrap_or(0);
             format!("Sub-agent {child} started (parent: {parent})")
         }
         "sensor_reading" => {
-            let node    = v["node_id"].as_str().unwrap_or("?");
+            let node = v["node_id"].as_str().unwrap_or("?");
             let reading = &v["reading"];
             if let Some(iaq) = reading["iaq"].as_f64() {
                 let temp = reading["temperature"].as_f64().unwrap_or(0.0);
-                let rh   = reading["humidity"].as_f64().unwrap_or(0.0);
+                let rh = reading["humidity"].as_f64().unwrap_or(0.0);
                 format!("Sensor {node}: IAQ={iaq:.0} Temp={temp:.1}°C RH={rh:.0}%")
             } else {
                 format!("Sensor {node}: {reading}")
             }
         }
         "council_started" => {
-            let id    = v["id"].as_str().unwrap_or("?");
+            let id = v["id"].as_str().unwrap_or("?");
             let topic = v["topic"].as_str().unwrap_or("");
             format!("Council '{id}' started: topic='{topic}'")
         }
         "council_complete" => {
-            let id    = v["id"].as_str().unwrap_or("?");
-            let synth = v["synthesis"].as_str().unwrap_or("").chars().take(100).collect::<String>();
+            let id = v["id"].as_str().unwrap_or("?");
+            let synth = v["synthesis"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(100)
+                .collect::<String>();
             format!("Council '{id}' complete: '{synth}'")
         }
         "agent_message" => {
             let from = v["from"].as_u64().unwrap_or(0);
-            let to   = v["to"].as_u64().unwrap_or(0);
-            let body = v["body"].as_str().unwrap_or("").chars().take(80).collect::<String>();
+            let to = v["to"].as_u64().unwrap_or(0);
+            let body = v["body"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(80)
+                .collect::<String>();
             format!("Agent {from} → Agent {to}: '{body}'")
         }
         // Unknown event types: show the type name so they appear in results
@@ -2828,8 +3348,11 @@ fn shell_single_quote(s: &str) -> String {
 fn is_valid_username(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
-        && s.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 /// A safe ssh destination host (IPv4 / bracketless IPv6 / DNS hostname): no shell
@@ -2839,7 +3362,8 @@ fn is_valid_host(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 255
         && !s.starts_with('-')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
 }
 
 // ── mesh helpers ──────────────────────────────────────────────────────────────
@@ -2859,7 +3383,11 @@ fn confine_mesh_source(agent_id: &str, rel: &str) -> Result<std::path::PathBuf, 
         return Err("path traversal (..) is not allowed".to_string());
     }
     let root = apexos_core::agent_workspace_root(agent_id);
-    let joined = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    };
     let canon = std::fs::canonicalize(&joined).map_err(|e| format!("{rel}: {e}"))?;
     let root_canon = std::fs::canonicalize(&root).map_err(|e| format!("workspace: {e}"))?;
     if !canon.starts_with(&root_canon) {
@@ -2899,8 +3427,16 @@ fn confine_mesh_io(
 /// Send a workspace file to a registered peer's token-gated `/api/mesh/file`.
 /// Raw bytes in the body (binary-safe), remote relative path in the `x-dest` header.
 /// 5 MB cap. Confinement at BOTH ends (source here, dest on the receiver).
-async fn mesh_file_send(node: Option<&str>, agent_id: &str, path: &str, dest: Option<&str>) -> ToolOutput {
-    let err = |m: String| ToolOutput { ok: false, content: serde_json::json!(m) };
+async fn mesh_file_send(
+    node: Option<&str>,
+    agent_id: &str,
+    path: &str,
+    dest: Option<&str>,
+) -> ToolOutput {
+    let err = |m: String| ToolOutput {
+        ok: false,
+        content: serde_json::json!(m),
+    };
     let node = match node {
         Some(n) if !n.is_empty() => n,
         _ => return err("mesh_file_send: missing 'node'".into()),
@@ -2909,23 +3445,34 @@ async fn mesh_file_send(node: Option<&str>, agent_id: &str, path: &str, dest: Op
         return err("mesh_file_send: missing 'path'".into());
     }
     let (root, rel) = match confine_mesh_io(agent_id, path) {
-        Ok(p)  => p,
+        Ok(p) => p,
         Err(e) => return err(format!("mesh_file_send: {e}")),
     };
     let bytes = match root.read(&rel) {
-        Ok(b)  => b,
+        Ok(b) => b,
         Err(e) => return err(format!("mesh_file_send: read {path}: {e}")),
     };
     let n = bytes.len();
     if n > 5 * 1024 * 1024 {
         return err(format!("mesh_file_send: {path} is {n} bytes (> 5 MB cap)"));
     }
-    let filename = rel.file_name().and_then(|f| f.to_str()).unwrap_or("file").to_string();
-    let remote = dest.filter(|d| !d.is_empty()).unwrap_or(&filename).to_string();
+    let filename = rel
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("file")
+        .to_string();
+    let remote = dest
+        .filter(|d| !d.is_empty())
+        .unwrap_or(&filename)
+        .to_string();
 
     let dest = match crate::wifi_lan::lookup_peer(node) {
         Some(p) => p,
-        None => return err(format!("mesh_file_send: peer '{node}' not found in peers.toml")),
+        None => {
+            return err(format!(
+                "mesh_file_send: peer '{node}' not found in peers.toml"
+            ))
+        }
     };
     let lanes = apexos_core::mesh_lanes::route(apexos_mesh_proto::MeshClass::Bulk, n).await;
     let try_http = !apexos_core::mesh_lanes::installed()
@@ -2955,7 +3502,9 @@ async fn mesh_file_send(node: Option<&str>, agent_id: &str, path: &str, dest: Op
                         ),
                     }),
                 },
-                Err(qe) => err(format!("mesh_file_send: {why} (courier fallback failed too: {qe})")),
+                Err(qe) => err(format!(
+                    "mesh_file_send: {why} (courier fallback failed too: {qe})"
+                )),
             }
         }
     };
@@ -2980,15 +3529,24 @@ async fn mesh_file_send(node: Option<&str>, agent_id: &str, path: &str, dest: Op
         Ok(r) => {
             let status = r.status();
             let v = r.json::<serde_json::Value>().await.ok();
-            let ok = status.is_success() && v.as_ref().and_then(|b| b["ok"].as_bool()) == Some(true);
+            let ok =
+                status.is_success() && v.as_ref().and_then(|b| b["ok"].as_bool()) == Some(true);
             if ok {
-                ToolOutput { ok: true, content: serde_json::json!({
-                    "status": "sent", "node": node, "bytes": n, "remote_path": remote,
-                    "via": "wifi-lan",
-                }) }
+                ToolOutput {
+                    ok: true,
+                    content: serde_json::json!({
+                        "status": "sent", "node": node, "bytes": n, "remote_path": remote,
+                        "via": "wifi-lan",
+                    }),
+                }
             } else {
-                let detail = v.as_ref().and_then(|b| b["error"].as_str())
-                    .unwrap_or(if dest.token.is_none() { "no token stored for peer" } else { "delivery failed" });
+                let detail = v.as_ref().and_then(|b| b["error"].as_str()).unwrap_or(
+                    if dest.token.is_none() {
+                        "no token stored for peer"
+                    } else {
+                        "delivery failed"
+                    },
+                );
                 queue(format!("{detail} (status {status})")).await
             }
         }
@@ -3002,7 +3560,10 @@ async fn mesh_file_send(node: Option<&str>, agent_id: &str, path: &str, dest: Op
 /// if an exo-workspace stick is already mounted, the outbox drains onto it
 /// immediately and the manifest gossip goes out over Tier 1.
 async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOutput {
-    let err = |m: String| ToolOutput { ok: false, content: serde_json::json!(m) };
+    let err = |m: String| ToolOutput {
+        ok: false,
+        content: serde_json::json!(m),
+    };
     let node = match node {
         Some(n) if !n.is_empty() => n.to_string(),
         _ => return err("courier_queue: missing 'node' (the destination node_id)".into()),
@@ -3011,10 +3572,14 @@ async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOu
         return err("courier_queue: missing 'path'".into());
     }
     let abs = match confine_mesh_source(agent_id, path) {
-        Ok(p)  => p,
+        Ok(p) => p,
         Err(e) => return err(format!("courier_queue: {e}")),
     };
-    let name = abs.file_name().and_then(|f| f.to_str()).unwrap_or("file").to_string();
+    let name = abs
+        .file_name()
+        .and_then(|f| f.to_str())
+        .unwrap_or("file")
+        .to_string();
     // Resolve the destination against the peer registry at QUEUE time (field
     // note 08-07): "apex2" → "ApexOS-2" so the gossip announce actually fires.
     // Ambiguity errors with the candidates; a truly-unknown dest still queues
@@ -3043,7 +3608,7 @@ async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOu
     .await
     .unwrap_or_else(|e| Err(format!("join: {e}")));
     let entry = match queued {
-        Ok(e)  => e,
+        Ok(e) => e,
         Err(e) => return err(format!("courier_queue: {e}")),
     };
 
@@ -3051,7 +3616,8 @@ async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOu
     let mut status = "queued — waiting for the next exo-workspace stick".to_string();
     if let Some(label) = crate::courier::mounted_sticks().first().cloned() {
         let lbl = label.clone();
-        let outcome = tokio::task::spawn_blocking(move || crate::courier::process_plug_env(&lbl)).await;
+        let outcome =
+            tokio::task::spawn_blocking(move || crate::courier::process_plug_env(&lbl)).await;
         if let Ok(outcome) = outcome {
             if outcome.report.loaded.iter().any(|(n, _)| n == &entry.name) {
                 status = format!("loaded onto {label} — carry it to {node} when ready");
@@ -3088,15 +3654,17 @@ async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOu
 /// Honest physics: a copy already aboard a stick still travels — cancel only
 /// stops future loads.
 async fn courier_cancel(id: Option<u64>) -> ToolOutput {
-    let err = |m: String| ToolOutput { ok: false, content: serde_json::json!(m) };
+    let err = |m: String| ToolOutput {
+        ok: false,
+        content: serde_json::json!(m),
+    };
     let Some(id) = id else {
         return err("courier_cancel: missing 'id' (see courier_status for outbox ids)".into());
     };
     let log_dir = crate::courier::log_dir_env();
-    let result =
-        tokio::task::spawn_blocking(move || crate::courier::outbox_cancel(&log_dir, id))
-            .await
-            .unwrap_or_else(|e| Err(format!("join: {e}")));
+    let result = tokio::task::spawn_blocking(move || crate::courier::outbox_cancel(&log_dir, id))
+        .await
+        .unwrap_or_else(|e| Err(format!("join: {e}")));
     match result {
         Ok((entry, caveat)) => {
             let mut v = serde_json::json!({
@@ -3105,7 +3673,10 @@ async fn courier_cancel(id: Option<u64>) -> ToolOutput {
             if let Some(c) = caveat {
                 v["note"] = serde_json::json!(c);
             }
-            ToolOutput { ok: true, content: v }
+            ToolOutput {
+                ok: true,
+                content: v,
+            }
         }
         Err(e) => err(format!("courier_cancel: {e}")),
     }
@@ -3122,7 +3693,10 @@ async fn courier_status() -> ToolOutput {
     .await
     .unwrap_or_else(|e| serde_json::json!({ "error": format!("join: {e}") }));
     v["mounted_sticks"] = serde_json::json!(crate::courier::mounted_sticks());
-    ToolOutput { ok: true, content: v }
+    ToolOutput {
+        ok: true,
+        content: v,
+    }
 }
 
 /// Cap on a federated memory's content (chars). A memory is distilled knowledge,
@@ -3142,7 +3716,10 @@ pub async fn mesh_memory_send(
     note: Option<&str>,
     extra_tags: &[String],
 ) -> ToolOutput {
-    let err = |m: String| ToolOutput { ok: false, content: serde_json::json!(m) };
+    let err = |m: String| ToolOutput {
+        ok: false,
+        content: serde_json::json!(m),
+    };
     let node = match node {
         Some(n) if !n.is_empty() => n,
         _ => return err("mesh_memory_send: missing 'node'".into()),
@@ -3154,7 +3731,10 @@ pub async fn mesh_memory_send(
     // Scope-checked read from the caller's OWN memory space (agent_id is the
     // system-stamped caller identity, not model-supplied).
     let mem = match proxy
-        .call("get_memory", serde_json::json!({ "memory_id": memory_id, "agent_id": agent_id }))
+        .call(
+            "get_memory",
+            serde_json::json!({ "memory_id": memory_id, "agent_id": agent_id }),
+        )
         .await
     {
         Ok(out) if out.ok => match crate::mcp::tool_output_json(&out.content) {
@@ -3162,11 +3742,13 @@ pub async fn mesh_memory_send(
             None => return err("mesh_memory_send: unparseable get_memory result".into()),
         },
         Ok(out) => return err(format!("mesh_memory_send: get_memory: {}", out.content)),
-        Err(e)  => return err(format!("mesh_memory_send: get_memory: {e}")),
+        Err(e) => return err(format!("mesh_memory_send: get_memory: {e}")),
     };
     let content = mem["content"].as_str().unwrap_or("");
     if content.trim().is_empty() {
-        return err(format!("mesh_memory_send: memory {memory_id} has no content"));
+        return err(format!(
+            "mesh_memory_send: memory {memory_id} has no content"
+        ));
     }
     if content.chars().count() > MESH_MEMORY_MAX_CHARS {
         return err(format!(
@@ -3174,8 +3756,13 @@ pub async fn mesh_memory_send(
         ));
     }
 
-    let mut tags: Vec<String> = mem["tags"].as_array()
-        .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect())
+    let mut tags: Vec<String> = mem["tags"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default();
     tags.extend(extra_tags.iter().cloned());
     let body = serde_json::json!({
@@ -3192,9 +3779,15 @@ pub async fn mesh_memory_send(
 
     let (ws_url, token) = match find_peer(node).await {
         Some(p) => p,
-        None    => return err(format!("mesh_memory_send: peer '{node}' not found in peers.toml")),
+        None => {
+            return err(format!(
+                "mesh_memory_send: peer '{node}' not found in peers.toml"
+            ))
+        }
     };
-    let http_base = ws_url.replacen("ws://", "http://", 1).replacen("wss://", "https://", 1);
+    let http_base = ws_url
+        .replacen("ws://", "http://", 1)
+        .replacen("wss://", "https://", 1);
     let mut req = reqwest::Client::new()
         .post(format!("{http_base}/api/mesh/memory"))
         .json(&body)
@@ -3206,16 +3799,26 @@ pub async fn mesh_memory_send(
         Ok(r) => {
             let status = r.status();
             let v = r.json::<serde_json::Value>().await.ok();
-            let ok = status.is_success() && v.as_ref().and_then(|b| b["ok"].as_bool()) == Some(true);
+            let ok =
+                status.is_success() && v.as_ref().and_then(|b| b["ok"].as_bool()) == Some(true);
             if ok {
-                ToolOutput { ok: true, content: serde_json::json!({
-                    "status":         "shared",
-                    "node":           node,
-                    "peer_memory_id": v.as_ref().and_then(|b| b["memory_id"].as_str()).unwrap_or(""),
-                }) }
+                ToolOutput {
+                    ok: true,
+                    content: serde_json::json!({
+                        "status":         "shared",
+                        "node":           node,
+                        "peer_memory_id": v.as_ref().and_then(|b| b["memory_id"].as_str()).unwrap_or(""),
+                    }),
+                }
             } else {
-                let detail = v.as_ref().and_then(|b| b["error"].as_str())
-                    .unwrap_or(if token.is_none() { "no token stored for peer" } else { "delivery failed" });
+                let detail =
+                    v.as_ref()
+                        .and_then(|b| b["error"].as_str())
+                        .unwrap_or(if token.is_none() {
+                            "no token stored for peer"
+                        } else {
+                            "delivery failed"
+                        });
                 err(format!("mesh_memory_send: {detail} (status {status})"))
             }
         }
@@ -3226,11 +3829,18 @@ pub async fn mesh_memory_send(
 /// All peer node_ids in peers.toml (for an all-peers capability sweep).
 pub async fn list_peer_ids() -> Vec<String> {
     #[derive(serde::Deserialize)]
-    struct PeersFile { #[serde(default)] peer: Vec<PeerEntry> }
+    struct PeersFile {
+        #[serde(default)]
+        peer: Vec<PeerEntry>,
+    }
     #[derive(serde::Deserialize)]
-    struct PeerEntry { node_id: String }
+    struct PeerEntry {
+        node_id: String,
+    }
     let path = std::env::var("PEERS_TOML").unwrap_or_else(|_| "/etc/agentd/peers.toml".into());
-    tokio::fs::read_to_string(&path).await.ok()
+    tokio::fs::read_to_string(&path)
+        .await
+        .ok()
         .and_then(|raw| toml::from_str::<PeersFile>(&raw).ok())
         .map(|f| f.peer.into_iter().map(|p| p.node_id).collect())
         .unwrap_or_default()
@@ -3241,9 +3851,11 @@ pub async fn list_peer_ids() -> Vec<String> {
 async fn fetch_peer_capabilities(node: &str) -> serde_json::Value {
     let (ws_url, token) = match find_peer(node).await {
         Some(p) => p,
-        None    => return serde_json::json!({ "node": node, "error": "not in peers.toml" }),
+        None => return serde_json::json!({ "node": node, "error": "not in peers.toml" }),
     };
-    let http_base = ws_url.replacen("ws://", "http://", 1).replacen("wss://", "https://", 1);
+    let http_base = ws_url
+        .replacen("ws://", "http://", 1)
+        .replacen("wss://", "https://", 1);
     let mut req = reqwest::Client::new()
         .get(format!("{http_base}/api/capabilities"))
         .timeout(std::time::Duration::from_secs(10));
@@ -3251,10 +3863,10 @@ async fn fetch_peer_capabilities(node: &str) -> serde_json::Value {
         req = req.bearer_auth(t);
     }
     match req.send().await {
-        Ok(r) if r.status().is_success() =>
-            r.json::<serde_json::Value>().await
-                .unwrap_or_else(|_| serde_json::json!({ "node": node, "error": "unparseable response" })),
-        Ok(r)  => serde_json::json!({ "node": node, "error": format!("status {}", r.status()) }),
+        Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.unwrap_or_else(
+            |_| serde_json::json!({ "node": node, "error": "unparseable response" }),
+        ),
+        Ok(r) => serde_json::json!({ "node": node, "error": format!("status {}", r.status()) }),
         Err(e) => serde_json::json!({ "node": node, "error": e.to_string() }),
     }
 }
@@ -3268,9 +3880,9 @@ fn track_record_note(outcomes: &serde_json::Value, user_note: Option<&str>) -> O
     let record = (s + f > 0).then(|| format!("origin track record: {s} win(s) / {f} loss(es)"));
     match (user_note.map(str::trim).filter(|n| !n.is_empty()), record) {
         (Some(n), Some(r)) => Some(format!("{n} · {r}")),
-        (Some(n), None)    => Some(n.to_string()),
-        (None, Some(r))    => Some(r),
-        (None, None)       => None,
+        (Some(n), None) => Some(n.to_string()),
+        (None, Some(r)) => Some(r),
+        (None, None) => None,
     }
 }
 
@@ -3287,13 +3899,19 @@ async fn mesh_procedure_send(
     procedure_id: &str,
     note: Option<&str>,
 ) -> ToolOutput {
-    let err = |m: String| ToolOutput { ok: false, content: serde_json::json!(m) };
+    let err = |m: String| ToolOutput {
+        ok: false,
+        content: serde_json::json!(m),
+    };
     if procedure_id.is_empty() {
         return err("mesh_procedure_send: missing 'procedure_id'".into());
     }
     // Scope-checked read — also the type gate + the track-record source.
     let mem = match proxy
-        .call("get_memory", serde_json::json!({ "memory_id": procedure_id, "agent_id": agent_id }))
+        .call(
+            "get_memory",
+            serde_json::json!({ "memory_id": procedure_id, "agent_id": agent_id }),
+        )
         .await
     {
         Ok(out) if out.ok => match crate::mcp::tool_output_json(&out.content) {
@@ -3301,9 +3919,12 @@ async fn mesh_procedure_send(
             None => return err("mesh_procedure_send: unparseable get_memory result".into()),
         },
         Ok(out) => return err(format!("mesh_procedure_send: get_memory: {}", out.content)),
-        Err(e)  => return err(format!("mesh_procedure_send: get_memory: {e}")),
+        Err(e) => return err(format!("mesh_procedure_send: get_memory: {e}")),
     };
-    let mtype = mem["memory_type"].as_str().or(mem["type"].as_str()).unwrap_or("");
+    let mtype = mem["memory_type"]
+        .as_str()
+        .or(mem["type"].as_str())
+        .unwrap_or("");
     if mtype != "procedural" {
         return err(format!(
             "mesh_procedure_send: {procedure_id} is '{mtype}', not a procedure — \
@@ -3311,7 +3932,15 @@ async fn mesh_procedure_send(
         ));
     }
     let full_note = track_record_note(&mem["metadata"]["outcomes"], note);
-    mesh_memory_send(proxy, node, agent_id, procedure_id, full_note.as_deref(), &[]).await
+    mesh_memory_send(
+        proxy,
+        node,
+        agent_id,
+        procedure_id,
+        full_note.as_deref(),
+        &[],
+    )
+    .await
 }
 
 /// Query one peer's shared-visibility memories via its token-gated
@@ -3320,9 +3949,11 @@ async fn mesh_procedure_send(
 async fn fetch_peer_recall(node: &str, query: &str, limit: Option<u64>) -> serde_json::Value {
     let (ws_url, token) = match find_peer(node).await {
         Some(p) => p,
-        None    => return serde_json::json!({ "node": node, "error": "not in peers.toml" }),
+        None => return serde_json::json!({ "node": node, "error": "not in peers.toml" }),
     };
-    let http_base = ws_url.replacen("ws://", "http://", 1).replacen("wss://", "https://", 1);
+    let http_base = ws_url
+        .replacen("ws://", "http://", 1)
+        .replacen("wss://", "https://", 1);
     let mut req = reqwest::Client::new()
         .post(format!("{http_base}/api/mesh/recall"))
         .json(&serde_json::json!({
@@ -3336,7 +3967,9 @@ async fn fetch_peer_recall(node: &str, query: &str, limit: Option<u64>) -> serde
     }
     match req.send().await {
         Ok(r) if r.status().is_success() => {
-            let v = r.json::<serde_json::Value>().await
+            let v = r
+                .json::<serde_json::Value>()
+                .await
                 .unwrap_or_else(|_| serde_json::json!({ "error": "unparseable response" }));
             if v["ok"].as_bool() == Some(true) {
                 serde_json::json!({ "node": node, "count": v["count"], "hits": v["hits"] })
@@ -3344,7 +3977,7 @@ async fn fetch_peer_recall(node: &str, query: &str, limit: Option<u64>) -> serde
                 serde_json::json!({ "node": node, "error": v["error"] })
             }
         }
-        Ok(r)  => serde_json::json!({ "node": node, "error": format!("status {}", r.status()) }),
+        Ok(r) => serde_json::json!({ "node": node, "error": format!("status {}", r.status()) }),
         Err(e) => serde_json::json!({ "node": node, "error": e.to_string() }),
     }
 }
@@ -3355,18 +3988,25 @@ async fn fetch_peer_recall(node: &str, query: &str, limit: Option<u64>) -> serde
 /// comparable, so no cross-peer rank merge is pretended.
 async fn mesh_recall(node: Option<&str>, query: &str, limit: Option<u64>) -> ToolOutput {
     if query.trim().is_empty() {
-        return ToolOutput { ok: false, content: serde_json::json!("mesh_recall: missing 'query'") };
+        return ToolOutput {
+            ok: false,
+            content: serde_json::json!("mesh_recall: missing 'query'"),
+        };
     }
     match node {
-        Some(n) if !n.is_empty() => {
-            ToolOutput { ok: true, content: fetch_peer_recall(n, query, limit).await }
-        }
+        Some(n) if !n.is_empty() => ToolOutput {
+            ok: true,
+            content: fetch_peer_recall(n, query, limit).await,
+        },
         _ => {
             let mut out = Vec::new();
             for id in list_peer_ids().await {
                 out.push(fetch_peer_recall(&id, query, limit).await);
             }
-            ToolOutput { ok: true, content: serde_json::json!(out) }
+            ToolOutput {
+                ok: true,
+                content: serde_json::json!(out),
+            }
         }
     }
 }
@@ -3374,13 +4014,19 @@ async fn mesh_recall(node: Option<&str>, query: &str, limit: Option<u64>) -> Too
 /// `mesh_capabilities(node?)`: one peer's capabilities, or an array over all peers.
 async fn mesh_capabilities(node: Option<&str>) -> ToolOutput {
     match node {
-        Some(n) if !n.is_empty() => ToolOutput { ok: true, content: fetch_peer_capabilities(n).await },
+        Some(n) if !n.is_empty() => ToolOutput {
+            ok: true,
+            content: fetch_peer_capabilities(n).await,
+        },
         _ => {
             let mut out = Vec::new();
             for id in list_peer_ids().await {
                 out.push(fetch_peer_capabilities(&id).await);
             }
-            ToolOutput { ok: true, content: serde_json::json!(out) }
+            ToolOutput {
+                ok: true,
+                content: serde_json::json!(out),
+            }
         }
     }
 }
@@ -3390,7 +4036,10 @@ async fn mesh_capabilities(node: Option<&str>) -> ToolOutput {
 /// Per-peer circuit breaker for cross-node spawn: after `BREAKER_TRIP` consecutive
 /// failures a peer is "open" (short-circuited) for `BREAKER_COOLDOWN`, so repeated
 /// calls to a dead/slow peer fail fast instead of each waiting the full timeout.
-struct Breaker { consecutive_failures: u32, open_until: Option<std::time::Instant> }
+struct Breaker {
+    consecutive_failures: u32,
+    open_until: Option<std::time::Instant>,
+}
 const BREAKER_TRIP: u32 = 3;
 const BREAKER_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -3403,14 +4052,20 @@ fn breakers() -> &'static std::sync::Mutex<std::collections::HashMap<String, Bre
 /// Is the peer's breaker currently open (within its cooldown)?
 fn breaker_open(node: &str, now: std::time::Instant) -> bool {
     let map = breakers().lock().unwrap_or_else(|e| e.into_inner());
-    map.get(node).and_then(|b| b.open_until).map(|t| t > now).unwrap_or(false)
+    map.get(node)
+        .and_then(|b| b.open_until)
+        .map(|t| t > now)
+        .unwrap_or(false)
 }
 
 /// Record a spawn outcome: success resets the breaker; the `BREAKER_TRIP`-th
 /// consecutive failure opens it for `BREAKER_COOLDOWN`.
 fn breaker_record(node: &str, ok: bool, now: std::time::Instant) {
     let mut map = breakers().lock().unwrap_or_else(|e| e.into_inner());
-    let b = map.entry(node.to_string()).or_insert(Breaker { consecutive_failures: 0, open_until: None });
+    let b = map.entry(node.to_string()).or_insert(Breaker {
+        consecutive_failures: 0,
+        open_until: None,
+    });
     if ok {
         b.consecutive_failures = 0;
         b.open_until = None;
@@ -3434,14 +4089,23 @@ async fn mesh_agent_spawn(
     timeout_s: u64,
     inbound_hops: u32,
 ) -> ToolOutput {
-    let err = |m: String| ToolOutput { ok: false, content: serde_json::json!(m) };
+    let err = |m: String| ToolOutput {
+        ok: false,
+        content: serde_json::json!(m),
+    };
     let now = std::time::Instant::now();
     if breaker_open(node, now) {
-        return err(format!("agent_spawn: peer '{node}' circuit open (recent failures) — retry shortly"));
+        return err(format!(
+            "agent_spawn: peer '{node}' circuit open (recent failures) — retry shortly"
+        ));
     }
     let (ws_url, token) = match find_peer(node).await {
         Some(p) => p,
-        None    => return err(format!("agent_spawn: peer '{node}' not found in peers.toml")),
+        None => {
+            return err(format!(
+                "agent_spawn: peer '{node}' not found in peers.toml"
+            ))
+        }
     };
     let hops = match apexos_core::next_mesh_hops(inbound_hops) {
         Ok(n) => n,
@@ -3449,9 +4113,13 @@ async fn mesh_agent_spawn(
             return err("agent_spawn: mesh hop limit reached (loop guard)".into());
         }
     };
-    let http_base = ws_url.replacen("ws://", "http://", 1).replacen("wss://", "https://", 1);
+    let http_base = ws_url
+        .replacen("ws://", "http://", 1)
+        .replacen("wss://", "https://", 1);
     let mut body = serde_json::json!({ "prompt": prompt, "timeout_s": timeout_s });
-    if let Some(s) = system { body["system"] = serde_json::json!(s); }
+    if let Some(s) = system {
+        body["system"] = serde_json::json!(s);
+    }
     let mut req = reqwest::Client::new()
         .post(format!("{http_base}/api/spawn"))
         .header("x-mesh-hops", hops.to_string())
@@ -3464,14 +4132,24 @@ async fn mesh_agent_spawn(
         Ok(r) => {
             let status = r.status();
             let v = r.json::<serde_json::Value>().await.ok();
-            let ok = status.is_success() && v.as_ref().and_then(|b| b["ok"].as_bool()) == Some(true);
+            let ok =
+                status.is_success() && v.as_ref().and_then(|b| b["ok"].as_bool()) == Some(true);
             breaker_record(node, ok, std::time::Instant::now());
             if ok {
                 let out = v.as_ref().and_then(|b| b["output"].as_str()).unwrap_or("");
-                ToolOutput { ok: true, content: serde_json::json!({ "node": node, "output": out }) }
+                ToolOutput {
+                    ok: true,
+                    content: serde_json::json!({ "node": node, "output": out }),
+                }
             } else {
-                let detail = v.as_ref().and_then(|b| b["error"].as_str())
-                    .unwrap_or(if token.is_none() { "no token stored for peer" } else { "spawn failed" });
+                let detail =
+                    v.as_ref()
+                        .and_then(|b| b["error"].as_str())
+                        .unwrap_or(if token.is_none() {
+                            "no token stored for peer"
+                        } else {
+                            "spawn failed"
+                        });
                 err(format!("agent_spawn: {detail} (status {status})"))
             }
         }
@@ -3573,8 +4251,12 @@ mod tests {
     #[test]
     fn spawn_session_range_is_the_top_half() {
         assert!(!apexos_core::is_spawn_session(0));
-        assert!(!apexos_core::is_spawn_session(apexos_core::SPAWN_SESSION_BASE - 1));
-        assert!(apexos_core::is_spawn_session(apexos_core::SPAWN_SESSION_BASE));
+        assert!(!apexos_core::is_spawn_session(
+            apexos_core::SPAWN_SESSION_BASE - 1
+        ));
+        assert!(apexos_core::is_spawn_session(
+            apexos_core::SPAWN_SESSION_BASE
+        ));
         assert!(apexos_core::is_spawn_session(u64::MAX));
     }
 
@@ -3609,7 +4291,10 @@ mod tests {
             "origin track record: 5 win(s) / 1 loss(es)"
         );
         // Untested procedure (empty/no ledger): only the user note, or nothing.
-        assert_eq!(track_record_note(&serde_json::json!({}), Some("new skill")).unwrap(), "new skill");
+        assert_eq!(
+            track_record_note(&serde_json::json!({}), Some("new skill")).unwrap(),
+            "new skill"
+        );
         assert!(track_record_note(&serde_json::json!(null), None).is_none());
     }
 
@@ -3624,8 +4309,14 @@ mod tests {
         assert!(!breaker_open(node, t0), "2 failures < trip");
         // Third consecutive failure opens the breaker for the cooldown.
         breaker_record(node, false, t0);
-        assert!(breaker_open(node, t0 + std::time::Duration::from_secs(30)), "open within cooldown");
-        assert!(!breaker_open(node, t0 + std::time::Duration::from_secs(61)), "closed after cooldown");
+        assert!(
+            breaker_open(node, t0 + std::time::Duration::from_secs(30)),
+            "open within cooldown"
+        );
+        assert!(
+            !breaker_open(node, t0 + std::time::Duration::from_secs(61)),
+            "closed after cooldown"
+        );
         // A success clears it.
         let t1 = t0 + std::time::Duration::from_secs(5);
         breaker_record(node, false, t1);
@@ -3682,11 +4373,13 @@ mod tests {
         seed_evolution_id(100_000);
         assert!(NEXT_EVOLUTION_ID.load(Ordering::Relaxed) >= 100_000);
         let next = NEXT_EVOLUTION_ID.fetch_add(1, Ordering::Relaxed); // >= 100_000
-        // A lower seed (an older/smaller max) must NOT rewind the counter — fetch_max
-        // floor — so subsequently allocated ids stay strictly ahead.
+                                                                      // A lower seed (an older/smaller max) must NOT rewind the counter — fetch_max
+                                                                      // floor — so subsequently allocated ids stay strictly ahead.
         seed_evolution_id(5);
-        assert!(NEXT_EVOLUTION_ID.load(Ordering::Relaxed) > next,
-            "seed must never rewind the counter");
+        assert!(
+            NEXT_EVOLUTION_ID.load(Ordering::Relaxed) > next,
+            "seed must never rewind the counter"
+        );
     }
 
     #[test]
@@ -3740,7 +4433,10 @@ mod tests {
         // Anti-spoof: a model can't widen its confinement by injecting __workspace.
         let mut a = serde_json::json!({ "path": "notes.txt", "__workspace": "/" });
         stamp_workspace(&mut a, "/var/lib/agentd/workspace/workspaces/LUMA");
-        assert_eq!(a["__workspace"], "/var/lib/agentd/workspace/workspaces/LUMA");
+        assert_eq!(
+            a["__workspace"],
+            "/var/lib/agentd/workspace/workspaces/LUMA"
+        );
         assert_eq!(a["path"], "notes.txt"); // other args untouched
 
         // Adds it when absent; coerces a non-object args into one carrying it.
@@ -3752,12 +4448,12 @@ mod tests {
     #[test]
     fn shell_single_quote_escapes_injection() {
         // Normal input is just wrapped in quotes.
-        assert_eq!(shell_single_quote("https://x/repo.git"), "'https://x/repo.git'");
-        // Embedded single quote is neutralized: '\'' closes/reopens the quote.
         assert_eq!(
-            shell_single_quote("a'; rm -rf / #"),
-            "'a'\\''; rm -rf / #'"
+            shell_single_quote("https://x/repo.git"),
+            "'https://x/repo.git'"
         );
+        // Embedded single quote is neutralized: '\'' closes/reopens the quote.
+        assert_eq!(shell_single_quote("a'; rm -rf / #"), "'a'\\''; rm -rf / #'");
         // Shell metacharacters stay inert because they remain inside the quotes.
         let q = shell_single_quote("$(touch /tmp/pwned)");
         assert_eq!(q, "'$(touch /tmp/pwned)'");
@@ -3778,10 +4474,10 @@ mod tests {
         assert!(!is_valid_username("x; rm -rf / #"));
         assert!(!is_valid_username("a$(touch /tmp/p)"));
         assert!(!is_valid_username("a`id`"));
-        assert!(!is_valid_username("../etc"));   // no '/'
+        assert!(!is_valid_username("../etc")); // no '/'
         assert!(!is_valid_username("-oProxyCommand=x")); // no leading '-'
-        assert!(!is_valid_username(""));         // empty
-        assert!(!is_valid_username("9pi"));      // must start alpha/_
+        assert!(!is_valid_username("")); // empty
+        assert!(!is_valid_username("9pi")); // must start alpha/_
 
         // ssh destination metacharacters / option-injection are rejected.
         assert!(!is_valid_host("-oProxyCommand=touch /tmp/x"));

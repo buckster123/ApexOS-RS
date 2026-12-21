@@ -15,7 +15,9 @@
 //!
 //! std-only, deterministic, uses real temp dirs (no tempfile dep).
 
-use apexos_confine::{confine_beneath, confine_fs, confine_to_roots, has_traversal, Access, Denied};
+use apexos_confine::{
+    confine_beneath, confine_fs, confine_to_roots, has_traversal, Access, Denied,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -23,7 +25,10 @@ static N: AtomicUsize = AtomicUsize::new(0);
 
 fn mktmp(tag: &str) -> PathBuf {
     let n = N.fetch_add(1, Ordering::Relaxed);
-    let p = std::env::temp_dir().join(format!("apexos-confine-rt-{}-{tag}-{n}", std::process::id()));
+    let p = std::env::temp_dir().join(format!(
+        "apexos-confine-rt-{}-{tag}-{n}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     std::fs::canonicalize(&p).unwrap()
@@ -42,11 +47,20 @@ fn traversal_variants_all_flagged() {
         "a/b/../../../c",
     ];
     for c in cases {
-        assert!(has_traversal(Path::new(c)), "{c:?} must be flagged as traversal");
+        assert!(
+            has_traversal(Path::new(c)),
+            "{c:?} must be flagged as traversal"
+        );
     }
     // Non-traversal lookalikes must NOT be flagged (no false positives that
     // would break legitimate names).
-    for ok in ["foo..bar", "a/b/c", "...hidden", "file..txt", "a/foo..bar/b"] {
+    for ok in [
+        "foo..bar",
+        "a/b/c",
+        "...hidden",
+        "file..txt",
+        "a/foo..bar/b",
+    ] {
         assert!(!has_traversal(Path::new(ok)), "{ok:?} must NOT be flagged");
     }
 }
@@ -154,7 +168,10 @@ fn absolute_paths_outside_workspace_denied_for_write() {
         let r = confine_fs(Path::new(abs), Access::Write, &ws, &[], |_| false);
         // Either Unresolvable (path doesn't exist / no perms) or OutsideWorkspace —
         // never Ok. The security property is "not Ok", which we assert directly.
-        assert!(r.is_err(), "absolute write to {abs:?} must be denied, got {r:?}");
+        assert!(
+            r.is_err(),
+            "absolute write to {abs:?} must be denied, got {r:?}"
+        );
     }
 }
 
@@ -171,7 +188,10 @@ fn secret_denylist_beats_an_allowed_read_root() {
     let r = confine_fs(&key, Access::Read, &ws, &roots, |p| {
         p.extension().map(|e| e == "api_key").unwrap_or(false)
     });
-    assert!(matches!(r, Err(Denied::Secret(_))), "secret must win over the allowlist, got {r:?}");
+    assert!(
+        matches!(r, Err(Denied::Secret(_))),
+        "secret must win over the allowlist, got {r:?}"
+    );
 }
 
 #[test]
@@ -202,6 +222,9 @@ fn openat2_refuses_renamed_ancestor_symlink() {
         .expect("pre-swap confine");
     std::fs::rename(&sub, ws.join("sub.bak")).unwrap();
     symlink("/etc", ws.join("sub")).unwrap();
-    assert!(root.read(&rel).is_err(), "must not follow the planted /etc hop");
+    assert!(
+        root.read(&rel).is_err(),
+        "must not follow the planted /etc hop"
+    );
     assert!(root.write(&rel, b"pwn", false).is_err());
 }

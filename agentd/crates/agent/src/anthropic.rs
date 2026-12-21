@@ -9,36 +9,47 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 pub struct AnthropicProvider {
-    http:    reqwest::Client,
+    http: reqwest::Client,
     api_key: Arc<RwLock<String>>,
-    model:   Arc<RwLock<String>>,
+    model: Arc<RwLock<String>>,
     // Prompt-caching config, read once per request. Shared Arc so the settings layer
     // can retune TTL / toggle conversation caching at runtime (see crate::cache).
-    cache:   Arc<RwLock<CacheConfig>>,
+    cache: Arc<RwLock<CacheConfig>>,
 }
 
 impl AnthropicProvider {
     pub fn new(api_key: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
-            http:    build_http_client(),
+            http: build_http_client(),
             api_key: Arc::new(RwLock::new(api_key.into())),
-            model:   Arc::new(RwLock::new(model.into())),
-            cache:   Arc::new(RwLock::new(CacheConfig::default())),
+            model: Arc::new(RwLock::new(model.into())),
+            cache: Arc::new(RwLock::new(CacheConfig::default())),
         }
     }
 
     /// Shares existing Arcs so gateway HTTP handlers can update key/model/cache at runtime.
     pub fn new_shared(
         api_key: Arc<RwLock<String>>,
-        model:   Arc<RwLock<String>>,
-        cache:   Arc<RwLock<CacheConfig>>,
+        model: Arc<RwLock<String>>,
+        cache: Arc<RwLock<CacheConfig>>,
     ) -> Self {
-        Self { http: build_http_client(), api_key, model, cache }
+        Self {
+            http: build_http_client(),
+            api_key,
+            model,
+            cache,
+        }
     }
 
-    pub fn key_arc(&self)   -> Arc<RwLock<String>> { Arc::clone(&self.api_key) }
-    pub fn model_arc(&self) -> Arc<RwLock<String>> { Arc::clone(&self.model) }
-    pub fn cache_arc(&self) -> Arc<RwLock<CacheConfig>> { Arc::clone(&self.cache) }
+    pub fn key_arc(&self) -> Arc<RwLock<String>> {
+        Arc::clone(&self.api_key)
+    }
+    pub fn model_arc(&self) -> Arc<RwLock<String>> {
+        Arc::clone(&self.model)
+    }
+    pub fn cache_arc(&self) -> Arc<RwLock<CacheConfig>> {
+        Arc::clone(&self.cache)
+    }
 }
 
 #[async_trait]
@@ -50,14 +61,17 @@ impl Provider for AnthropicProvider {
         system: Option<&str>,
     ) -> anyhow::Result<ChunkStream> {
         let api_key = self.api_key.read().await.clone();
-        let model   = self.model.read().await.clone();
-        let cache   = self.cache.read().await.clone();
+        let model = self.model.read().await.clone();
+        let cache = self.cache.read().await.clone();
         let body = build_body(&model, history, tools, system, &cache);
         if api_key.is_empty() {
-            return Err(anyhow::anyhow!("ANTHROPIC_API_KEY not set — enter it via the browser UI"));
+            return Err(anyhow::anyhow!(
+                "ANTHROPIC_API_KEY not set — enter it via the browser UI"
+            ));
         }
 
-        let resp = self.http
+        let resp = self
+            .http
             .post("https://api.anthropic.com/v1/messages")
             .header("x-api-key", api_key)
             .header("anthropic-version", "2023-06-01")
@@ -68,7 +82,7 @@ impl Provider for AnthropicProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text   = resp.text().await.unwrap_or_default();
+            let text = resp.text().await.unwrap_or_default();
             return Err(anyhow::anyhow!("Anthropic API {status}: {text}"));
         }
 
@@ -97,11 +111,11 @@ fn supports_adaptive_thinking(model: &str) -> bool {
 }
 
 fn build_body(
-    model:   &str,
+    model: &str,
     history: &[Message],
-    tools:   &[ToolSpec],
-    system:  Option<&str>,
-    cache:   &CacheConfig,
+    tools: &[ToolSpec],
+    system: Option<&str>,
+    cache: &CacheConfig,
 ) -> Value {
     let mut messages: Vec<Value> = history.iter().map(msg_to_json).collect();
 
@@ -188,7 +202,10 @@ fn apply_conversation_cache(messages: &mut [Value], control: &Value) {
         if placed >= MAX_BP {
             break;
         }
-        let n = msg.get("content").and_then(Value::as_array).map_or(0, Vec::len);
+        let n = msg
+            .get("content")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
         blocks_since = blocks_since.saturating_add(n);
         if blocks_since >= STRIDE {
             if let Some(last) = msg
@@ -212,8 +229,7 @@ fn apply_conversation_cache(messages: &mut [Value], control: &Value) {
 fn keep_block_for_anthropic(b: &ContentBlock) -> bool {
     match b {
         ContentBlock::Thinking { signature, .. } => {
-            !signature.is_empty()
-                && !signature.starts_with(crate::oai::OAI_REASONING_SIG_PREFIX)
+            !signature.is_empty() && !signature.starts_with(crate::oai::OAI_REASONING_SIG_PREFIX)
         }
         _ => true,
     }
@@ -244,13 +260,21 @@ fn msg_to_json(msg: &Message) -> Value {
 
 fn block_to_json(b: &ContentBlock) -> Value {
     match b {
-        ContentBlock::Text { text } =>
-            serde_json::json!({ "type": "text", "text": text }),
-        ContentBlock::Thinking { thinking, signature } =>
-            serde_json::json!({ "type": "thinking", "thinking": thinking, "signature": signature }),
-        ContentBlock::ToolUse { id, name, input } =>
-            serde_json::json!({ "type": "tool_use", "id": id, "name": name, "input": input }),
-        ContentBlock::ToolResult { tool_use_id, content, is_error } => {
+        ContentBlock::Text { text } => serde_json::json!({ "type": "text", "text": text }),
+        ContentBlock::Thinking {
+            thinking,
+            signature,
+        } => {
+            serde_json::json!({ "type": "thinking", "thinking": thinking, "signature": signature })
+        }
+        ContentBlock::ToolUse { id, name, input } => {
+            serde_json::json!({ "type": "tool_use", "id": id, "name": name, "input": input })
+        }
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+        } => {
             // Anthropic requires content to be a string or a list of content blocks,
             // not a raw JSON object/number/etc. A multimodal vision result is already
             // a content-block array (image + text) — pass it through verbatim; coerce
@@ -263,11 +287,10 @@ fn block_to_json(b: &ContentBlock) -> Value {
             serde_json::json!({ "type": "tool_result", "tool_use_id": tool_use_id,
                                 "content": safe_content, "is_error": is_error })
         }
-        ContentBlock::Image { media_type, data } =>
-            serde_json::json!({
-                "type": "image",
-                "source": { "type": "base64", "media_type": media_type, "data": data },
-            }),
+        ContentBlock::Image { media_type, data } => serde_json::json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": media_type, "data": data },
+        }),
     }
 }
 
@@ -282,16 +305,21 @@ fn tool_to_json(spec: &ToolSpec) -> Value {
 // ── SSE stream parser ─────────────────────────────────────────────────────────
 
 #[derive(Default)]
-enum BlockKind { #[default] Text, Thinking, ToolUse }
+enum BlockKind {
+    #[default]
+    Text,
+    Thinking,
+    ToolUse,
+}
 
 #[derive(Default)]
 struct BlockState {
-    kind:       BlockKind,
-    text:       String,
-    thinking:   String,
-    signature:  String,
-    tool_id:    String,
-    tool_name:  String,
+    kind: BlockKind,
+    text: String,
+    thinking: String,
+    signature: String,
+    tool_id: String,
+    tool_name: String,
     input_json: String,
 }
 
@@ -465,30 +493,56 @@ mod tests {
         // The Claude 5 family gets adaptive thinking; anything else gets NO
         // thinking field — a wrong guess here is a hard 400 on every turn of a
         // pinned worker (the apex1 goal-9 field find, 2026-07-31).
-        for m in ["claude-fable-5", "claude-opus-5", "claude-opus-5-20260115", "claude-sonnet-5"] {
+        for m in [
+            "claude-fable-5",
+            "claude-opus-5",
+            "claude-opus-5-20260115",
+            "claude-sonnet-5",
+        ] {
             assert!(supports_adaptive_thinking(m), "{m}");
             let body = build_body(m, &[], &[], None, &CacheConfig::default());
             assert_eq!(body["thinking"]["type"], "adaptive", "{m}");
         }
-        for m in ["claude-haiku-4-5-20251001", "claude-3-5-sonnet-20241022", "llama3", ""] {
+        for m in [
+            "claude-haiku-4-5-20251001",
+            "claude-3-5-sonnet-20241022",
+            "llama3",
+            "",
+        ] {
             assert!(!supports_adaptive_thinking(m), "{m}");
             let body = build_body(m, &[], &[], None, &CacheConfig::default());
-            assert!(body.get("thinking").is_none(), "{m} must carry no thinking field");
+            assert!(
+                body.get("thinking").is_none(),
+                "{m} must carry no thinking field"
+            );
         }
     }
 
     fn user(text: &str) -> Message {
-        Message::User { content: vec![ContentBlock::Text { text: text.into() }] }
+        Message::User {
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
     }
     fn assistant(text: &str) -> Message {
-        Message::Assistant { content: vec![ContentBlock::Text { text: text.into() }] }
+        Message::Assistant {
+            content: vec![ContentBlock::Text { text: text.into() }],
+        }
     }
 
     #[test]
     fn build_body_system_carries_cache_control() {
-        let body = build_body("claude-opus-4-8", &[], &[], Some("soul + embodiment"), &CacheConfig::default());
+        let body = build_body(
+            "claude-opus-4-8",
+            &[],
+            &[],
+            Some("soul + embodiment"),
+            &CacheConfig::default(),
+        );
         let sys = &body["system"];
-        assert!(sys.is_array(), "system is a block array (not a bare string) for cache_control");
+        assert!(
+            sys.is_array(),
+            "system is a block array (not a bare string) for cache_control"
+        );
         assert_eq!(sys[0]["type"], "text");
         assert_eq!(sys[0]["text"], "soul + embodiment");
         assert_eq!(sys[0]["cache_control"]["type"], "ephemeral");
@@ -497,13 +551,29 @@ mod tests {
     #[test]
     fn build_body_sorts_tools_by_name_for_stable_cache_prefix() {
         let mk = |n: &str| ToolSpec {
-            name: n.into(), description: String::new(), input_schema: serde_json::json!({}),
+            name: n.into(),
+            description: String::new(),
+            input_schema: serde_json::json!({}),
         };
         let tools = vec![mk("zebra"), mk("alpha"), mk("mike")];
-        let body = build_body("claude-opus-4-8", &[], &tools, None, &CacheConfig::default());
-        let names: Vec<&str> = body["tools"].as_array().unwrap()
-            .iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["alpha", "mike", "zebra"], "tools sorted by name regardless of input order");
+        let body = build_body(
+            "claude-opus-4-8",
+            &[],
+            &tools,
+            None,
+            &CacheConfig::default(),
+        );
+        let names: Vec<&str> = body["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            ["alpha", "mike", "zebra"],
+            "tools sorted by name regardless of input order"
+        );
     }
 
     #[test]
@@ -514,18 +584,31 @@ mod tests {
 
     #[test]
     fn build_body_disabled_sends_plain_system_and_no_cache_control() {
-        let off = CacheConfig { enabled: false, ..Default::default() };
+        let off = CacheConfig {
+            enabled: false,
+            ..Default::default()
+        };
         let hist = vec![assistant("a"), user("b")];
         let body = build_body("claude-opus-4-8", &hist, &[], Some("soul"), &off);
-        assert_eq!(body["system"], Value::String("soul".into()), "plain string when caching off");
+        assert_eq!(
+            body["system"],
+            Value::String("soul".into()),
+            "plain string when caching off"
+        );
         // No cache_control anywhere in messages either.
         let dump = body.to_string();
-        assert!(!dump.contains("cache_control"), "no breakpoints when caching is off");
+        assert!(
+            !dump.contains("cache_control"),
+            "no breakpoints when caching is off"
+        );
     }
 
     #[test]
     fn build_body_1h_ttl_sets_ttl_on_system_block() {
-        let cfg = CacheConfig { ttl: CacheTtl::OneHour, ..Default::default() };
+        let cfg = CacheConfig {
+            ttl: CacheTtl::OneHour,
+            ..Default::default()
+        };
         let body = build_body("claude-opus-4-8", &[], &[], Some("soul"), &cfg);
         assert_eq!(body["system"][0]["cache_control"]["ttl"], "1h");
     }
@@ -535,14 +618,24 @@ mod tests {
         // A multi-turn history: the newest STABLE turn is cached; the final
         // (clock-bearing) user turn is left uncached so the clock can't bust it.
         let hist = vec![user("q1"), assistant("a1"), user("q2 + clock")];
-        let body = build_body("claude-opus-4-8", &hist, &[], Some("soul"), &CacheConfig::default());
+        let body = build_body(
+            "claude-opus-4-8",
+            &hist,
+            &[],
+            Some("soul"),
+            &CacheConfig::default(),
+        );
         let msgs = body["messages"].as_array().unwrap();
         // msgs[1] = assistant("a1") is the newest stable turn → marked.
-        assert_eq!(msgs[1]["content"][0]["cache_control"]["type"], "ephemeral",
-            "newest stable turn carries the rolling breakpoint");
+        assert_eq!(
+            msgs[1]["content"][0]["cache_control"]["type"], "ephemeral",
+            "newest stable turn carries the rolling breakpoint"
+        );
         // msgs[2] = the current turn → never marked.
-        assert!(msgs[2]["content"][0].get("cache_control").is_none(),
-            "the clock-bearing current turn stays uncached");
+        assert!(
+            msgs[2]["content"][0].get("cache_control").is_none(),
+            "the clock-bearing current turn stays uncached"
+        );
     }
 
     #[test]
@@ -551,20 +644,40 @@ mod tests {
         // never exceed Anthropic's 4 (1 system + ≤3 conversation).
         let mut hist: Vec<Message> = Vec::new();
         for i in 0..40 {
-            hist.push(if i % 2 == 0 { user("q") } else { assistant("a") });
+            hist.push(if i % 2 == 0 {
+                user("q")
+            } else {
+                assistant("a")
+            });
         }
-        let body = build_body("claude-opus-4-8", &hist, &[], Some("soul"), &CacheConfig::default());
+        let body = build_body(
+            "claude-opus-4-8",
+            &hist,
+            &[],
+            Some("soul"),
+            &CacheConfig::default(),
+        );
         let count = body.to_string().matches("cache_control").count();
         assert!(count <= 4, "≤4 breakpoints (got {count})");
-        assert!(count >= 2, "system + at least one conversation breakpoint (got {count})");
+        assert!(
+            count >= 2,
+            "system + at least one conversation breakpoint (got {count})"
+        );
     }
 
     #[test]
     fn build_body_conversation_off_caches_only_system() {
-        let cfg = CacheConfig { cache_conversation: false, ..Default::default() };
+        let cfg = CacheConfig {
+            cache_conversation: false,
+            ..Default::default()
+        };
         let hist = vec![user("q1"), assistant("a1"), user("q2")];
         let body = build_body("claude-opus-4-8", &hist, &[], Some("soul"), &cfg);
-        assert_eq!(body.to_string().matches("cache_control").count(), 1, "only the system breakpoint");
+        assert_eq!(
+            body.to_string().matches("cache_control").count(),
+            1,
+            "only the system breakpoint"
+        );
     }
 
     #[test]
@@ -574,17 +687,25 @@ mod tests {
             { "type": "text", "text": "look" }
         ]);
         let block = ContentBlock::ToolResult {
-            tool_use_id: "t1".into(), content: content.clone(), is_error: false,
+            tool_use_id: "t1".into(),
+            content: content.clone(),
+            is_error: false,
         };
         let json = block_to_json(&block);
         assert_eq!(json["type"], "tool_result");
-        assert!(json["content"].is_array(), "image array passes through, not stringified");
+        assert!(
+            json["content"].is_array(),
+            "image array passes through, not stringified"
+        );
         assert_eq!(json["content"][0]["type"], "image");
     }
 
     #[test]
     fn user_image_block_serializes_to_anthropic_image_source() {
-        let block = ContentBlock::Image { media_type: "image/jpeg".into(), data: "QUJD".into() };
+        let block = ContentBlock::Image {
+            media_type: "image/jpeg".into(),
+            data: "QUJD".into(),
+        };
         let json = block_to_json(&block);
         assert_eq!(json["type"], "image");
         assert_eq!(json["source"]["type"], "base64");
@@ -596,12 +717,16 @@ mod tests {
     fn tool_result_object_is_still_stringified() {
         // Regression guard: non-image content keeps today's stringify behaviour.
         let block = ContentBlock::ToolResult {
-            tool_use_id: "t1".into(), content: serde_json::json!({ "ok": true }), is_error: false,
+            tool_use_id: "t1".into(),
+            content: serde_json::json!({ "ok": true }),
+            is_error: false,
         };
         assert!(block_to_json(&block)["content"].is_string());
     }
 
-    fn make_sse(lines: &[&str]) -> impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> {
+    fn make_sse(
+        lines: &[&str],
+    ) -> impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> {
         let payload: bytes::Bytes = lines.join("\n").into();
         futures_util::stream::once(async move { Ok::<bytes::Bytes, reqwest::Error>(payload) })
     }
@@ -630,8 +755,12 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
 
-        assert!(chunks.iter().any(|c| matches!(c, Chunk::TextDelta(t) if t == "hi")));
-        assert!(chunks.iter().any(|c| matches!(c, Chunk::TextBlock(t) if t == "hi")));
+        assert!(chunks
+            .iter()
+            .any(|c| matches!(c, Chunk::TextDelta(t) if t == "hi")));
+        assert!(chunks
+            .iter()
+            .any(|c| matches!(c, Chunk::TextBlock(t) if t == "hi")));
         assert!(chunks.iter().any(|c| matches!(c, Chunk::Done)));
     }
 
@@ -658,9 +787,15 @@ mod tests {
             "",
         ]);
 
-        let chunks: Vec<_> = sse_to_chunks(sse).collect::<Vec<_>>().await
-            .into_iter().map(|r| r.unwrap()).collect();
-        assert!(chunks.iter().any(|c| matches!(c, Chunk::TextBlock(t) if t == "ok")));
+        let chunks: Vec<_> = sse_to_chunks(sse)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(chunks
+            .iter()
+            .any(|c| matches!(c, Chunk::TextBlock(t) if t == "ok")));
         assert!(chunks.iter().any(|c| matches!(c, Chunk::Done)));
     }
 
@@ -695,7 +830,10 @@ mod tests {
             matches!(c, Chunk::ThinkingBlock { thinking, signature }
                 if thinking == "hmm" && signature == "SIG123")
         });
-        assert!(thinking_block.is_some(), "expected ThinkingBlock with signature");
+        assert!(
+            thinking_block.is_some(),
+            "expected ThinkingBlock with signature"
+        );
     }
 
     #[tokio::test]
@@ -731,7 +869,9 @@ mod tests {
     #[test]
     fn filters_foreign_and_unsigned_thinking_blocks_in_rolling_history() {
         let history = vec![
-            Message::User { content: vec![ContentBlock::Text { text: "hi".into() }] },
+            Message::User {
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+            },
             Message::Assistant {
                 content: vec![
                     ContentBlock::Thinking {
@@ -749,12 +889,20 @@ mod tests {
                         thinking: "claude thought".into(),
                         signature: "CLAUDE_SIG_OK".into(),
                     },
-                    ContentBlock::Text { text: "hello".into() },
+                    ContentBlock::Text {
+                        text: "hello".into(),
+                    },
                 ],
             },
         ];
 
-        let body = build_body("claude-sonnet-5", &history, &[], None, &CacheConfig::default());
+        let body = build_body(
+            "claude-sonnet-5",
+            &history,
+            &[],
+            None,
+            &CacheConfig::default(),
+        );
         let blocks = body["messages"][1]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "thinking");

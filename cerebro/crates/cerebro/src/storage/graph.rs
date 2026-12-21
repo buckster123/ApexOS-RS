@@ -58,9 +58,15 @@ impl GraphStore {
     }
 
     pub fn add_edge(&mut self, link: AssociativeLink) -> anyhow::Result<()> {
-        let src = self.index.get(&link.source_id).copied()
+        let src = self
+            .index
+            .get(&link.source_id)
+            .copied()
             .ok_or_else(|| anyhow::anyhow!("source {} not in graph", link.source_id.0))?;
-        let tgt = self.index.get(&link.target_id).copied()
+        let tgt = self
+            .index
+            .get(&link.target_id)
+            .copied()
             .ok_or_else(|| anyhow::anyhow!("target {} not in graph", link.target_id.0))?;
         // Re-assertion updates the existing edge in place — mirroring
         // `insert_link`'s upsert (weight ratchets, activation stamp/count
@@ -73,7 +79,10 @@ impl GraphStore {
             .find(|e| e.weight().link_type == link.link_type)
             .map(|e| e.id());
         if let Some(eidx) = existing {
-            let e = self.graph.edge_weight_mut(eidx).expect("edge index from edges_connecting");
+            let e = self
+                .graph
+                .edge_weight_mut(eidx)
+                .expect("edge index from edges_connecting");
             e.weight = e.weight.max(link.weight);
             e.last_traversed = Some(link.created_at);
             e.traversal_count += 1;
@@ -86,11 +95,7 @@ impl GraphStore {
     pub fn neighbors(&self, id: &MemoryId) -> Vec<&MemoryId> {
         match self.index.get(id) {
             None => vec![],
-            Some(&idx) => self
-                .graph
-                .neighbors(idx)
-                .map(|n| &self.graph[n])
-                .collect(),
+            Some(&idx) => self.graph.neighbors(idx).map(|n| &self.graph[n]).collect(),
         }
     }
 
@@ -104,9 +109,11 @@ impl GraphStore {
     /// `index` map for that swapped node — without this, the map would point a
     /// surviving id at the wrong (or an out-of-range) node.
     pub fn remove_node(&mut self, id: &MemoryId) {
-        let Some(idx) = self.index.remove(id) else { return };
+        let Some(idx) = self.index.remove(id) else {
+            return;
+        };
         self.graph.remove_node(idx); // swaps the last node into `idx`
-        // If a node was swapped into `idx`, its map entry is now stale → repair it.
+                                     // If a node was swapped into `idx`, its map entry is now stale → repair it.
         if let Some(swapped_id) = self.graph.node_weight(idx) {
             self.index.insert(swapped_id.clone(), idx);
         }
@@ -118,7 +125,9 @@ mod tests {
     use super::*;
     use crate::types::LinkType;
 
-    fn id(s: &str) -> MemoryId { MemoryId(s.to_string()) }
+    fn id(s: &str) -> MemoryId {
+        MemoryId(s.to_string())
+    }
 
     #[test]
     fn remove_node_repairs_swapped_index_and_keeps_edges() {
@@ -127,7 +136,13 @@ mod tests {
         g.add_node(a.clone());
         g.add_node(b.clone());
         g.add_node(c.clone()); // c is the last node — it gets swapped into a's slot
-        g.add_edge(AssociativeLink::new(b.clone(), c.clone(), LinkType::Semantic, 1.0)).unwrap();
+        g.add_edge(AssociativeLink::new(
+            b.clone(),
+            c.clone(),
+            LinkType::Semantic,
+            1.0,
+        ))
+        .unwrap();
 
         g.remove_node(&a);
 
@@ -138,8 +153,11 @@ mod tests {
         // (this is exactly what the swap-remove repair guarantees).
         for survivor in [&b, &c] {
             let idx = *g.index.get(survivor).expect("survivor still indexed");
-            assert_eq!(g.graph.node_weight(idx), Some(survivor),
-                "index map must track the swapped node");
+            assert_eq!(
+                g.graph.node_weight(idx),
+                Some(survivor),
+                "index map must track the swapped node"
+            );
         }
         // The b→c edge survived the swap with correct endpoints.
         assert_eq!(g.neighbors(&b), vec![&c]);

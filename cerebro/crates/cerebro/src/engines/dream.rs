@@ -58,29 +58,30 @@ const EPISODE_AUTO_CLOSE_HOURS: i64 = 24;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionCaps {
     pub versions_per_memory: usize,
-    pub dream_reports:       usize,
-    pub audit_rows:          usize,
+    pub dream_reports: usize,
+    pub audit_rows: usize,
 }
 
 impl RetentionCaps {
     pub const DEFAULT: RetentionCaps = RetentionCaps {
         versions_per_memory: 10,
-        dream_reports:       90,
-        audit_rows:          20_000,
+        dream_reports: 90,
+        audit_rows: 20_000,
     };
 
     /// Pure parse — unit-tested. Unset/garbage → the default; an explicit
     /// numeric (including 0 = keep forever) wins.
     pub fn from_env() -> Self {
         let knob = |name: &str, default: usize| {
-            std::env::var(name).ok()
+            std::env::var(name)
+                .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
                 .unwrap_or(default)
         };
         RetentionCaps {
             versions_per_memory: knob("CEREBRO_RETAIN_VERSIONS", Self::DEFAULT.versions_per_memory),
-            dream_reports:       knob("CEREBRO_RETAIN_DREAM_REPORTS", Self::DEFAULT.dream_reports),
-            audit_rows:          knob("CEREBRO_RETAIN_AUDIT_ROWS", Self::DEFAULT.audit_rows),
+            dream_reports: knob("CEREBRO_RETAIN_DREAM_REPORTS", Self::DEFAULT.dream_reports),
+            audit_rows: knob("CEREBRO_RETAIN_AUDIT_ROWS", Self::DEFAULT.audit_rows),
         }
     }
 }
@@ -131,7 +132,8 @@ const SYSTEM_DREAM: &str =
      You process memories during consolidation, extracting patterns, creating schemas, \
      and finding unexpected connections. Respond in structured JSON only.";
 
-const PROMPT_EXTRACT_PATTERNS: &str = "Analyze these memories and extract reusable patterns or procedures.\n\
+const PROMPT_EXTRACT_PATTERNS: &str =
+    "Analyze these memories and extract reusable patterns or procedures.\n\
 \nMemories:\n{memories}\n\
 \nReturn a JSON array of extracted patterns. Each pattern should have:\n\
 - \"content\": A clear, actionable procedure or pattern (1-3 sentences)\n\
@@ -241,9 +243,15 @@ pub(crate) fn is_structural_tag(tag: &str) -> bool {
             | "skill_champion"
             | "prune_candidate"
             | "session_note"
-    ) || ["support_count:", "priority:", "session_type:", "agent:", "source:"]
-        .iter()
-        .any(|prefix| tag.starts_with(prefix))
+    ) || [
+        "support_count:",
+        "priority:",
+        "session_type:",
+        "agent:",
+        "source:",
+    ]
+    .iter()
+    .any(|prefix| tag.starts_with(prefix))
 }
 
 /// Tag → indices (in iteration order) over the given nodes, skipping
@@ -343,9 +351,14 @@ pub fn retrieval_rank(node: &MemoryNode) -> f32 {
 /// The `metadata.derived_from` provenance ids of a memory (the procedures/episodes
 /// it was distilled or mutated from), or empty if none.
 fn derived_from_ids(node: &MemoryNode) -> Vec<String> {
-    node.metadata.get("derived_from")
+    node.metadata
+        .get("derived_from")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -368,7 +381,9 @@ fn has_pending_variant(procedures: &[MemoryNode], parent_id: &str) -> bool {
 /// trial. Pure (no I/O) so candidate selection is unit-testable. Sorting worst
 /// first means a limited LLM budget refines the most-struggling procedures.
 fn refine_candidates(procedures: &[MemoryNode]) -> Vec<usize> {
-    let mut scored: Vec<(usize, f32)> = procedures.iter().enumerate()
+    let mut scored: Vec<(usize, f32)> = procedures
+        .iter()
+        .enumerate()
         .filter_map(|(i, n)| {
             let (s, f) = outcome_stats(n)?;
             if f == 0 {
@@ -416,9 +431,13 @@ fn merge_candidates(procedures: &[MemoryNode]) -> Vec<(usize, usize)> {
     // Niche = topical tag → indices of the eligible procedures carrying it.
     let mut niches: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, node) in procedures.iter().enumerate() {
-        if fitness[i].is_none() { continue; }
+        if fitness[i].is_none() {
+            continue;
+        }
         for tag in &node.tags {
-            if is_structural_tag(tag) { continue; }
+            if is_structural_tag(tag) {
+                continue;
+            }
             niches.entry(tag.clone()).or_default().push(i);
         }
     }
@@ -427,19 +446,26 @@ fn merge_candidates(procedures: &[MemoryNode]) -> Vec<(usize, usize)> {
     let mut seen: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
 
     for (tag, members) in &niches {
-        if members.len() < 2 { continue; }
-        if has_pending_merge(procedures, tag) { continue; }
+        if members.len() < 2 {
+            continue;
+        }
+        if has_pending_merge(procedures, tag) {
+            continue;
+        }
 
         // Rank the niche by fitness, descending.
         let mut ranked = members.clone();
         ranked.sort_by(|&a, &b| {
-            fitness[b].unwrap()
+            fitness[b]
+                .unwrap()
                 .partial_cmp(&fitness[a].unwrap())
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         let best = ranked[0];
-        if fitness[best].unwrap() < MERGE_FITNESS_FLOOR { continue; }
+        if fitness[best].unwrap() < MERGE_FITNESS_FLOOR {
+            continue;
+        }
         // Best partner that is also proven and not a near-duplicate of the best.
         let partner = ranked.iter().skip(1).copied().find(|&idx| {
             fitness[idx].unwrap() >= MERGE_FITNESS_FLOOR
@@ -473,7 +499,7 @@ enum CompetitionAction {
 /// Result of one competition round, indexed parallel to the input procedure
 /// slice, plus the contest count for the phase report.
 struct CompetitionVerdicts {
-    actions:          Vec<CompetitionAction>,
+    actions: Vec<CompetitionAction>,
     niches_contested: usize,
 }
 
@@ -489,25 +515,33 @@ fn compute_competition_verdicts(procedures: &[MemoryNode]) -> CompetitionVerdict
     // Niche = topical tag → indices of the eligible procedures carrying it.
     let mut niches: HashMap<String, Vec<usize>> = HashMap::new();
     for (i, node) in procedures.iter().enumerate() {
-        if fitness[i].is_none() { continue; }
+        if fitness[i].is_none() {
+            continue;
+        }
         for tag in &node.tags {
-            if is_structural_tag(tag) { continue; }
+            if is_structural_tag(tag) {
+                continue;
+            }
             niches.entry(tag.clone()).or_default().push(i);
         }
     }
 
-    let mut won_any   = vec![false; procedures.len()];
+    let mut won_any = vec![false; procedures.len()];
     let mut dominated = vec![false; procedures.len()];
     let mut niches_contested = 0usize;
 
     for members in niches.values() {
-        if members.len() < COMPETITION_MIN_NICHE { continue; }
+        if members.len() < COMPETITION_MIN_NICHE {
+            continue;
+        }
         niches_contested += 1;
 
         // Champion = highest fitness in the niche (ties keep the first seen).
-        let champion = *members.iter()
+        let champion = *members
+            .iter()
             .max_by(|&&a, &&b| {
-                fitness[a].unwrap()
+                fitness[a]
+                    .unwrap()
                     .partial_cmp(&fitness[b].unwrap())
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
@@ -516,7 +550,9 @@ fn compute_competition_verdicts(procedures: &[MemoryNode]) -> CompetitionVerdict
 
         let champ_fit = fitness[champion].unwrap();
         for &idx in members {
-            if idx == champion { continue; }
+            if idx == champion {
+                continue;
+            }
             if champ_fit - fitness[idx].unwrap() > COMPETITION_MARGIN {
                 dominated[idx] = true;
             }
@@ -536,7 +572,10 @@ fn compute_competition_verdicts(procedures: &[MemoryNode]) -> CompetitionVerdict
         })
         .collect();
 
-    CompetitionVerdicts { actions, niches_contested }
+    CompetitionVerdicts {
+        actions,
+        niches_contested,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -563,8 +602,8 @@ impl DreamEngine {
     /// `max_llm_calls` caps total LLM API calls (capped at MAX_LLM_CALLS=20).
     pub async fn run_cycle(
         &self,
-        scope:         VisibilityScope,
-        cortex:        Arc<CerebroCortex>,
+        scope: VisibilityScope,
+        cortex: Arc<CerebroCortex>,
         max_llm_calls: usize,
     ) -> Result<DreamReport> {
         let cycle_start = std::time::Instant::now();
@@ -573,11 +612,17 @@ impl DreamEngine {
 
         // Pre-phase cleanup (C-RS-004): auto-close stale open episodes so they
         // don't accumulate across cycles. Mirrors Python's pre-phase step.
-        match cortex.storage.read().await.sqlite
-            .close_stale_episodes(EPISODE_AUTO_CLOSE_HOURS).await {
+        match cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .close_stale_episodes(EPISODE_AUTO_CLOSE_HOURS)
+            .await
+        {
             Ok(n) if n > 0 => tracing::info!("dream pre-phase: auto-closed {n} stale episodes"),
-            Ok(_)          => {}
-            Err(e)         => tracing::warn!("dream pre-phase: close_stale_episodes failed: {e}"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("dream pre-phase: close_stale_episodes failed: {e}"),
         }
 
         // Pre-phase retention (CB-021): bound the three forever-growing tables
@@ -594,31 +639,51 @@ impl DreamEngine {
         }
 
         let p1 = self.sws_replay(&scope, &cortex).await;
-        let p2 = self.pattern_extraction(
-            &scope, &cortex, &mut calls_used,
-            effective_budget.min(LLM_BUDGET_PATTERN), effective_budget,
-        ).await;
-        let p3 = self.schema_formation(
-            &scope, &cortex, &mut calls_used,
-            effective_budget.min(LLM_BUDGET_SCHEMA), effective_budget,
-        ).await;
+        let p2 = self
+            .pattern_extraction(
+                &scope,
+                &cortex,
+                &mut calls_used,
+                effective_budget.min(LLM_BUDGET_PATTERN),
+                effective_budget,
+            )
+            .await;
+        let p3 = self
+            .schema_formation(
+                &scope,
+                &cortex,
+                &mut calls_used,
+                effective_budget.min(LLM_BUDGET_SCHEMA),
+                effective_budget,
+            )
+            .await;
         // Variation/mutation (exo-evolution E2): refine struggling procedures into
         // fresh variants so competition has new alternatives. LLM-assisted; shares
         // the overall budget (served after the hungrier pattern/schema passes).
-        let pv = self.variation(
-            &scope, &cortex, &mut calls_used,
-            effective_budget.min(LLM_BUDGET_VARIATION), effective_budget,
-        ).await;
+        let pv = self
+            .variation(
+                &scope,
+                &cortex,
+                &mut calls_used,
+                effective_budget.min(LLM_BUDGET_VARIATION),
+                effective_budget,
+            )
+            .await;
         let p4 = self.emotional_reprocessing(&scope, &cortex).await;
         // Niche competition (exo-evolution E1): runs after distillation so champions
         // are marked, and BEFORE pruning so a rival demoted to the floor this
         // cycle can be retired the same cycle. Algorithmic — no LLM budget.
         let pc = self.skill_competition(&scope, &cortex).await;
         let p5 = self.pruning(&scope, &cortex).await;
-        let p6 = self.rem_recombination(
-            &scope, &cortex, &mut calls_used,
-            effective_budget.min(LLM_BUDGET_REM), effective_budget,
-        ).await;
+        let p6 = self
+            .rem_recombination(
+                &scope,
+                &cortex,
+                &mut calls_used,
+                effective_budget.min(LLM_BUDGET_REM),
+                effective_budget,
+            )
+            .await;
 
         let phases: Vec<PhaseResult> = [p1, p2, p3, pv, p4, pc, p5, p6]
             .into_iter()
@@ -630,18 +695,22 @@ impl DreamEngine {
         let episodes_consolidated = phases.first().map(|p| p.episodes_consolidated).unwrap_or(0);
 
         let report = DreamReport {
-            agent_id:              scope.agent_id.as_ref().map(|a| a.0.clone()),
+            agent_id: scope.agent_id.as_ref().map(|a| a.0.clone()),
             episodes_consolidated,
-            total_llm_calls:       calls_used,
-            total_duration_secs:   cycle_start.elapsed().as_secs_f64(),
-            success:               phases.iter().all(|p| p.success),
+            total_llm_calls: calls_used,
+            total_duration_secs: cycle_start.elapsed().as_secs_f64(),
+            success: phases.iter().all(|p| p.success),
             phases,
         };
 
         // Persist to dream_reports table
         let report_id = format!("dream_{}", uuid::Uuid::new_v4().simple());
         // CB-024: surface a failed report persist instead of silently dropping it.
-        if let Err(e) = cortex.storage.read().await.sqlite
+        if let Err(e) = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
             .save_dream_report(
                 &report_id,
                 scope.agent_id.as_ref().map(|a| a.0.as_str()),
@@ -661,31 +730,49 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn sws_replay(
         &self,
-        scope:  &VisibilityScope,
+        scope: &VisibilityScope,
         cortex: &Arc<CerebroCortex>,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("sws_replay");
 
         let agent_id_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
-        let episodes = cortex.storage.read().await.sqlite
-            .list_episodes(agent_id_str, 100).await?;
+        let episodes = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_episodes(agent_id_str, 100)
+            .await?;
 
         for ep in &episodes {
             let ep_id = ep["id"].as_str().unwrap_or("");
-            let mem_ids = cortex.storage.read().await.sqlite
-                .get_episode_memory_ids(ep_id).await?;
+            let mem_ids = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_episode_memory_ids(ep_id)
+                .await?;
 
-            if mem_ids.len() < 2 { continue; }
+            if mem_ids.len() < 2 {
+                continue;
+            }
             result.memories_processed += mem_ids.len();
             result.episodes_consolidated += 1;
 
             for window in mem_ids.windows(2) {
                 let (src, tgt) = (window[0].clone(), window[1].clone());
-                let existing = cortex.storage.read().await.sqlite
-                    .list_links_from(&src).await?;
+                let existing = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .list_links_from(&src)
+                    .await?;
 
-                let link = if let Some(existing_link) = existing.iter().find(|l| l.target_id == tgt) {
+                let link = if let Some(existing_link) = existing.iter().find(|l| l.target_id == tgt)
+                {
                     result.links_strengthened += 1;
                     let mut l = existing_link.clone();
                     l.weight = (l.weight + 0.08).min(1.0);
@@ -693,12 +780,12 @@ impl DreamEngine {
                 } else {
                     result.links_created += 1;
                     AssociativeLink {
-                        source_id:       src.clone(),
-                        target_id:       tgt.clone(),
-                        link_type:       LinkType::Temporal,
-                        weight:          0.1,
-                        created_at:      Utc::now(),
-                        last_traversed:  None,
+                        source_id: src.clone(),
+                        target_id: tgt.clone(),
+                        link_type: LinkType::Temporal,
+                        weight: 0.1,
+                        created_at: Utc::now(),
+                        last_traversed: None,
                         traversal_count: 0,
                     }
                 };
@@ -708,7 +795,9 @@ impl DreamEngine {
 
         result.notes = format!(
             "Replayed {} episodes, {} links strengthened, {} created",
-            episodes.len(), result.links_strengthened, result.links_created,
+            episodes.len(),
+            result.links_strengthened,
+            result.links_created,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -720,10 +809,10 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn pattern_extraction(
         &self,
-        scope:          &VisibilityScope,
-        cortex:         &Arc<CerebroCortex>,
-        calls_used:     &mut usize,
-        budget:         usize,
+        scope: &VisibilityScope,
+        cortex: &Arc<CerebroCortex>,
+        calls_used: &mut usize,
+        budget: usize,
         overall_budget: usize,
     ) -> Result<PhaseResult> {
         /// Cosine-similarity floor above which a dream-extracted candidate counts as a
@@ -743,16 +832,20 @@ impl DreamEngine {
         /// and return true. Embeddings-only: on FTS5 nodes (no vec0/embedder) this is
         /// always false and the caller's prefix dedup remains the only gate.
         async fn reinforce_if_rediscovery(
-            cortex:  &Arc<CerebroCortex>,
+            cortex: &Arc<CerebroCortex>,
             content: &str,
-            scope:   &VisibilityScope,
+            scope: &VisibilityScope,
         ) -> bool {
             let storage = cortex.storage.read().await;
             if !storage.vector.is_vec_available() || !storage.vector.is_embedder_loaded() {
                 return false;
             }
             let (scope_sql, scope_params) = scope.sql_filter();
-            let Ok(hits) = storage.vector.search(content, 3, &scope_sql, &scope_params).await else {
+            let Ok(hits) = storage
+                .vector
+                .search(content, 3, &scope_sql, &scope_params)
+                .await
+            else {
                 return false;
             };
             let near_ids: Vec<crate::types::MemoryId> = hits
@@ -774,9 +867,15 @@ impl DreamEngine {
             };
             existing.salience = reinforced_salience(existing.salience);
             if let serde_json::Value::Object(ref mut map) = existing.metadata {
-                let n = map.get("rediscovered_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                let n = map
+                    .get("rediscovered_count")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 map.insert("rediscovered_count".to_string(), json!(n + 1));
-                map.insert("last_rediscovered".to_string(), json!(Utc::now().to_rfc3339()));
+                map.insert(
+                    "last_rediscovered".to_string(),
+                    json!(Utc::now().to_rfc3339()),
+                );
             }
             if storage.sqlite.update_memory(&existing).await.is_err() {
                 return false; // couldn't reinforce — let the candidate store normally
@@ -800,23 +899,43 @@ impl DreamEngine {
             Some(k) => k.clone(),
         };
 
-        let memories = cortex.storage.read().await.sqlite
-            .list_memories_scoped(scope, &ListFilter { limit: 500, ..Default::default() })
+        let memories = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(
+                scope,
+                &ListFilter {
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
             .await?;
 
         // tag → indices into `memories` (topical tags only)
         let tag_map = topical_tag_map(&memories);
 
-        let clusters_total = tag_map.values().filter(|v| v.len() >= CLUSTER_MIN_SIZE).count();
+        let clusters_total = tag_map
+            .values()
+            .filter(|v| v.len() >= CLUSTER_MIN_SIZE)
+            .count();
         let mut budget_remaining = budget;
         let mut total_procedures = 0usize;
         let mut total_rediscovered = 0usize;
 
         for (tag, indices) in &tag_map {
-            if indices.len() < CLUSTER_MIN_SIZE { continue; }
-            if budget_remaining == 0 || *calls_used >= overall_budget { break; }
+            if indices.len() < CLUSTER_MIN_SIZE {
+                continue;
+            }
+            if budget_remaining == 0 || *calls_used >= overall_budget {
+                break;
+            }
 
-            let mem_text: String = indices.iter().take(10).enumerate()
+            let mem_text: String = indices
+                .iter()
+                .take(10)
+                .enumerate()
                 .map(|(i, &idx)| {
                     let content = &memories[idx].content;
                     format!("[{}] {}", i, truncate_chars(content, 200))
@@ -827,19 +946,25 @@ impl DreamEngine {
             let prompt = PROMPT_EXTRACT_PATTERNS.replace("{memories}", &mem_text);
             match llm_call(&key, SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
-                    *calls_used     += 1;
+                    *calls_used += 1;
                     result.llm_calls += 1;
                     budget_remaining -= 1;
                     result.memories_processed += indices.len().min(10);
 
                     if let Some(patterns) = parse_json_array(&resp) {
                         for pattern in patterns {
-                            let content = pattern["content"].as_str()
-                                .unwrap_or("").trim();
-                            if content.len() < 10 { continue; }
+                            let content = pattern["content"].as_str().unwrap_or("").trim();
+                            if content.len() < 10 {
+                                continue;
+                            }
 
-                            let tags: Vec<String> = pattern["tags"].as_array()
-                                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                            let tags: Vec<String> = pattern["tags"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|v| v.as_str().map(String::from))
+                                        .collect()
+                                })
                                 .unwrap_or_else(|| vec![tag.clone()]);
 
                             // Semantic re-discovery gate (colony C2): the old 40-char
@@ -868,17 +993,22 @@ impl DreamEngine {
                             }
 
                             let procedure_tags = {
-                                let mut t = vec!["procedure".to_string(), "dream_extracted".to_string()];
+                                let mut t =
+                                    vec!["procedure".to_string(), "dream_extracted".to_string()];
                                 t.extend(tags);
                                 t
                             };
-                            if cortex.remember(
-                                content.to_string(),
-                                Some(MemoryType::Procedural),
-                                Some(procedure_tags),
-                                Some(0.8),
-                                scope.clone(),
-                            ).await.is_ok() {
+                            if cortex
+                                .remember(
+                                    content.to_string(),
+                                    Some(MemoryType::Procedural),
+                                    Some(procedure_tags),
+                                    Some(0.8),
+                                    scope.clone(),
+                                )
+                                .await
+                                .is_ok()
+                            {
                                 total_procedures += 1;
                             }
                         }
@@ -888,7 +1018,7 @@ impl DreamEngine {
             }
         }
 
-        result.procedures_extracted    = total_procedures;
+        result.procedures_extracted = total_procedures;
         result.procedures_rediscovered = total_rediscovered;
         result.notes = format!(
             "Extracted {} novel procedures from {} clusters, reinforced {} re-discoveries (budget used: {}/{})",
@@ -910,10 +1040,10 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn schema_formation(
         &self,
-        scope:          &VisibilityScope,
-        cortex:         &Arc<CerebroCortex>,
-        calls_used:     &mut usize,
-        budget:         usize,
+        scope: &VisibilityScope,
+        cortex: &Arc<CerebroCortex>,
+        calls_used: &mut usize,
+        budget: usize,
         overall_budget: usize,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
@@ -929,8 +1059,13 @@ impl DreamEngine {
         };
 
         let agent_id_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
-        let episodes = cortex.storage.read().await.sqlite
-            .list_episodes(agent_id_str, 50).await?;
+        let episodes = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_episodes(agent_id_str, 50)
+            .await?;
 
         let mut budget_remaining = budget;
         let mut total_schemas = 0usize;
@@ -941,20 +1076,39 @@ impl DreamEngine {
         let skill_reserve = (budget / 2).max(1);
 
         for ep in &episodes {
-            if budget_remaining <= skill_reserve || *calls_used >= overall_budget { break; }
+            if budget_remaining <= skill_reserve || *calls_used >= overall_budget {
+                break;
+            }
 
             let ep_id = ep["id"].as_str().unwrap_or("");
-            let mem_ids = cortex.storage.read().await.sqlite
-                .get_episode_memory_ids(ep_id).await?;
+            let mem_ids = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_episode_memory_ids(ep_id)
+                .await?;
 
-            if mem_ids.len() < 2 { continue; }
+            if mem_ids.len() < 2 {
+                continue;
+            }
 
-            let nodes = cortex.storage.read().await.sqlite
-                .get_memories_by_ids(&mem_ids, scope).await?;
+            let nodes = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_memories_by_ids(&mem_ids, scope)
+                .await?;
 
-            if nodes.is_empty() { continue; }
+            if nodes.is_empty() {
+                continue;
+            }
 
-            let mem_text: String = nodes.iter().take(10).enumerate()
+            let mem_text: String = nodes
+                .iter()
+                .take(10)
+                .enumerate()
                 .map(|(i, n)| {
                     let content = &n.content;
                     format!("[{}] {}", i, truncate_chars(content, 200))
@@ -965,22 +1119,28 @@ impl DreamEngine {
             let prompt = PROMPT_FORM_SCHEMA.replace("{memories}", &mem_text);
             match llm_call(&key, SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
-                    *calls_used     += 1;
+                    *calls_used += 1;
                     result.llm_calls += 1;
                     budget_remaining -= 1;
                     result.memories_processed += nodes.len();
 
                     if let Some(schema_data) = parse_json_object(&resp) {
-                        let content = schema_data["content"].as_str()
-                            .unwrap_or("").trim();
-                        if content.len() < 10 { continue; }
+                        let content = schema_data["content"].as_str().unwrap_or("").trim();
+                        if content.len() < 10 {
+                            continue;
+                        }
 
-                        let tags: Vec<String> = schema_data["tags"].as_array()
-                            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                        let tags: Vec<String> = schema_data["tags"]
+                            .as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(|v| v.as_str().map(String::from))
+                                    .collect()
+                            })
                             .unwrap_or_default();
 
-                        let source_ids: Vec<String> = mem_ids.iter()
-                            .map(|id| id.0.clone()).collect();
+                        let source_ids: Vec<String> =
+                            mem_ids.iter().map(|id| id.0.clone()).collect();
 
                         let schema_tags = {
                             let mut t = vec![
@@ -992,28 +1152,37 @@ impl DreamEngine {
                             t
                         };
 
-                        if let Ok(mut node) = cortex.remember(
-                            content.to_string(),
-                            Some(MemoryType::Schematic),
-                            Some(schema_tags),
-                            Some(0.7),
-                            scope.clone(),
-                        ).await {
+                        if let Ok(mut node) = cortex
+                            .remember(
+                                content.to_string(),
+                                Some(MemoryType::Schematic),
+                                Some(schema_tags),
+                                Some(0.7),
+                                scope.clone(),
+                            )
+                            .await
+                        {
                             if let serde_json::Value::Object(ref mut map) = node.metadata {
                                 map.insert("derived_from".to_string(), json!(source_ids));
                             } else {
                                 node.metadata = json!({ "derived_from": source_ids });
                             }
                             // CB-024: only count work that actually persisted.
-                            match cortex.storage.read().await.sqlite
-                                .update_memory(&node).await
+                            match cortex
+                                .storage
+                                .read()
+                                .await
+                                .sqlite
+                                .update_memory(&node)
+                                .await
                             {
                                 Ok(_) => {
                                     total_schemas += 1;
                                     result.links_created += mem_ids.len();
                                 }
                                 Err(e) => tracing::warn!(
-                                    "Phase 3 schema persist failed for {}: {e}", node.id.0
+                                    "Phase 3 schema persist failed for {}: {e}",
+                                    node.id.0
                                 ),
                             }
                         }
@@ -1025,16 +1194,24 @@ impl DreamEngine {
 
         // ---- (b) Skill distillation: successful procedure clusters → skills --
         // Load procedures and existing schemas once (the latter for dedup).
-        let procedures = cortex.storage.read().await.sqlite
-            .list_memories_scoped(scope, &ListFilter {
-                memory_type: Some(MemoryType::Procedural),
-                limit: 500,
-                ..Default::default()
-            })
+        let procedures = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(
+                scope,
+                &ListFilter {
+                    memory_type: Some(MemoryType::Procedural),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
             .await?;
 
         // Selection pressure: keep only outcome-successful procedures.
-        let successful: Vec<&MemoryNode> = procedures.iter()
+        let successful: Vec<&MemoryNode> = procedures
+            .iter()
             .filter(|n| procedure_fitness(n) >= SKILL_MIN_FITNESS)
             .collect();
 
@@ -1043,58 +1220,91 @@ impl DreamEngine {
 
         // Existing schemas — prefix-dedup so re-running dream doesn't duplicate
         // a skill it already distilled.
-        let existing_schemas = cortex.storage.read().await.sqlite
-            .list_memories_scoped(scope, &ListFilter {
-                memory_type: Some(MemoryType::Schematic),
-                limit: 200,
-                ..Default::default()
-            })
+        let existing_schemas = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(
+                scope,
+                &ListFilter {
+                    memory_type: Some(MemoryType::Schematic),
+                    limit: 200,
+                    ..Default::default()
+                },
+            )
             .await?;
 
-        let clusters_total = tag_map.values().filter(|v| v.len() >= SKILL_CLUSTER_MIN_SIZE).count();
+        let clusters_total = tag_map
+            .values()
+            .filter(|v| v.len() >= SKILL_CLUSTER_MIN_SIZE)
+            .count();
         let mut total_skills = 0usize;
 
         for (tag, indices) in &tag_map {
-            if indices.len() < SKILL_CLUSTER_MIN_SIZE { continue; }
-            if budget_remaining == 0 || *calls_used >= overall_budget { break; }
+            if indices.len() < SKILL_CLUSTER_MIN_SIZE {
+                continue;
+            }
+            if budget_remaining == 0 || *calls_used >= overall_budget {
+                break;
+            }
 
-            let proc_text: String = indices.iter().take(10).enumerate()
-                .map(|(i, &idx)| format!("[{}] {}", i, truncate_chars(&successful[idx].content, 200)))
+            let proc_text: String = indices
+                .iter()
+                .take(10)
+                .enumerate()
+                .map(|(i, &idx)| {
+                    format!("[{}] {}", i, truncate_chars(&successful[idx].content, 200))
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
 
             let prompt = PROMPT_DISTILL_SKILL.replace("{procedures}", &proc_text);
             match llm_call(&key, SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
-                    *calls_used      += 1;
+                    *calls_used += 1;
                     result.llm_calls += 1;
                     budget_remaining -= 1;
                     result.memories_processed += indices.len().min(10);
 
                     let skill = match parse_json_object(&resp) {
                         Some(s) => s,
-                        None    => continue,
+                        None => continue,
                     };
                     let content = skill["content"].as_str().unwrap_or("").trim();
-                    if content.len() < 10 { continue; }
-
-                    // Skip if the first 40 chars match an existing schema.
-                    let prefix = truncate_chars(content, 40);
-                    if existing_schemas.iter().any(|n| n.content.starts_with(prefix)) {
+                    if content.len() < 10 {
                         continue;
                     }
 
-                    let llm_tags: Vec<String> = skill["tags"].as_array()
-                        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    // Skip if the first 40 chars match an existing schema.
+                    let prefix = truncate_chars(content, 40);
+                    if existing_schemas
+                        .iter()
+                        .any(|n| n.content.starts_with(prefix))
+                    {
+                        continue;
+                    }
+
+                    let llm_tags: Vec<String> = skill["tags"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(String::from))
+                                .collect()
+                        })
                         .unwrap_or_default();
 
-                    let source_ids: Vec<String> = indices.iter()
-                        .map(|&idx| successful[idx].id.0.clone()).collect();
+                    let source_ids: Vec<String> = indices
+                        .iter()
+                        .map(|&idx| successful[idx].id.0.clone())
+                        .collect();
                     // Skill salience tracks the mean fitness of its source
                     // procedures, floored at 0.7 so a distilled skill always
                     // outranks the raw memories it came from.
-                    let mean_fitness = indices.iter()
-                        .map(|&idx| procedure_fitness(successful[idx])).sum::<f32>()
+                    let mean_fitness = indices
+                        .iter()
+                        .map(|&idx| procedure_fitness(successful[idx]))
+                        .sum::<f32>()
                         / indices.len() as f32;
                     let skill_salience = mean_fitness.clamp(0.7, 0.95);
 
@@ -1110,25 +1320,36 @@ impl DreamEngine {
                         t
                     };
 
-                    if let Ok(mut node) = cortex.remember(
-                        content.to_string(),
-                        Some(MemoryType::Schematic),
-                        Some(skill_tags),
-                        Some(skill_salience),
-                        scope.clone(),
-                    ).await {
+                    if let Ok(mut node) = cortex
+                        .remember(
+                            content.to_string(),
+                            Some(MemoryType::Schematic),
+                            Some(skill_tags),
+                            Some(skill_salience),
+                            scope.clone(),
+                        )
+                        .await
+                    {
                         if let serde_json::Value::Object(ref mut map) = node.metadata {
                             map.insert("derived_from".to_string(), json!(source_ids));
                         } else {
                             node.metadata = json!({ "derived_from": source_ids });
                         }
-                        match cortex.storage.read().await.sqlite.update_memory(&node).await {
+                        match cortex
+                            .storage
+                            .read()
+                            .await
+                            .sqlite
+                            .update_memory(&node)
+                            .await
+                        {
                             Ok(_) => {
                                 total_skills += 1;
                                 result.links_created += source_ids.len();
                             }
                             Err(e) => tracing::warn!(
-                                "Phase 3 skill persist failed for {}: {e}", node.id.0
+                                "Phase 3 skill persist failed for {}: {e}",
+                                node.id.0
                             ),
                         }
                     }
@@ -1138,11 +1359,16 @@ impl DreamEngine {
         }
 
         result.schemas_extracted = total_schemas;
-        result.skills_distilled  = total_skills;
+        result.skills_distilled = total_skills;
         result.notes = format!(
             "Formed {} schemas from {} episodes; distilled {} skills from {} successful \
              procedure clusters (budget used: {}/{})",
-            total_schemas, episodes.len(), total_skills, clusters_total, result.llm_calls, budget,
+            total_schemas,
+            episodes.len(),
+            total_skills,
+            clusters_total,
+            result.llm_calls,
+            budget,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -1173,10 +1399,10 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn variation(
         &self,
-        scope:          &VisibilityScope,
-        cortex:         &Arc<CerebroCortex>,
-        calls_used:     &mut usize,
-        budget:         usize,
+        scope: &VisibilityScope,
+        cortex: &Arc<CerebroCortex>,
+        calls_used: &mut usize,
+        budget: usize,
         overall_budget: usize,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
@@ -1191,12 +1417,19 @@ impl DreamEngine {
             Some(k) => k.clone(),
         };
 
-        let procedures = cortex.storage.read().await.sqlite
-            .list_memories_scoped(scope, &ListFilter {
-                memory_type: Some(MemoryType::Procedural),
-                limit: 500,
-                ..Default::default()
-            })
+        let procedures = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(
+                scope,
+                &ListFilter {
+                    memory_type: Some(MemoryType::Procedural),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
             .await?;
 
         let candidates = refine_candidates(&procedures);
@@ -1211,38 +1444,55 @@ impl DreamEngine {
 
         // ---- (a) Refinement: improve a struggling procedure into a variant ----
         for idx in candidates {
-            if budget_remaining <= merge_reserve || *calls_used >= overall_budget { break; }
+            if budget_remaining <= merge_reserve || *calls_used >= overall_budget {
+                break;
+            }
             let parent = &procedures[idx];
 
             let prompt = PROMPT_REFINE_PROCEDURE
                 .replace("{procedure}", truncate_chars(&parent.content, 400));
             let resp = match llm_call(&key, SYSTEM_DREAM, &prompt).await {
                 Ok(r) => r,
-                Err(e) => { tracing::warn!("variation LLM call failed: {e}"); continue; }
+                Err(e) => {
+                    tracing::warn!("variation LLM call failed: {e}");
+                    continue;
+                }
             };
-            *calls_used      += 1;
+            *calls_used += 1;
             result.llm_calls += 1;
             budget_remaining -= 1;
 
             let variant = match parse_json_object(&resp) {
                 Some(v) => v,
-                None    => continue,
+                None => continue,
             };
             let content = variant["content"].as_str().unwrap_or("").trim();
-            if content.len() < 10 { continue; }
+            if content.len() < 10 {
+                continue;
+            }
 
             // Prefix dedup against existing procedures (incl. the parent itself, so
             // a no-op "refinement" that just echoes the original is dropped).
             let prefix = truncate_chars(content, 40);
-            if procedures.iter().any(|n| n.content.starts_with(prefix)) { continue; }
+            if procedures.iter().any(|n| n.content.starts_with(prefix)) {
+                continue;
+            }
 
-            let llm_tags: Vec<String> = variant["tags"].as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            let llm_tags: Vec<String> = variant["tags"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             // Inherit the parent's topical tags so the variant lands in the SAME
             // niche it must out-compete; add the mutation markers.
-            let parent_topical = parent.tags.iter()
-                .filter(|t| !is_structural_tag(t)).cloned();
+            let parent_topical = parent
+                .tags
+                .iter()
+                .filter(|t| !is_structural_tag(t))
+                .cloned();
             let variant_tags = {
                 let mut t = vec!["procedure".to_string(), "dream_mutated".to_string()];
                 t.extend(parent_topical);
@@ -1253,20 +1503,30 @@ impl DreamEngine {
             };
 
             let parent_id = parent.id.0.clone();
-            if let Ok(mut node) = cortex.remember(
-                content.to_string(),
-                Some(MemoryType::Procedural),
-                Some(variant_tags),
-                Some(0.7), // unproven — below the 0.8 store default and champions
-                scope.clone(),
-            ).await {
+            if let Ok(mut node) = cortex
+                .remember(
+                    content.to_string(),
+                    Some(MemoryType::Procedural),
+                    Some(variant_tags),
+                    Some(0.7), // unproven — below the 0.8 store default and champions
+                    scope.clone(),
+                )
+                .await
+            {
                 if let serde_json::Value::Object(ref mut map) = node.metadata {
                     map.insert("derived_from".to_string(), json!([parent_id]));
                 } else {
                     node.metadata = json!({ "derived_from": [parent_id] });
                 }
-                match cortex.storage.read().await.sqlite.update_memory(&node).await {
-                    Ok(_)  => total_mutated += 1,
+                match cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .update_memory(&node)
+                    .await
+                {
+                    Ok(_) => total_mutated += 1,
                     Err(e) => tracing::warn!("variation persist failed for {}: {e}", node.id.0),
                 }
             }
@@ -1278,7 +1538,9 @@ impl DreamEngine {
         let mut total_merged = 0usize;
 
         for (a, b) in merge_pairs {
-            if budget_remaining == 0 || *calls_used >= overall_budget { break; }
+            if budget_remaining == 0 || *calls_used >= overall_budget {
+                break;
+            }
             let (pa, pb) = (&procedures[a], &procedures[b]);
 
             let prompt = PROMPT_MERGE_PROCEDURES
@@ -1286,30 +1548,46 @@ impl DreamEngine {
                 .replace("{procedure_b}", truncate_chars(&pb.content, 300));
             let resp = match llm_call(&key, SYSTEM_DREAM, &prompt).await {
                 Ok(r) => r,
-                Err(e) => { tracing::warn!("variation merge LLM call failed: {e}"); continue; }
+                Err(e) => {
+                    tracing::warn!("variation merge LLM call failed: {e}");
+                    continue;
+                }
             };
-            *calls_used      += 1;
+            *calls_used += 1;
             result.llm_calls += 1;
             budget_remaining -= 1;
 
             let merged = match parse_json_object(&resp) {
                 Some(v) => v,
-                None    => continue,
+                None => continue,
             };
             let content = merged["content"].as_str().unwrap_or("").trim();
-            if content.len() < 10 { continue; }
+            if content.len() < 10 {
+                continue;
+            }
 
             // Prefix dedup against existing procedures (incl. either parent).
             let prefix = truncate_chars(content, 40);
-            if procedures.iter().any(|n| n.content.starts_with(prefix)) { continue; }
+            if procedures.iter().any(|n| n.content.starts_with(prefix)) {
+                continue;
+            }
 
-            let llm_tags: Vec<String> = merged["tags"].as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            let llm_tags: Vec<String> = merged["tags"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             // Inherit BOTH parents' topical tags so the hybrid competes in their
             // shared niche; add the merge markers.
-            let parent_topical = pa.tags.iter().chain(pb.tags.iter())
-                .filter(|t| !is_structural_tag(t)).cloned();
+            let parent_topical = pa
+                .tags
+                .iter()
+                .chain(pb.tags.iter())
+                .filter(|t| !is_structural_tag(t))
+                .cloned();
             let variant_tags = {
                 let mut t = vec!["procedure".to_string(), "dream_merged".to_string()];
                 t.extend(parent_topical);
@@ -1320,27 +1598,39 @@ impl DreamEngine {
             };
 
             let parent_ids = vec![pa.id.0.clone(), pb.id.0.clone()];
-            if let Ok(mut node) = cortex.remember(
-                content.to_string(),
-                Some(MemoryType::Procedural),
-                Some(variant_tags),
-                Some(0.7), // unproven — competes on its own record once tried
-                scope.clone(),
-            ).await {
+            if let Ok(mut node) = cortex
+                .remember(
+                    content.to_string(),
+                    Some(MemoryType::Procedural),
+                    Some(variant_tags),
+                    Some(0.7), // unproven — competes on its own record once tried
+                    scope.clone(),
+                )
+                .await
+            {
                 if let serde_json::Value::Object(ref mut map) = node.metadata {
                     map.insert("derived_from".to_string(), json!(parent_ids));
                 } else {
                     node.metadata = json!({ "derived_from": parent_ids });
                 }
-                match cortex.storage.read().await.sqlite.update_memory(&node).await {
-                    Ok(_)  => total_merged += 1,
-                    Err(e) => tracing::warn!("variation merge persist failed for {}: {e}", node.id.0),
+                match cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .update_memory(&node)
+                    .await
+                {
+                    Ok(_) => total_merged += 1,
+                    Err(e) => {
+                        tracing::warn!("variation merge persist failed for {}: {e}", node.id.0)
+                    }
                 }
             }
         }
 
         result.procedures_mutated = total_mutated;
-        result.procedures_merged  = total_merged;
+        result.procedures_merged = total_merged;
         result.notes = format!(
             "Refined {} of {} struggling procedures; merged {} of {} niche pairs (budget used: {}/{})",
             total_mutated, candidates_total, total_merged, merge_pairs_total, result.llm_calls, budget,
@@ -1355,33 +1645,54 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn emotional_reprocessing(
         &self,
-        scope:  &VisibilityScope,
+        scope: &VisibilityScope,
         cortex: &Arc<CerebroCortex>,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("emotional_reprocessing");
 
         let agent_id_str = scope.agent_id.as_ref().map(|a| a.0.as_str());
-        let episodes = cortex.storage.read().await.sqlite
-            .list_episodes(agent_id_str, 100).await?;
+        let episodes = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_episodes(agent_id_str, 100)
+            .await?;
 
         for ep in &episodes {
             let ep_id = ep["id"].as_str().unwrap_or("");
-            let mem_ids = cortex.storage.read().await.sqlite
-                .get_episode_memory_ids(ep_id).await?;
+            let mem_ids = cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_episode_memory_ids(ep_id)
+                .await?;
 
             for mid in &mem_ids {
-                if let Some(node) = cortex.storage.read().await.sqlite
-                    .get_memory(mid, scope).await?
+                if let Some(node) = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .get_memory(mid, scope)
+                    .await?
                 {
                     let enriched = cortex.amygdala.apply_emotion(node);
                     // CB-024: only count memories whose re-scored state persisted.
-                    match cortex.storage.read().await.sqlite
-                        .update_memory(&enriched).await
+                    match cortex
+                        .storage
+                        .read()
+                        .await
+                        .sqlite
+                        .update_memory(&enriched)
+                        .await
                     {
-                        Ok(_)  => result.memories_processed += 1,
+                        Ok(_) => result.memories_processed += 1,
                         Err(e) => tracing::warn!(
-                            "Phase 4 emotional persist failed for {}: {e}", enriched.id.0
+                            "Phase 4 emotional persist failed for {}: {e}",
+                            enriched.id.0
                         ),
                     }
                 }
@@ -1389,7 +1700,8 @@ impl DreamEngine {
         }
 
         result.notes = format!(
-            "Reprocessed emotions for {} episode memories", result.memories_processed,
+            "Reprocessed emotions for {} episode memories",
+            result.memories_processed,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -1414,28 +1726,37 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn skill_competition(
         &self,
-        scope:  &VisibilityScope,
+        scope: &VisibilityScope,
         cortex: &Arc<CerebroCortex>,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
         let mut result = PhaseResult::new("skill_competition");
 
-        let procedures = cortex.storage.read().await.sqlite
-            .list_memories_scoped(scope, &ListFilter {
-                memory_type: Some(MemoryType::Procedural),
-                limit: 500,
-                ..Default::default()
-            })
+        let procedures = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(
+                scope,
+                &ListFilter {
+                    memory_type: Some(MemoryType::Procedural),
+                    limit: 500,
+                    ..Default::default()
+                },
+            )
             .await?;
         result.memories_processed = procedures.len();
 
-        let CompetitionVerdicts { actions, niches_contested } =
-            compute_competition_verdicts(&procedures);
+        let CompetitionVerdicts {
+            actions,
+            niches_contested,
+        } = compute_competition_verdicts(&procedures);
 
         // Apply verdicts: one DB write per node that actually changed, and at most
         // one penalty per node per cycle regardless of how many niches it lost
         // (bounded, predictable decay).
-        let mut champions_marked   = 0usize;
+        let mut champions_marked = 0usize;
         let mut procedures_demoted = 0usize;
 
         for (mut node, action) in procedures.into_iter().zip(actions) {
@@ -1478,16 +1799,21 @@ impl DreamEngine {
             }
 
             if changed {
-                if let Err(e) = cortex.storage.read().await.sqlite
-                    .update_memory(&node).await
+                if let Err(e) = cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .update_memory(&node)
+                    .await
                 {
                     tracing::warn!("skill_competition persist failed for {}: {e}", node.id.0);
                 }
             }
         }
 
-        result.niches_contested   = niches_contested;
-        result.champions_marked   = champions_marked;
+        result.niches_contested = niches_contested;
+        result.champions_marked = champions_marked;
         result.procedures_demoted = procedures_demoted;
         result.notes = format!(
             "Contested {} niches: marked {} champions, demoted {} dominated procedures",
@@ -1507,7 +1833,7 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn pruning(
         &self,
-        scope:  &VisibilityScope,
+        scope: &VisibilityScope,
         cortex: &Arc<CerebroCortex>,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
@@ -1515,18 +1841,27 @@ impl DreamEngine {
 
         let cutoff = Utc::now() - chrono::Duration::hours(PRUNING_MIN_AGE_HOURS);
 
-        let all_memories = cortex.storage.read().await.sqlite
-            .list_memories_scoped(scope, &ListFilter {
-                limit: 1000,
-                ..Default::default()
-            })
+        let all_memories = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(
+                scope,
+                &ListFilter {
+                    limit: 1000,
+                    ..Default::default()
+                },
+            )
             .await?;
 
         let mut pruned = 0usize;
         let mut demoted_pruned = 0usize;
         for node in &all_memories {
             // Both prune classes require the memory to be stale.
-            if node.created_at > cutoff { continue; }
+            if node.created_at > cutoff {
+                continue;
+            }
 
             let prune_candidate = node.tags.iter().any(|t| t == "prune_candidate");
 
@@ -1534,41 +1869,54 @@ impl DreamEngine {
                 // Class B: explicitly demoted by repeated failure (slice #3) —
                 // retire regardless of layer or links; the flag IS the decision.
                 true
-            } else if node.layer == MemoryLayer::Sensory
-                && node.salience <= PRUNING_MAX_SALIENCE
-            {
+            } else if node.layer == MemoryLayer::Sensory && node.salience <= PRUNING_MAX_SALIENCE {
                 // Class A: isolated, low-salience, stale sensory memory.
                 // Isolation is direction-blind — spreading traverses links both
                 // ways, so any live-endpoint link (in or out) keeps a node
                 // reachable and off the prune list.
-                !cortex.storage.read().await.sqlite
-                    .has_any_live_link(&node.id).await?
+                !cortex
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .has_any_live_link(&node.id)
+                    .await?
             } else {
                 false
             };
-            if !should_prune { continue; }
+            if !should_prune {
+                continue;
+            }
 
             // CB-024: only count a prune that actually soft-deleted a live row.
             // Through the coordinator so the node is also pruned from the in-memory
             // graph (write lock; bound first so the guard releases before the match).
-            let prune_result = cortex.storage.write().await.delete_memory(&node.id, scope).await;
+            let prune_result = cortex
+                .storage
+                .write()
+                .await
+                .delete_memory(&node.id, scope)
+                .await;
             match prune_result {
-                Ok(true)  => {
+                Ok(true) => {
                     pruned += 1;
-                    if prune_candidate { demoted_pruned += 1; }
+                    if prune_candidate {
+                        demoted_pruned += 1;
+                    }
                 }
                 Ok(false) => {} // no-op (already deleted) — don't over-count
-                Err(e)    => tracing::warn!(
-                    "Phase 5 prune failed for {}: {e}", node.id.0
-                ),
+                Err(e) => tracing::warn!("Phase 5 prune failed for {}: {e}", node.id.0),
             }
         }
 
         result.memories_processed = all_memories.len();
-        result.memories_pruned    = pruned;
+        result.memories_pruned = pruned;
         result.notes = format!(
             "Pruned {} memories of {} scanned ({} demoted procedures, {} isolated sensory)",
-            pruned, all_memories.len(), demoted_pruned, pruned - demoted_pruned,
+            pruned,
+            all_memories.len(),
+            demoted_pruned,
+            pruned - demoted_pruned,
         );
         result.duration_secs = start.elapsed().as_secs_f64();
         Ok(result)
@@ -1580,10 +1928,10 @@ impl DreamEngine {
     // -------------------------------------------------------------------------
     async fn rem_recombination(
         &self,
-        scope:          &VisibilityScope,
-        cortex:         &Arc<CerebroCortex>,
-        calls_used:     &mut usize,
-        budget:         usize,
+        scope: &VisibilityScope,
+        cortex: &Arc<CerebroCortex>,
+        calls_used: &mut usize,
+        budget: usize,
         overall_budget: usize,
     ) -> Result<PhaseResult> {
         let start = std::time::Instant::now();
@@ -1598,8 +1946,13 @@ impl DreamEngine {
             Some(k) => k.clone(),
         };
 
-        let all_ids = cortex.storage.read().await.sqlite
-            .list_all_memory_ids().await?;
+        let all_ids = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_all_memory_ids()
+            .await?;
 
         if all_ids.len() < 4 {
             result.notes = "Not enough memories for REM recombination".into();
@@ -1614,8 +1967,13 @@ impl DreamEngine {
             .cloned()
             .collect();
 
-        let nodes = cortex.storage.read().await.sqlite
-            .get_memories_by_ids(&sample_ids, scope).await?;
+        let nodes = cortex
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_memories_by_ids(&sample_ids, scope)
+            .await?;
 
         if nodes.len() < 2 {
             result.notes = "Not enough accessible memories for REM recombination".into();
@@ -1630,12 +1988,18 @@ impl DreamEngine {
         let mut pairs_checked = 0usize;
 
         for _ in 0..REM_PAIR_CHECKS {
-            if budget_remaining == 0 || *calls_used >= overall_budget { break; }
-            if nodes.len() < 2 { break; }
+            if budget_remaining == 0 || *calls_used >= overall_budget {
+                break;
+            }
+            if nodes.len() < 2 {
+                break;
+            }
 
             let i = rng.gen_range(0..nodes.len());
             let mut j = rng.gen_range(0..nodes.len());
-            while j == i { j = rng.gen_range(0..nodes.len()); }
+            while j == i {
+                j = rng.gen_range(0..nodes.len());
+            }
 
             let node_a = &nodes[i];
             let node_b = &nodes[j];
@@ -1646,8 +2010,13 @@ impl DreamEngine {
             }
 
             // Skip if already linked (either direction)
-            if cortex.storage.read().await.sqlite
-                .has_link_between(&node_a.id, &node_b.id).await?
+            if cortex
+                .storage
+                .read()
+                .await
+                .sqlite
+                .has_link_between(&node_a.id, &node_b.id)
+                .await?
             {
                 continue;
             }
@@ -1658,35 +2027,38 @@ impl DreamEngine {
 
             match llm_call(&key, SYSTEM_DREAM, &prompt).await {
                 Ok(resp) => {
-                    *calls_used     += 1;
+                    *calls_used += 1;
                     result.llm_calls += 1;
                     budget_remaining -= 1;
-                    pairs_checked    += 1;
+                    pairs_checked += 1;
 
                     if let Some(conn) = parse_json_object(&resp) {
                         if conn["connected"].as_bool().unwrap_or(false) {
-                            let weight = (conn["weight"].as_f64().unwrap_or(0.4) as f32)
-                                .clamp(0.1, 0.9);
+                            let weight =
+                                (conn["weight"].as_f64().unwrap_or(0.4) as f32).clamp(0.1, 0.9);
 
                             if weight >= REM_MIN_CONN_STRENGTH {
-                                let link_type = match conn["link_type"].as_str().unwrap_or("semantic") {
-                                    "causal"     => LinkType::Causal,
-                                    "supports"   => LinkType::Supports,
-                                    "contradicts"=> LinkType::Contradicts,
-                                    _            => LinkType::Semantic,
-                                };
+                                let link_type =
+                                    match conn["link_type"].as_str().unwrap_or("semantic") {
+                                        "causal" => LinkType::Causal,
+                                        "supports" => LinkType::Supports,
+                                        "contradicts" => LinkType::Contradicts,
+                                        _ => LinkType::Semantic,
+                                    };
                                 let link = AssociativeLink {
-                                    source_id:       node_a.id.clone(),
-                                    target_id:       node_b.id.clone(),
+                                    source_id: node_a.id.clone(),
+                                    target_id: node_b.id.clone(),
                                     link_type,
                                     weight,
-                                    created_at:      Utc::now(),
-                                    last_traversed:  None,
+                                    created_at: Utc::now(),
+                                    last_traversed: None,
                                     traversal_count: 0,
                                 };
-                                if cortex.associate(
-                                    node_a.id.clone(), node_b.id.clone(), link,
-                                ).await.is_ok() {
+                                if cortex
+                                    .associate(node_a.id.clone(), node_b.id.clone(), link)
+                                    .await
+                                    .is_ok()
+                                {
                                     links_created += 1;
                                 }
                             }
@@ -1720,9 +2092,9 @@ async fn llm_call(api_key: &str, system: &str, prompt: &str) -> Result<String> {
     });
     let resp = client
         .post("https://api.anthropic.com/v1/messages")
-        .header("x-api-key",           api_key)
-        .header("anthropic-version",   "2023-06-01")
-        .header("content-type",        "application/json")
+        .header("x-api-key", api_key)
+        .header("anthropic-version", "2023-06-01")
+        .header("content-type", "application/json")
         .json(&body)
         .send()
         .await?;
@@ -1740,7 +2112,8 @@ async fn llm_call(api_key: &str, system: &str, prompt: &str) -> Result<String> {
 fn strip_fences(text: &str) -> String {
     let cleaned = text.trim();
     if cleaned.contains("```") {
-        cleaned.lines()
+        cleaned
+            .lines()
             .filter(|l| !l.trim().starts_with("```"))
             .collect::<Vec<_>>()
             .join("\n")
@@ -1757,19 +2130,25 @@ fn parse_json_array(text: &str) -> Option<Vec<serde_json::Value>> {
         return Some(arr);
     }
     let start = cleaned.find('[')?;
-    let end   = cleaned.rfind(']')?;
-    if end <= start { return None; }
+    let end = cleaned.rfind(']')?;
+    if end <= start {
+        return None;
+    }
     serde_json::from_str(&cleaned[start..=end]).ok()
 }
 
 fn parse_json_object(text: &str) -> Option<serde_json::Value> {
     let cleaned = strip_fences(text);
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(&cleaned) {
-        if v.is_object() { return Some(v); }
+        if v.is_object() {
+            return Some(v);
+        }
     }
     let start = cleaned.find('{')?;
-    let end   = cleaned.rfind('}')?;
-    if end <= start { return None; }
+    let end = cleaned.rfind('}')?;
+    if end <= start {
+        return None;
+    }
     serde_json::from_str(&cleaned[start..=end]).ok()
 }
 
@@ -1778,42 +2157,42 @@ fn parse_json_object(text: &str) -> Option<serde_json::Value> {
 // ---------------------------------------------------------------------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DreamReport {
-    pub agent_id:              Option<String>,
+    pub agent_id: Option<String>,
     pub episodes_consolidated: usize,
-    pub total_llm_calls:       usize,
-    pub total_duration_secs:   f64,
-    pub success:               bool,
-    pub phases:                Vec<PhaseResult>,
+    pub total_llm_calls: usize,
+    pub total_duration_secs: f64,
+    pub success: bool,
+    pub phases: Vec<PhaseResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhaseResult {
-    pub phase:                String,
+    pub phase: String,
     pub episodes_consolidated: usize,
-    pub memories_processed:   usize,
-    pub links_created:        usize,
-    pub links_strengthened:   usize,
-    pub memories_pruned:      usize,
-    pub schemas_extracted:    usize,
+    pub memories_processed: usize,
+    pub links_created: usize,
+    pub links_strengthened: usize,
+    pub memories_pruned: usize,
+    pub schemas_extracted: usize,
     /// Abstract skills distilled from successful procedure clusters in phase 3
     /// (evolutionary layer). `#[serde(default)]` keeps older persisted reports
     /// (which lack the field) deserialisable.
     #[serde(default)]
-    pub skills_distilled:     usize,
+    pub skills_distilled: usize,
     /// Niche-competition counters (exo-evolution `skill_competition` phase).
     /// `#[serde(default)]` keeps older persisted reports deserialisable.
     #[serde(default)]
-    pub niches_contested:     usize,
+    pub niches_contested: usize,
     #[serde(default)]
-    pub champions_marked:     usize,
+    pub champions_marked: usize,
     #[serde(default)]
-    pub procedures_demoted:   usize,
+    pub procedures_demoted: usize,
     /// Procedures refined into fresh variants by the variation phase (E2).
     #[serde(default)]
-    pub procedures_mutated:   usize,
+    pub procedures_mutated: usize,
     /// Procedure pairs recombined into hybrid variants by the variation phase (E2b).
     #[serde(default)]
-    pub procedures_merged:    usize,
+    pub procedures_merged: usize,
     pub procedures_extracted: usize,
     /// Colony C2: extraction candidates that semantically matched an EXISTING
     /// procedure (≥ the rediscovery similarity floor) and reinforced it instead of
@@ -1821,54 +2200,54 @@ pub struct PhaseResult {
     /// `#[serde(default)]` keeps older persisted reports deserialisable.
     #[serde(default)]
     pub procedures_rediscovered: usize,
-    pub llm_calls:            usize,
-    pub duration_secs:        f64,
-    pub notes:                String,
-    pub success:              bool,
+    pub llm_calls: usize,
+    pub duration_secs: f64,
+    pub notes: String,
+    pub success: bool,
 }
 
 impl PhaseResult {
     fn new(phase: &str) -> Self {
         Self {
-            phase:                phase.into(),
+            phase: phase.into(),
             episodes_consolidated: 0,
-            memories_processed:   0,
-            links_created:        0,
-            links_strengthened:   0,
-            memories_pruned:      0,
-            schemas_extracted:    0,
-            skills_distilled:     0,
-            niches_contested:     0,
-            champions_marked:     0,
-            procedures_demoted:   0,
-            procedures_mutated:   0,
-            procedures_merged:    0,
+            memories_processed: 0,
+            links_created: 0,
+            links_strengthened: 0,
+            memories_pruned: 0,
+            schemas_extracted: 0,
+            skills_distilled: 0,
+            niches_contested: 0,
+            champions_marked: 0,
+            procedures_demoted: 0,
+            procedures_mutated: 0,
+            procedures_merged: 0,
             procedures_extracted: 0,
             procedures_rediscovered: 0,
-            llm_calls:            0,
-            duration_secs:        0.0,
-            notes:                String::new(),
-            success:              true,
+            llm_calls: 0,
+            duration_secs: 0.0,
+            notes: String::new(),
+            success: true,
         }
     }
 
     fn failed(notes: &str) -> Self {
         let mut r = Self::new("unknown");
         r.success = false;
-        r.notes   = notes.into();
+        r.notes = notes.into();
         r
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::RetentionCaps;
     use super::{
-        compute_competition_verdicts, competitive_fitness, has_pending_merge, has_pending_variant,
+        competitive_fitness, compute_competition_verdicts, has_pending_merge, has_pending_variant,
         is_skill_champion, is_structural_tag, merge_candidates, outcome_stats, procedure_fitness,
         refine_candidates, retrieval_rank, topical_tag_map, wilson_lower_bound, CompetitionAction,
         SKILL_MIN_FITNESS,
     };
-    use super::RetentionCaps;
     use crate::config::FSRS_INITIAL_DIFFICULTY;
     use crate::models::MemoryNode;
     use crate::types::MemoryType;
@@ -1877,7 +2256,11 @@ mod tests {
     #[test]
     fn retention_caps_env_parse() {
         // Unset → defaults.
-        for v in ["CEREBRO_RETAIN_VERSIONS", "CEREBRO_RETAIN_DREAM_REPORTS", "CEREBRO_RETAIN_AUDIT_ROWS"] {
+        for v in [
+            "CEREBRO_RETAIN_VERSIONS",
+            "CEREBRO_RETAIN_DREAM_REPORTS",
+            "CEREBRO_RETAIN_AUDIT_ROWS",
+        ] {
             std::env::remove_var(v);
         }
         assert_eq!(RetentionCaps::from_env(), RetentionCaps::DEFAULT);
@@ -1890,7 +2273,11 @@ mod tests {
         assert_eq!(caps.versions_per_memory, 3);
         assert_eq!(caps.dream_reports, 0);
         assert_eq!(caps.audit_rows, RetentionCaps::DEFAULT.audit_rows);
-        for v in ["CEREBRO_RETAIN_VERSIONS", "CEREBRO_RETAIN_DREAM_REPORTS", "CEREBRO_RETAIN_AUDIT_ROWS"] {
+        for v in [
+            "CEREBRO_RETAIN_VERSIONS",
+            "CEREBRO_RETAIN_DREAM_REPORTS",
+            "CEREBRO_RETAIN_AUDIT_ROWS",
+        ] {
             std::env::remove_var(v);
         }
     }
@@ -1965,17 +2352,27 @@ mod tests {
     #[test]
     fn high_salience_success_scores_highest() {
         let strong = proc(0.95, FSRS_INITIAL_DIFFICULTY);
-        let weak   = proc(0.8, FSRS_INITIAL_DIFFICULTY);
+        let weak = proc(0.8, FSRS_INITIAL_DIFFICULTY);
         assert!(procedure_fitness(&strong) > procedure_fitness(&weak));
     }
 
     #[test]
     fn structural_tags_excluded_topical_kept() {
         for t in [
-            "procedure", "skill", "schema", "dream_distilled", "support_count:3",
-            "skill_champion", "prune_candidate", "dream_mutated", "dream_merged",
-            "session_note", "priority:HIGH", "session_type:technical",
-            "agent:APEX", "source:report.pdf",
+            "procedure",
+            "skill",
+            "schema",
+            "dream_distilled",
+            "support_count:3",
+            "skill_champion",
+            "prune_candidate",
+            "dream_mutated",
+            "dream_merged",
+            "session_note",
+            "priority:HIGH",
+            "session_type:technical",
+            "agent:APEX",
+            "source:report.pdf",
         ] {
             assert!(is_structural_tag(t), "{t} should be structural");
         }
@@ -1987,13 +2384,22 @@ mod tests {
     #[test]
     fn topical_tag_map_skips_bookkeeping_tags() {
         let mut a = MemoryNode::new("wire view slimming", MemoryType::Episodic);
-        a.tags = vec!["session_note".into(), "priority:HIGH".into(), "cerebro".into()];
+        a.tags = vec![
+            "session_note".into(),
+            "priority:HIGH".into(),
+            "cerebro".into(),
+        ];
         let mut b = MemoryNode::new("recall wire shape", MemoryType::Episodic);
         b.tags = vec!["session_note".into(), "cerebro".into(), "agent:APEX".into()];
         let nodes = vec![a, b];
 
         let map = topical_tag_map(&nodes);
-        assert_eq!(map.len(), 1, "only the topical tag clusters: {:?}", map.keys());
+        assert_eq!(
+            map.len(),
+            1,
+            "only the topical tag clusters: {:?}",
+            map.keys()
+        );
         assert_eq!(map["cerebro"], vec![0, 1]);
     }
 
@@ -2033,7 +2439,10 @@ mod tests {
         // COMPETITION_MIN_GRADED_USES = 2: a single outcome is read but exempt
         let n = graded_proc(&["slint"], 1, 0);
         assert_eq!(outcome_stats(&n), Some((1, 0)));
-        assert!(competitive_fitness(&n).is_none(), "1 use is below the novelty bar");
+        assert!(
+            competitive_fitness(&n).is_none(),
+            "1 use is below the novelty bar"
+        );
     }
 
     #[test]
@@ -2063,7 +2472,10 @@ mod tests {
             graded_proc(&["deploy"], 1, 0), // below novelty bar
         ];
         let v = compute_competition_verdicts(&procs);
-        assert_eq!(v.niches_contested, 0, "only one eligible contender → no contest");
+        assert_eq!(
+            v.niches_contested, 0,
+            "only one eligible contender → no contest"
+        );
         assert_eq!(v.actions[0], CompetitionAction::Leave);
         assert_eq!(v.actions[1], CompetitionAction::Leave);
     }
@@ -2072,11 +2484,17 @@ mod tests {
     fn near_tie_does_not_demote() {
         // both strong and within COMPETITION_MARGIN → a champion is marked but the
         // runner-up is left alone (a near-tie is not a loss).
-        let procs = vec![graded_proc(&["async"], 10, 0), graded_proc(&["async"], 9, 1)];
+        let procs = vec![
+            graded_proc(&["async"], 10, 0),
+            graded_proc(&["async"], 9, 1),
+        ];
         let v = compute_competition_verdicts(&procs);
         assert_eq!(v.niches_contested, 1);
         assert!(v.actions.contains(&CompetitionAction::Champion));
-        assert!(!v.actions.contains(&CompetitionAction::Demote), "within-margin runner-up is safe");
+        assert!(
+            !v.actions.contains(&CompetitionAction::Demote),
+            "within-margin runner-up is safe"
+        );
     }
 
     #[test]
@@ -2106,7 +2524,10 @@ mod tests {
     fn structural_tags_alone_form_no_niche() {
         // Sharing only the structural "procedure" marker (no topical tag) is not a
         // niche — competition must form on subject matter, not bookkeeping.
-        let procs = vec![graded_proc(&["procedure"], 10, 0), graded_proc(&["procedure"], 1, 9)];
+        let procs = vec![
+            graded_proc(&["procedure"], 10, 0),
+            graded_proc(&["procedure"], 1, 9),
+        ];
         let v = compute_competition_verdicts(&procs);
         assert_eq!(v.niches_contested, 0);
         assert!(v.actions.iter().all(|a| *a == CompetitionAction::Leave));
@@ -2116,7 +2537,11 @@ mod tests {
 
     #[test]
     fn is_skill_champion_reads_the_tag() {
-        assert!(is_skill_champion(&graded_proc(&["deploy", "skill_champion"], 2, 0)));
+        assert!(is_skill_champion(&graded_proc(
+            &["deploy", "skill_champion"],
+            2,
+            0
+        )));
         assert!(!is_skill_champion(&graded_proc(&["deploy"], 2, 0)));
     }
 
@@ -2126,17 +2551,21 @@ mod tests {
         // non-champion rival has a strictly higher raw Wilson fitness. The +1.0
         // band guarantees it — "prefer the procedure competition crowned".
         let champion = graded_proc(&["deploy", "skill_champion"], 2, 2); // Wilson ≈ 0.15
-        let fitter   = graded_proc(&["deploy"], 20, 0);                  // Wilson ≈ 0.84
-        assert!(competitive_fitness(&fitter) > competitive_fitness(&champion),
-            "rival is genuinely fitter on raw Wilson");
-        assert!(retrieval_rank(&champion) > retrieval_rank(&fitter),
-            "but the champion still surfaces first");
+        let fitter = graded_proc(&["deploy"], 20, 0); // Wilson ≈ 0.84
+        assert!(
+            competitive_fitness(&fitter) > competitive_fitness(&champion),
+            "rival is genuinely fitter on raw Wilson"
+        );
+        assert!(
+            retrieval_rank(&champion) > retrieval_rank(&fitter),
+            "but the champion still surfaces first"
+        );
     }
 
     #[test]
     fn retrieval_rank_orders_graded_non_champions_by_wilson() {
         let strong = graded_proc(&["deploy"], 10, 0);
-        let weak   = graded_proc(&["deploy"], 3, 3);
+        let weak = graded_proc(&["deploy"], 3, 3);
         assert!(retrieval_rank(&strong) > retrieval_rank(&weak));
     }
 
@@ -2147,8 +2576,14 @@ mod tests {
         // visible and a higher-salience fresh procedure leads a lower-salience one.
         let hi = proc(0.9, FSRS_INITIAL_DIFFICULTY);
         let lo = proc(0.4, FSRS_INITIAL_DIFFICULTY);
-        assert!(competitive_fitness(&hi).is_none(), "ungraded → no Wilson fitness");
-        assert!((retrieval_rank(&hi) - 0.9).abs() < 1e-6, "uses salience, not 0");
+        assert!(
+            competitive_fitness(&hi).is_none(),
+            "ungraded → no Wilson fitness"
+        );
+        assert!(
+            (retrieval_rank(&hi) - 0.9).abs() < 1e-6,
+            "uses salience, not 0"
+        );
         assert!(retrieval_rank(&hi) > retrieval_rank(&lo));
     }
 
@@ -2157,11 +2592,15 @@ mod tests {
     #[test]
     fn refine_targets_failing_low_fitness_procedures() {
         let procs = vec![
-            graded_proc(&["deploy"], 1, 5),  // [0] fails often, low fitness → candidate
+            graded_proc(&["deploy"], 1, 5), // [0] fails often, low fitness → candidate
             graded_proc(&["deploy"], 10, 0), // [1] never failed → not a candidate
         ];
         let c = refine_candidates(&procs);
-        assert_eq!(c, vec![0], "only the failing, low-fitness procedure is refined");
+        assert_eq!(
+            c,
+            vec![0],
+            "only the failing, low-fitness procedure is refined"
+        );
     }
 
     #[test]
@@ -2179,7 +2618,11 @@ mod tests {
             graded_proc(&["a"], 4, 4), // higher fitness of the two losers
             graded_proc(&["b"], 0, 6), // rock bottom → must come first
         ];
-        assert_eq!(refine_candidates(&procs), vec![1, 0], "most-struggling refined first");
+        assert_eq!(
+            refine_candidates(&procs),
+            vec![1, 0],
+            "most-struggling refined first"
+        );
     }
 
     #[test]
@@ -2187,10 +2630,12 @@ mod tests {
         // A struggling parent that already spawned an un-graded variant is skipped
         // until that variant has been tried — no untested-variant pile-up.
         let parent = graded_proc(&["deploy"], 1, 5);
-        let child  = variant_of(&parent.id.0);
-        let procs  = vec![parent, child];
-        assert!(refine_candidates(&procs).is_empty(),
-            "parent with a pending untested variant is not re-refined");
+        let child = variant_of(&parent.id.0);
+        let procs = vec![parent, child];
+        assert!(
+            refine_candidates(&procs).is_empty(),
+            "parent with a pending untested variant is not re-refined"
+        );
     }
 
     #[test]
@@ -2203,8 +2648,10 @@ mod tests {
             "outcomes": { "successes": 1, "failures": 0 }
         });
         let parent_idx_present = refine_candidates(&[parent, child]);
-        assert!(parent_idx_present.contains(&0),
-            "a graded variant no longer blocks re-refining the parent");
+        assert!(
+            parent_idx_present.contains(&0),
+            "a graded variant no longer blocks re-refining the parent"
+        );
     }
 
     #[test]
@@ -2212,7 +2659,10 @@ mod tests {
         let parent = graded_proc(&["deploy"], 1, 5);
         let pid = parent.id.0.clone();
         // ungraded child blocks
-        assert!(has_pending_variant(&[parent.clone(), variant_of(&pid)], &pid));
+        assert!(has_pending_variant(
+            &[parent.clone(), variant_of(&pid)],
+            &pid
+        ));
         // a graded child does NOT block
         let mut graded_child = variant_of(&pid);
         graded_child.metadata = json!({
@@ -2263,7 +2713,10 @@ mod tests {
             graded_proc_c("approach two here", &["deploy"], 5, 0),
             merged_node("deploy", false), // ungraded hybrid already awaiting trial
         ];
-        assert!(merge_candidates(&procs).is_empty(), "don't re-merge a niche with a pending hybrid");
+        assert!(
+            merge_candidates(&procs).is_empty(),
+            "don't re-merge a niche with a pending hybrid"
+        );
     }
 
     #[test]

@@ -207,8 +207,7 @@ pub fn write_config_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })();
     if let Err(e) = atomic {
         let _ = std::fs::remove_file(&tmp);
-        if e.kind() == std::io::ErrorKind::PermissionDenied
-            || e.to_string().contains("os error 13")
+        if e.kind() == std::io::ErrorKind::PermissionDenied || e.to_string().contains("os error 13")
         {
             return std::fs::write(path, bytes);
         }
@@ -739,7 +738,10 @@ mod tests {
         assert!(!path.exists(), "live path moved aside");
         let sidecar = dir.join("identities.toml.corrupt");
         assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), torn);
-        assert!(ids.save(&path).is_err(), "blocked save must not recreate live file");
+        assert!(
+            ids.save(&path).is_err(),
+            "blocked save must not recreate live file"
+        );
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

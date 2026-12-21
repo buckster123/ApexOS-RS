@@ -4,9 +4,9 @@
 //! cargo-fuzz target in `fuzz/` is the long-run version of the same law).
 
 use apexos_mesh_proto::{
-    chunk_blob, encode_frame, open, seal, Deframer, Error, MeshClass, MeshFrame, Payload,
-    next_provision_ctr, reserve_from_stored, PlainPacket, Psk, Reassembler, ReplayAdmit,
-    ReplayTable, ReplayWindow, MAX_REPLAY_SENDERS, MAX_WIRE_FRAME,
+    chunk_blob, encode_frame, next_provision_ctr, open, reserve_from_stored, seal, Deframer, Error,
+    MeshClass, MeshFrame, Payload, PlainPacket, Psk, Reassembler, ReplayAdmit, ReplayTable,
+    ReplayWindow, MAX_REPLAY_SENDERS, MAX_WIRE_FRAME,
 };
 
 fn psk() -> Psk {

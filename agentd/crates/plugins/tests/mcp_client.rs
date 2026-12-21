@@ -62,7 +62,10 @@ async fn handshake_and_list_tools() {
 async fn call_tool_returns_output() {
     let (client, _child) = spawn_mock().await;
     client.initialize().await.unwrap();
-    let out = client.call_tool("mock_tool", &serde_json::json!({})).await.unwrap();
+    let out = client
+        .call_tool("mock_tool", &serde_json::json!({}))
+        .await
+        .unwrap();
     assert!(out.ok);
     // content is a JSON array of {type,text} blocks
     let text = out.content[0]["text"].as_str().unwrap();
@@ -93,7 +96,10 @@ async fn cerebro_handshake_and_tool_list() {
     client.initialize().await.unwrap();
 
     let tools = client.list_tools().await.unwrap();
-    assert!(!tools.is_empty(), "expected at least one tool from CerebroCortex");
+    assert!(
+        !tools.is_empty(),
+        "expected at least one tool from CerebroCortex"
+    );
     println!("CerebroCortex tools ({}):", tools.len());
     for t in &tools {
         println!("  {}", t.name);
@@ -114,10 +120,16 @@ async fn cerebro_recall_tool_call() {
     let client = McpClient::attach(&mut child).await.unwrap();
     client.initialize().await.unwrap();
 
-    let out = client.call_tool("recall", &serde_json::json!({
-        "query": "ApexOS",
-        "limit": 1,
-    })).await.unwrap();
+    let out = client
+        .call_tool(
+            "recall",
+            &serde_json::json!({
+                "query": "ApexOS",
+                "limit": 1,
+            }),
+        )
+        .await
+        .unwrap();
 
     assert!(out.ok, "recall returned is_error=true: {:?}", out.content);
     println!("recall result: {}", out.content);

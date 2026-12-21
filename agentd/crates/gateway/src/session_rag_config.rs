@@ -79,7 +79,10 @@ pub fn env_never_delete() -> bool {
     }
 }
 
-pub fn resolve_boot(env: SessionRagConfig, persisted: Option<&SessionRagConfig>) -> SessionRagConfig {
+pub fn resolve_boot(
+    env: SessionRagConfig,
+    persisted: Option<&SessionRagConfig>,
+) -> SessionRagConfig {
     match persisted {
         Some(p) => SessionRagConfig {
             idle_gzip_days: sanitize_days(p.idle_gzip_days as u64),

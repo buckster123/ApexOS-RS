@@ -42,7 +42,11 @@ impl UsageStats {
     /// Fraction of input served from cache, 0.0–1.0. Zero when nothing has run.
     pub fn cache_hit_rate(&self) -> f64 {
         let t = self.total_input();
-        if t == 0 { 0.0 } else { self.cache_read_tokens as f64 / t as f64 }
+        if t == 0 {
+            0.0
+        } else {
+            self.cache_read_tokens as f64 / t as f64
+        }
     }
 }
 
@@ -70,14 +74,28 @@ mod tests {
 
     #[test]
     fn total_input_sums_all_three_tiers() {
-        let u = UsageStats { input_tokens: 100, cache_read_tokens: 900, cache_creation_tokens: 50, ..UsageStats::zero() };
+        let u = UsageStats {
+            input_tokens: 100,
+            cache_read_tokens: 900,
+            cache_creation_tokens: 50,
+            ..UsageStats::zero()
+        };
         assert_eq!(u.total_input(), 1050);
     }
 
     #[test]
     fn cache_hit_rate_is_read_over_total_input() {
-        let u = UsageStats { input_tokens: 100, cache_read_tokens: 900, cache_creation_tokens: 0, ..UsageStats::zero() };
+        let u = UsageStats {
+            input_tokens: 100,
+            cache_read_tokens: 900,
+            cache_creation_tokens: 0,
+            ..UsageStats::zero()
+        };
         assert!((u.cache_hit_rate() - 0.9).abs() < 1e-9);
-        assert_eq!(UsageStats::zero().cache_hit_rate(), 0.0, "no divide-by-zero on a cold daemon");
+        assert_eq!(
+            UsageStats::zero().cache_hit_rate(),
+            0.0,
+            "no divide-by-zero on a cold daemon"
+        );
     }
 }

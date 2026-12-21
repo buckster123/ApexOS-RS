@@ -16,9 +16,9 @@ pub enum PeerRole {
 impl std::fmt::Display for PeerRole {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            PeerRole::Full   => write!(f, "full"),
+            PeerRole::Full => write!(f, "full"),
             PeerRole::Sensor => write!(f, "sensor"),
-            PeerRole::Thin   => write!(f, "thin"),
+            PeerRole::Thin => write!(f, "thin"),
         }
     }
 }
@@ -26,16 +26,16 @@ impl std::fmt::Display for PeerRole {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerRecord {
     pub node_id: String,
-    pub ws_url:  String,
+    pub ws_url: String,
     #[serde(default)]
-    pub role:    PeerRole,
+    pub role: PeerRole,
     #[serde(default = "online")]
-    pub status:  String,
+    pub status: String,
     /// Outbound mesh credential — what we present when calling this peer.
     /// Minted by the peer for us during pairing. Never the node AGENTD_TOKEN
     /// (finding 6). Persisted to peers.toml (0600); redacted from the JSON API.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token:   Option<String>,
+    pub token: Option<String>,
     /// Inbound mesh credential — what this peer must present when calling us.
     /// We mint it; they store it as their outbound `token`. Distinct from
     /// `token` so a stolen outbound secret cannot impersonate us to ourselves.
@@ -47,7 +47,9 @@ pub struct PeerRecord {
     pub radio_id: Option<u16>,
 }
 
-fn online() -> String { "online".into() }
+fn online() -> String {
+    "online".into()
+}
 
 #[derive(Debug, Clone, Deserialize, Default)]
 struct PeersFile {
@@ -58,7 +60,7 @@ struct PeersFile {
 #[derive(Debug, Clone)]
 pub struct PeerRegistry {
     pub peers: Vec<PeerRecord>,
-    pub path:  PathBuf,
+    pub path: PathBuf,
 }
 
 impl PeerRegistry {
@@ -68,7 +70,10 @@ impl PeerRegistry {
             .and_then(|s| toml::from_str::<PeersFile>(&s).ok())
             .map(|f| f.peer)
             .unwrap_or_default();
-        PeerRegistry { peers, path: path.to_path_buf() }
+        PeerRegistry {
+            peers,
+            path: path.to_path_buf(),
+        }
     }
 
     pub fn contains(&self, node_id: &str) -> bool {
@@ -85,7 +90,9 @@ impl PeerRegistry {
         use subtle::ConstantTimeEq;
         let mut found = None;
         for p in &self.peers {
-            let Some(t) = p.inbound_token.as_deref() else { continue };
+            let Some(t) = p.inbound_token.as_deref() else {
+                continue;
+            };
             if t.len() == token.len() && t.as_bytes().ct_eq(token.as_bytes()).into() {
                 found = Some(p.node_id.clone());
             }
@@ -105,7 +112,12 @@ impl PeerRegistry {
     pub fn remove(&mut self, node_id: &str) -> std::io::Result<bool> {
         let before = self.peers.len();
         self.peers.retain(|p| p.node_id != node_id);
-        if self.peers.len() != before { self.save()?; Ok(true) } else { Ok(false) }
+        if self.peers.len() != before {
+            self.save()?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     pub fn set_status(&mut self, node_id: &str, status: &str) -> std::io::Result<()> {
@@ -120,7 +132,10 @@ impl PeerRegistry {
         for p in &self.peers {
             out.push_str(&format!(
                 "\n[[peer]]\nnode_id = {:?}\nws_url  = {:?}\nrole    = {:?}\nstatus  = {:?}\n",
-                p.node_id, p.ws_url, p.role.to_string(), p.status,
+                p.node_id,
+                p.ws_url,
+                p.role.to_string(),
+                p.status,
             ));
             // Secret — only written here (and to 0600 below), never to the JSON API.
             if let Some(ref tok) = p.token {
@@ -140,7 +155,8 @@ impl PeerRegistry {
         // the temp+rename then fails with EPERM (os error 13), which silently broke
         // "add peer" from the mesh UI. Mirrors write_atomic() in agentd/main.rs.
         let tmp = self.path.with_extension("toml.tmp");
-        let res = match std::fs::write(&tmp, &out).and_then(|()| std::fs::rename(&tmp, &self.path)) {
+        let res = match std::fs::write(&tmp, &out).and_then(|()| std::fs::rename(&tmp, &self.path))
+        {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 let _ = std::fs::remove_file(&tmp); // best-effort; may never have been created
@@ -172,9 +188,9 @@ impl PeerRegistry {
 
 /// One active pairing offer (one per node at a time).
 pub struct Pairing {
-    pub code:       String,
+    pub code: String,
     pub expires_at: std::time::Instant,
-    pub attempts:   u8,
+    pub attempts: u8,
 }
 
 /// Inserted on a request authenticated by a per-peer inbound mesh token.
@@ -186,8 +202,8 @@ pub struct MeshPeerAuth {
 /// In-flight redeem on the initiator — `pair/confirm` must echo this nonce
 /// (proves the remote answered at the claimed URL) before we store them.
 pub struct RedeemFlight {
-    pub peer_http:  String,
-    pub nonce:      String,
+    pub peer_http: String,
+    pub nonce: String,
     pub expires_at: std::time::Instant,
 }
 
@@ -237,8 +253,8 @@ pub fn is_node_admin_token(candidate: &str, admin: &str) -> bool {
 }
 
 /// Pairing-code lifetime and the bad-guess lockout (which invalidates the code).
-pub const PAIR_TTL_SECS:     u64 = 300;
-pub const PAIR_MAX_ATTEMPTS: u8  = 5;
+pub const PAIR_TTL_SECS: u64 = 300;
+pub const PAIR_MAX_ATTEMPTS: u8 = 5;
 
 /// A fresh 6-digit pairing code from the OS CSPRNG (/dev/urandom).
 pub fn gen_pair_code() -> String {
@@ -256,10 +272,14 @@ pub fn gen_pair_code() -> String {
 pub fn parse_avahi_output(raw: &str) -> Vec<(String, String)> {
     let mut results = Vec::new();
     for line in raw.lines() {
-        if !line.starts_with('=') { continue; }
+        if !line.starts_with('=') {
+            continue;
+        }
         // =;eth0;IPv4;ApexOS apex-kitchen;_apexos._tcp;local;apex-kitchen.local;192.168.0.201;8787;...
         let parts: Vec<&str> = line.split(';').collect();
-        if parts.len() < 9 { continue; }
+        if parts.len() < 9 {
+            continue;
+        }
         let hostname = parts[6].trim_end_matches(".local");
         let ip = parts[7];
         // The mesh is IPv4:8787 throughout (ws://{ip}:8787, no bracket handling), and
@@ -267,7 +287,9 @@ pub fn parse_avahi_output(raw: &str) -> Vec<(String, String)> {
         // link-local fe80:: address makes a malformed, unusable ws_url and shows up as
         // a duplicate "already known" row in /api/mesh/nodes — which silently hid the
         // real IPv4 row from the UI's "+ ADD".
-        if ip.contains(':') { continue; }
+        if ip.contains(':') {
+            continue;
+        }
         if !ip.is_empty() && !hostname.is_empty() {
             results.push((hostname.to_string(), ip.to_string()));
         }
@@ -306,30 +328,42 @@ pub fn federated_remember_args(
         return Err("memory.content (non-empty string) required".into());
     }
     if content.chars().count() > FED_MEMORY_MAX_CHARS {
-        return Err(format!("memory.content exceeds the {FED_MEMORY_MAX_CHARS}-char cap"));
+        return Err(format!(
+            "memory.content exceeds the {FED_MEMORY_MAX_CHARS}-char cap"
+        ));
     }
 
     // Sender tags survive (bounded + cleaned) — but any provenance-SHAPED tag
     // the sender supplied is stripped outright, so the stamp appended below is
     // always ours: a peer can't forge `from:`/`origin:` provenance.
-    let mut tags: Vec<String> = mem["tags"].as_array()
-        .map(|a| a.iter()
-            .filter_map(|t| t.as_str())
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty() && t.chars().count() <= FED_TAG_MAX_CHARS)
-            .filter(|t| t != "colony" && !t.starts_with("from:") && !t.starts_with("origin:"))
-            .take(FED_MAX_TAGS)
-            .collect())
+    let mut tags: Vec<String> = mem["tags"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| t.as_str())
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty() && t.chars().count() <= FED_TAG_MAX_CHARS)
+                .filter(|t| t != "colony" && !t.starts_with("from:") && !t.starts_with("origin:"))
+                .take(FED_MAX_TAGS)
+                .collect()
+        })
         .unwrap_or_default();
     tags.push("colony".into());
     tags.push(format!("from:{from_node}"));
-    if let Some(origin) = body["origin_memory_id"].as_str().filter(|s| !s.trim().is_empty()) {
+    if let Some(origin) = body["origin_memory_id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
         tags.push(format!("origin:{}", origin.trim()));
     }
 
     // The sender's optional "why this matters" rides as an attributed suffix.
     let mut full = content.to_string();
-    if let Some(note) = body["note"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
+    if let Some(note) = body["note"]
+        .as_str()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
         let note: String = note.chars().take(FED_NOTE_MAX_CHARS).collect();
         full.push_str(&format!("\n\n[note from {from_node}]: {note}"));
     }
@@ -346,8 +380,15 @@ pub fn federated_remember_args(
     // Type + salience are preserved when valid, else dropped (auto-classified).
     let mut memory_type = None;
     if let Some(t) = mem["memory_type"].as_str() {
-        if ["episodic", "semantic", "procedural", "affective", "prospective", "schematic"]
-            .contains(&t)
+        if [
+            "episodic",
+            "semantic",
+            "procedural",
+            "affective",
+            "prospective",
+            "schematic",
+        ]
+        .contains(&t)
         {
             args["memory_type"] = serde_json::json!(t);
             memory_type = Some(t);
@@ -377,7 +418,9 @@ const FED_HIT_SNIPPET_CHARS: usize = 300;
 /// memory_type · tags · salience · score. Pure — unit-tested; anything
 /// non-conforming in the input is skipped, and `cap` bounds the count.
 pub fn federated_recall_hits(recall_out: &serde_json::Value, cap: usize) -> Vec<serde_json::Value> {
-    let Some(arr) = recall_out.as_array() else { return Vec::new() };
+    let Some(arr) = recall_out.as_array() else {
+        return Vec::new();
+    };
     arr.iter()
         .filter_map(|entry| {
             let mem = entry.get("memory")?;
@@ -421,7 +464,10 @@ mod tests {
                    =;eth0;IPv4;ApexOS apex-kitchen;_apexos._tcp;local;apex-kitchen.local;192.168.0.201;8787;\n";
         let nodes = parse_avahi_output(raw);
         assert_eq!(nodes.len(), 1, "IPv6 line must be skipped");
-        assert_eq!(nodes[0], ("apex-kitchen".to_string(), "192.168.0.201".to_string()));
+        assert_eq!(
+            nodes[0],
+            ("apex-kitchen".to_string(), "192.168.0.201".to_string())
+        );
     }
 
     // The real "add peer fails" bug: /etc/agentd is root-owned, so the temp+rename
@@ -433,16 +479,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("apexrs-peers-ro-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("peers.toml");
-        std::fs::write(&path, "# seed\n").unwrap();         // pre-existing writable file
+        std::fs::write(&path, "# seed\n").unwrap(); // pre-existing writable file
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap(); // read-only dir
 
-        let mut reg = PeerRegistry { peers: vec![], path: path.clone() };
+        let mut reg = PeerRegistry {
+            peers: vec![],
+            path: path.clone(),
+        };
         let res = reg.add(PeerRecord {
             node_id: "apex-garage".into(),
-            ws_url:  "ws://192.168.0.201:8787".into(),
-            role:    PeerRole::Full,
-            status:  "online".into(),
-            token:   None,
+            ws_url: "ws://192.168.0.201:8787".into(),
+            role: PeerRole::Full,
+            status: "online".into(),
+            token: None,
             inbound_token: None,
             radio_id: None,
         });
@@ -450,8 +499,14 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap(); // restore for cleanup
         res.expect("add() must fall back to an in-place write when the dir is read-only");
         let written = std::fs::read_to_string(&path).unwrap();
-        assert!(written.contains("apex-garage"), "peer should be persisted in place");
-        assert!(!path.with_extension("toml.tmp").exists(), "temp file must not linger");
+        assert!(
+            written.contains("apex-garage"),
+            "peer should be persisted in place"
+        );
+        assert!(
+            !path.with_extension("toml.tmp").exists(),
+            "temp file must not linger"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -464,27 +519,44 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("peers.toml");
 
-        let mut reg = PeerRegistry { peers: vec![], path: path.clone() };
+        let mut reg = PeerRegistry {
+            peers: vec![],
+            path: path.clone(),
+        };
         let inbound = "aa".repeat(32);
         reg.add(PeerRecord {
             node_id: "ApexOS-RS".into(),
-            ws_url:  "ws://192.168.0.158:8787".into(),
-            role:    PeerRole::Full,
-            status:  "online".into(),
-            token:   Some("deadbeef-secret".into()),
+            ws_url: "ws://192.168.0.158:8787".into(),
+            role: PeerRole::Full,
+            status: "online".into(),
+            token: Some("deadbeef-secret".into()),
             inbound_token: Some(inbound.clone()),
             radio_id: Some(7),
-        }).unwrap();
+        })
+        .unwrap();
 
         let loaded = PeerRegistry::load(&path);
         assert_eq!(loaded.peers.len(), 1);
-        assert_eq!(loaded.peers[0].token.as_deref(), Some("deadbeef-secret"),
-                   "token must round-trip through peers.toml");
-        assert_eq!(loaded.peers[0].inbound_token.as_deref(), Some(inbound.as_str()),
-                   "inbound_token must round-trip");
-        assert_eq!(loaded.peer_id_for_inbound_token(&inbound).as_deref(), Some("ApexOS-RS"));
+        assert_eq!(
+            loaded.peers[0].token.as_deref(),
+            Some("deadbeef-secret"),
+            "token must round-trip through peers.toml"
+        );
+        assert_eq!(
+            loaded.peers[0].inbound_token.as_deref(),
+            Some(inbound.as_str()),
+            "inbound_token must round-trip"
+        );
+        assert_eq!(
+            loaded.peer_id_for_inbound_token(&inbound).as_deref(),
+            Some("ApexOS-RS")
+        );
         assert_eq!(loaded.peer_id_for_inbound_token("nope"), None);
-        assert_eq!(loaded.peers[0].radio_id, Some(7), "radio_id must round-trip");
+        assert_eq!(
+            loaded.peers[0].radio_id,
+            Some(7),
+            "radio_id must round-trip"
+        );
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "peers.toml holds secrets — must be owner-only");
@@ -494,9 +566,18 @@ mod tests {
 
     #[test]
     fn mesh_http_base_accepts_ws_and_rejects_garbage() {
-        assert_eq!(mesh_http_base("ws://192.168.0.9:8787"), Some("http://192.168.0.9:8787".into()));
-        assert_eq!(mesh_http_base("wss://n.example:443/"), Some("https://n.example:443".into()));
-        assert_eq!(mesh_http_base("http://192.168.0.9:8787"), Some("http://192.168.0.9:8787".into()));
+        assert_eq!(
+            mesh_http_base("ws://192.168.0.9:8787"),
+            Some("http://192.168.0.9:8787".into())
+        );
+        assert_eq!(
+            mesh_http_base("wss://n.example:443/"),
+            Some("https://n.example:443".into())
+        );
+        assert_eq!(
+            mesh_http_base("http://192.168.0.9:8787"),
+            Some("http://192.168.0.9:8787".into())
+        );
         assert_eq!(mesh_http_base("file:///etc/passwd"), None);
         assert_eq!(mesh_http_base("ws://user:pass@evil"), None);
         assert_eq!(mesh_http_base(""), None);
@@ -519,7 +600,10 @@ mod tests {
         for _ in 0..50 {
             let c = gen_pair_code();
             assert_eq!(c.len(), 6, "code {c:?} must be 6 chars");
-            assert!(c.chars().all(|ch| ch.is_ascii_digit()), "code {c:?} must be all digits");
+            assert!(
+                c.chars().all(|ch| ch.is_ascii_digit()),
+                "code {c:?} must be all digits"
+            );
         }
     }
 
@@ -538,13 +622,28 @@ mod tests {
         });
         let (args, preview) = federated_remember_args("apex1", "APEX", &body).unwrap();
         assert_eq!(args["agent_id"], "APEX");
-        assert_eq!(args["visibility"], "private", "SA-3: import is receiver-stamped private");
+        assert_eq!(
+            args["visibility"], "private",
+            "SA-3: import is receiver-stamped private"
+        );
         assert_eq!(args["memory_type"], "semantic");
         assert_eq!(args["salience"], 0.8);
-        let tags: Vec<&str> = args["tags"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
-        assert!(tags.contains(&"sensors") && tags.contains(&"bme688"), "sender tags survive");
-        assert!(tags.contains(&"colony") && tags.contains(&"from:apex1") && tags.contains(&"origin:mem_abc"),
-            "provenance stamped: {tags:?}");
+        let tags: Vec<&str> = args["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap())
+            .collect();
+        assert!(
+            tags.contains(&"sensors") && tags.contains(&"bme688"),
+            "sender tags survive"
+        );
+        assert!(
+            tags.contains(&"colony")
+                && tags.contains(&"from:apex1")
+                && tags.contains(&"origin:mem_abc"),
+            "provenance stamped: {tags:?}"
+        );
         assert!(preview.starts_with("BME688"));
     }
 
@@ -558,11 +657,23 @@ mod tests {
             },
         });
         let (args, _) = federated_remember_args("apex2", "APEX", &body).unwrap();
-        let tags: Vec<&str> = args["tags"].as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+        let tags: Vec<&str> = args["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap())
+            .collect();
         assert!(tags.contains(&"from:apex2"), "our stamp present");
         assert!(!tags.contains(&"from:apex1"), "forged from: stripped");
-        assert!(!tags.contains(&"origin:mem_fake"), "forged origin: stripped");
-        assert_eq!(tags.iter().filter(|t| **t == "colony").count(), 1, "single colony tag");
+        assert!(
+            !tags.contains(&"origin:mem_fake"),
+            "forged origin: stripped"
+        );
+        assert_eq!(
+            tags.iter().filter(|t| **t == "colony").count(),
+            1,
+            "single colony tag"
+        );
         assert!(tags.contains(&"real-tag"));
     }
 
@@ -577,14 +688,20 @@ mod tests {
         let odd = serde_json::json!({"memory": {
             "content": "c", "memory_type": "not-a-type", "salience": 7.5 }});
         let (args, _) = federated_remember_args("a", "APEX", &odd).unwrap();
-        assert!(args["memory_type"].is_null(), "bad type dropped (auto-classify)");
+        assert!(
+            args["memory_type"].is_null(),
+            "bad type dropped (auto-classify)"
+        );
         assert_eq!(args["salience"], 1.0, "salience clamped");
         // The note rides as an attributed suffix.
         let noted = serde_json::json!({
             "from": "apex1", "note": "calibration context for your sensor work",
             "memory": {"content": "c"}});
         let (args, _) = federated_remember_args("apex1", "APEX", &noted).unwrap();
-        assert!(args["content"].as_str().unwrap().contains("[note from apex1]: calibration"));
+        assert!(args["content"]
+            .as_str()
+            .unwrap()
+            .contains("[note from apex1]: calibration"));
     }
 
     #[test]
@@ -598,14 +715,20 @@ mod tests {
         });
         let (args, _) = federated_remember_args("apex3", "APEX", &proc).unwrap();
         assert_eq!(args["memory_type"], "procedural");
-        assert!(args["salience"].is_null(), "sender fitness dropped — re-earned locally");
+        assert!(
+            args["salience"].is_null(),
+            "sender fitness dropped — re-earned locally"
+        );
 
         let sem = serde_json::json!({
             "from": "apex3",
             "memory": { "content": "c", "memory_type": "semantic", "salience": 0.95 },
         });
         let (args, _) = federated_remember_args("apex3", "APEX", &sem).unwrap();
-        assert_eq!(args["salience"], 0.95, "non-procedures keep sender salience");
+        assert_eq!(
+            args["salience"], 0.95,
+            "non-procedures keep sender salience"
+        );
     }
 
     #[test]
@@ -644,7 +767,11 @@ mod tests {
         let hits = federated_recall_hits(&recall_out, 2);
         assert_eq!(hits.len(), 2, "cap applied");
         assert_eq!(hits[0]["memory_id"], "mem_1");
-        assert_eq!(hits[0]["snippet"].as_str().unwrap().chars().count(), 300, "snippet bounded");
+        assert_eq!(
+            hits[0]["snippet"].as_str().unwrap().chars().count(),
+            300,
+            "snippet bounded"
+        );
         assert_eq!(hits[0]["score"], 0.83);
         assert_eq!(hits[1]["memory_id"], "mem_2");
         assert_eq!(hits[1]["snippet"], "short one");

@@ -25,7 +25,10 @@ fn record_outcome_ledger(node: &mut MemoryNode, success: bool) {
     if !node.metadata.is_object() {
         node.metadata = json!({});
     }
-    let map = node.metadata.as_object_mut().expect("metadata is an object");
+    let map = node
+        .metadata
+        .as_object_mut()
+        .expect("metadata is an object");
     let outcomes = map
         .entry("outcomes")
         .or_insert_with(|| json!({ "successes": 0, "failures": 0 }));
@@ -73,8 +76,8 @@ pub async fn dispatch_tool(msg: Value, brain: Arc<CerebroCortex>) -> Value {
     // panic mid-write leaves the store usable for the next call.)
     let handle = tokio::spawn(async move {
         let params = &msg["params"];
-        let name   = params["name"].as_str().unwrap_or("").to_string();
-        let args   = params["arguments"].clone();
+        let name = params["name"].as_str().unwrap_or("").to_string();
+        let args = params["arguments"].clone();
         let result = route(&name, &args, Arc::clone(&brain)).await;
         // Self-history write (colony C3): the audit read tools shipped with the
         // port but NOTHING ever called log_audit_event — query_audit was empty
@@ -82,11 +85,16 @@ pub async fn dispatch_tool(msg: Value, brain: Arc<CerebroCortex>) -> Value {
         // successful mutating tool call now leaves one row. Best-effort: an
         // audit failure never fails the call it records.
         if let (Ok(v), Some(action)) = (&result, audit_action(&name, &args)) {
-            let agent   = args["agent_id"].as_str().filter(|s| !s.is_empty());
-            let mid     = audit_memory_id(&args, v);
+            let agent = args["agent_id"].as_str().filter(|s| !s.is_empty());
+            let mid = audit_memory_id(&args, v);
             let details = audit_details(&args);
-            if let Err(e) = brain.storage.read().await.sqlite
-                .log_audit_event(agent, action, mid.as_deref(), details.as_deref()).await
+            if let Err(e) = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .log_audit_event(agent, action, mid.as_deref(), details.as_deref())
+                .await
             {
                 tracing::warn!("audit write failed for {name}: {e}");
             }
@@ -129,17 +137,40 @@ pub async fn dispatch_tool(msg: Value, brain: Arc<CerebroCortex>) -> Value {
 /// remembers; `dream_run` is the one background mutation and very much belongs.
 fn audit_action(name: &str, args: &Value) -> Option<&'static str> {
     const MUTATING: &[&str] = &[
-        "remember", "memory_store", "store_procedure", "store_intention",
-        "resolve_intention", "session_save", "update_memory", "delete_memory",
-        "restore_memory", "restore_version", "purge_memory", "purge_all_deleted",
-        "bulk_delete", "share_memory", "associate", "create_schema",
-        "episode_start", "episode_add_step", "episode_end",
-        "record_procedure_outcome", "merge_tags", "rename_tag", "delete_tag",
-        "prune_thread", "ingest_file", "register_agent", "send_message",
+        "remember",
+        "memory_store",
+        "store_procedure",
+        "store_intention",
+        "resolve_intention",
+        "session_save",
+        "update_memory",
+        "delete_memory",
+        "restore_memory",
+        "restore_version",
+        "purge_memory",
+        "purge_all_deleted",
+        "bulk_delete",
+        "share_memory",
+        "associate",
+        "create_schema",
+        "episode_start",
+        "episode_add_step",
+        "episode_end",
+        "record_procedure_outcome",
+        "merge_tags",
+        "rename_tag",
+        "delete_tag",
+        "prune_thread",
+        "ingest_file",
+        "register_agent",
+        "send_message",
         "dream_run",
     ];
     if name == "describe_image" {
-        return args["remember"].as_bool().unwrap_or(false).then_some("describe_image");
+        return args["remember"]
+            .as_bool()
+            .unwrap_or(false)
+            .then_some("describe_image");
     }
     MUTATING.iter().find(|m| **m == name).copied()
 }
@@ -164,7 +195,8 @@ fn audit_memory_id(args: &Value, result: &Value) -> Option<String> {
 /// Compact context for an audit row: a content/query preview, capped hard —
 /// the audit log is a timeline, not a second content store.
 fn audit_details(args: &Value) -> Option<String> {
-    let src = args["content"].as_str()
+    let src = args["content"]
+        .as_str()
         .or_else(|| args["session_summary"].as_str())
         .or_else(|| args["description"].as_str())?;
     let mut s: String = src.chars().take(120).collect();
@@ -306,14 +338,20 @@ fn wire_time(t: &chrono::DateTime<chrono::Utc>) -> String {
 async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::Result<Value> {
     match name {
         "remember" => {
-            let content = args["content"].as_str()
-                .ok_or_else(|| anyhow::anyhow!("content is required"))?.to_string();
+            let content = args["content"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("content is required"))?
+                .to_string();
             let memory_type: Option<MemoryType> =
                 serde_json::from_value(args["memory_type"].clone()).ok();
             let tag_vec = coerce_str_list(&args["tags"]);
-            let tags = if tag_vec.is_empty() { None } else { Some(tag_vec) };
+            let tags = if tag_vec.is_empty() {
+                None
+            } else {
+                Some(tag_vec)
+            };
             let salience = args["salience"].as_f64().map(|f| f as f32);
-            let scope      = agent_scope(args);
+            let scope = agent_scope(args);
             let visibility = parse_visibility(args)?;
             let node = brain
                 .remember_with_visibility(content, memory_type, tags, salience, scope, visibility)
@@ -322,9 +360,10 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         }
 
         "recall" => {
-            let query = args["query"].as_str()
+            let query = args["query"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-            let k     = args["top_k"].as_u64().unwrap_or(10) as usize;
+            let k = args["top_k"].as_u64().unwrap_or(10) as usize;
             // visibility:"shared" → the federation scope: ONLY shared memories
             // (narrower than any agent scope — private never matches, and
             // private nodes don't even influence the spread). Used by a node
@@ -336,60 +375,87 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 agent_scope(args)
             };
             let results = brain.recall(query, k, scope).await?;
-            let out: Vec<Value> = results.into_iter()
+            let out: Vec<Value> = results
+                .into_iter()
                 .map(|(node, score)| json!({ "memory": wire_node(&node), "score": round3(score) }))
                 .collect();
             Ok(json!(out))
         }
 
         "associate" => {
-            let src = args["source_id"].as_str()
-                .ok_or_else(|| anyhow::anyhow!("source_id is required"))?.to_string();
-            let tgt = args["target_id"].as_str()
-                .ok_or_else(|| anyhow::anyhow!("target_id is required"))?.to_string();
+            let src = args["source_id"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("source_id is required"))?
+                .to_string();
+            let tgt = args["target_id"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("target_id is required"))?
+                .to_string();
             let link_type: LinkType =
                 serde_json::from_value(args["link_type"].clone()).unwrap_or(LinkType::Semantic);
             let weight = args["weight"].as_f64().unwrap_or(0.5) as f32;
             let link = AssociativeLink::new(
-                MemoryId(src.clone()), MemoryId(tgt.clone()), link_type, weight,
+                MemoryId(src.clone()),
+                MemoryId(tgt.clone()),
+                link_type,
+                weight,
             );
             brain.associate(MemoryId(src), MemoryId(tgt), link).await?;
             Ok(json!({ "status": "ok" }))
         }
 
         "get_memory" => {
-            let id = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
             let scope = agent_scope(args);
-            let node  = brain.storage.read().await
-                .sqlite.get_memory(&MemoryId(id.to_string()), &scope).await?;
+            let node = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_memory(&MemoryId(id.to_string()), &scope)
+                .await?;
             match node {
                 Some(n) => Ok(wire_node(&n)),
-                None    => Err(anyhow::anyhow!("memory not found: {id}")),
+                None => Err(anyhow::anyhow!("memory not found: {id}")),
             }
         }
 
         "delete_memory" => {
-            let id = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
             let scope = agent_scope(args);
-            let deleted = brain.storage.write().await
-                .delete_memory(&MemoryId(id.to_string()), &scope).await?;
+            let deleted = brain
+                .storage
+                .write()
+                .await
+                .delete_memory(&MemoryId(id.to_string()), &scope)
+                .await?;
             Ok(json!({ "deleted": deleted }))
         }
 
         "update_memory" => {
-            let id = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
             let scope = agent_scope(args);
             let storage = brain.storage.read().await;
-            let mut node = storage.sqlite.get_memory(&MemoryId(id.to_string()), &scope).await?
+            let mut node = storage
+                .sqlite
+                .get_memory(&MemoryId(id.to_string()), &scope)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("memory not found: {id}"))?;
             drop(storage);
 
             let content_changed = args["content"].as_str().is_some();
-            if let Some(c) = args["content"].as_str()  { node.content = c.to_string(); }
-            if let Some(s) = args["salience"].as_f64()  { node.salience = s as f32; }
+            if let Some(c) = args["content"].as_str() {
+                node.content = c.to_string();
+            }
+            if let Some(s) = args["salience"].as_f64() {
+                node.salience = s as f32;
+            }
             if !args["tags"].is_null() {
                 node.tags = coerce_str_list(&args["tags"]);
             }
@@ -414,8 +480,8 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             if let Some(v) = args["visibility"].as_str() {
                 let vis = match v.to_lowercase().as_str() {
                     "private" => Visibility::Private,
-                    "shared"  => Visibility::Shared,
-                    "thread"  => Visibility::Thread,
+                    "shared" => Visibility::Shared,
+                    "thread" => Visibility::Thread,
                     other => anyhow::bail!("unknown visibility '{other}' (private|shared|thread)"),
                 };
                 if vis == Visibility::Private && node.agent_id.is_none() {
@@ -430,13 +496,15 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let storage = brain.storage.read().await;
             // Content edits snapshot the prior row into memory_versions inside
             // the store (R-04) — the editor identity is the caller's scope.
-            storage.sqlite.update_memory_noted(
-                &node,
-                scope.agent_id.as_ref().map(|a| a.0.as_str()),
-                None,
-            ).await?;
+            storage
+                .sqlite
+                .update_memory_noted(&node, scope.agent_id.as_ref().map(|a| a.0.as_str()), None)
+                .await?;
             if content_changed {
-                storage.vector.embed_and_store(&node.id, &node.content).await?;
+                storage
+                    .vector
+                    .embed_and_store(&node.id, &node.content)
+                    .await?;
             }
             Ok(wire_node(&node))
         }
@@ -444,8 +512,10 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // Aliases — same underlying logic, different param names
         "memory_store" | "memory_search" => {
             if name == "memory_store" {
-                let content = args["content"].as_str()
-                    .ok_or_else(|| anyhow::anyhow!("content is required"))?.to_string();
+                let content = args["content"]
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("content is required"))?
+                    .to_string();
                 // TRUE alias of `remember`: honor memory_type / tags / salience.
                 // This dispatch used to drop them (None, None, None) while the schema
                 // documented them — the cause of the colony's C1 "evolution residue"
@@ -455,18 +525,30 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 let memory_type: Option<MemoryType> =
                     serde_json::from_value(args["memory_type"].clone()).ok();
                 let tag_vec = coerce_str_list(&args["tags"]);
-                let tags = if tag_vec.is_empty() { None } else { Some(tag_vec) };
+                let tags = if tag_vec.is_empty() {
+                    None
+                } else {
+                    Some(tag_vec)
+                };
                 let salience = args["salience"].as_f64().map(|f| f as f32);
-                let scope      = agent_scope(args);
+                let scope = agent_scope(args);
                 let visibility = parse_visibility(args)?;
                 let node = brain
-                    .remember_with_visibility(content, memory_type, tags, salience, scope, visibility)
+                    .remember_with_visibility(
+                        content,
+                        memory_type,
+                        tags,
+                        salience,
+                        scope,
+                        visibility,
+                    )
                     .await?;
                 Ok(wire_node(&node))
             } else {
-                let query = args["query"].as_str()
+                let query = args["query"]
+                    .as_str()
                     .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-                let k     = args["top_k"].as_u64().unwrap_or(10) as usize;
+                let k = args["top_k"].as_u64().unwrap_or(10) as usize;
                 let scope = agent_scope(args);
                 let results = brain.recall(query, k, scope).await?;
                 let out: Vec<Value> = results.into_iter()
@@ -477,44 +559,59 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         }
 
         "memory_neighbors" => {
-            let id    = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
             let scope = agent_scope(args);
             brain.refresh_graph_if_stale().await?; // CB-003: see the other front-end's links
             let storage = brain.storage.read().await;
-            let neighbor_ids: Vec<MemoryId> = storage.graph
+            let neighbor_ids: Vec<MemoryId> = storage
+                .graph
                 .neighbors(&MemoryId(id.to_string()))
-                .into_iter().cloned().collect();
-            let nodes = storage.sqlite.get_memories_by_ids(&neighbor_ids, &scope).await?;
+                .into_iter()
+                .cloned()
+                .collect();
+            let nodes = storage
+                .sqlite
+                .get_memories_by_ids(&neighbor_ids, &scope)
+                .await?;
             Ok(wire_nodes(&nodes))
         }
 
         "find_path" => {
-            let src = args["source_id"].as_str()
+            let src = args["source_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("source_id is required"))?;
-            let tgt = args["target_id"].as_str()
+            let tgt = args["target_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("target_id is required"))?;
             brain.refresh_graph_if_stale().await?; // CB-003
             let storage = brain.storage.read().await;
             let path = brain.association.find_path(
-                &storage.graph, &MemoryId(src.to_string()), &MemoryId(tgt.to_string()),
+                &storage.graph,
+                &MemoryId(src.to_string()),
+                &MemoryId(tgt.to_string()),
             );
             match path {
                 Some(ids) => Ok(json!({ "found": true, "path": ids })),
-                None      => Ok(json!({ "found": false, "path": [] })),
+                None => Ok(json!({ "found": false, "path": [] })),
             }
         }
 
         "common_neighbors" => {
-            let a = args["memory_id_a"].as_str()
+            let a = args["memory_id_a"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id_a is required"))?;
-            let b = args["memory_id_b"].as_str()
+            let b = args["memory_id_b"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id_b is required"))?;
-            let scope   = agent_scope(args);
+            let scope = agent_scope(args);
             brain.refresh_graph_if_stale().await?; // CB-003
             let storage = brain.storage.read().await;
-            let common  = brain.association.get_common_neighbors(
-                &storage.graph, &MemoryId(a.to_string()), &MemoryId(b.to_string()),
+            let common = brain.association.get_common_neighbors(
+                &storage.graph,
+                &MemoryId(a.to_string()),
+                &MemoryId(b.to_string()),
             );
             let ids: Vec<MemoryId> = common;
             let nodes = storage.sqlite.get_memories_by_ids(&ids, &scope).await?;
@@ -538,13 +635,14 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // ------------------------------------------------------------------ //
         // Session save / recall (FORGE-critical: tag-convention over episodic)
         // ------------------------------------------------------------------ //
-
         "session_save" => {
-            let content = args["content"].as_str()
-                .ok_or_else(|| anyhow::anyhow!("content is required"))?.to_string();
-            let priority     = normalize_priority(args["priority"].as_str().unwrap_or("MEDIUM"));
+            let content = args["content"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("content is required"))?
+                .to_string();
+            let priority = normalize_priority(args["priority"].as_str().unwrap_or("MEDIUM"));
             let session_type = args["session_type"].as_str().unwrap_or("general");
-            let scope        = agent_scope(args);
+            let scope = agent_scope(args);
             let mut tags = vec![
                 "session_note".to_string(),
                 format!("priority:{priority}"),
@@ -553,33 +651,41 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             if let Some(aid) = args["agent_id"].as_str().filter(|s| !s.is_empty()) {
                 tags.push(format!("agent:{aid}"));
             }
-            let node = brain.remember(
-                content,
-                Some(MemoryType::Episodic),
-                Some(tags),
-                args["salience"].as_f64().map(|f| f as f32),
-                scope,
-            ).await?;
+            let node = brain
+                .remember(
+                    content,
+                    Some(MemoryType::Episodic),
+                    Some(tags),
+                    args["salience"].as_f64().map(|f| f as f32),
+                    scope,
+                )
+                .await?;
             Ok(wire_node(&node))
         }
 
         "session_recall" => {
-            let query  = args["query"].as_str()
+            let query = args["query"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("query is required"))?;
-            let k               = args["top_k"].as_u64().unwrap_or(10) as usize;
+            let k = args["top_k"].as_u64().unwrap_or(10) as usize;
             let priority_filter = args["priority"].as_str();
-            let type_filter     = args["session_type"].as_str();
-            let scope           = agent_scope(args);
+            let type_filter = args["session_type"].as_str();
+            let scope = agent_scope(args);
             // Over-fetch so filtering doesn't deplete results
             let results = brain.recall(query, k * 5, scope).await?;
-            let out: Vec<Value> = results.into_iter()
+            let out: Vec<Value> = results
+                .into_iter()
                 .filter(|(n, _)| n.tags.iter().any(|t| t == "session_note"))
-                .filter(|(n, _)| priority_filter.is_none_or(|p| {
-                    let want = format!("priority:{}", normalize_priority(p));
-                    n.tags.iter().any(|t| t == &want)
-                }))
-                .filter(|(n, _)| type_filter.is_none_or(|st|
-                    n.tags.iter().any(|t| t == &format!("session_type:{st}"))))
+                .filter(|(n, _)| {
+                    priority_filter.is_none_or(|p| {
+                        let want = format!("priority:{}", normalize_priority(p));
+                        n.tags.iter().any(|t| t == &want)
+                    })
+                })
+                .filter(|(n, _)| {
+                    type_filter
+                        .is_none_or(|st| n.tags.iter().any(|t| t == &format!("session_type:{st}")))
+                })
                 .take(k)
                 .map(|(node, score)| json!({ "memory": wire_node(&node), "score": round3(score) }))
                 .collect();
@@ -589,62 +695,94 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // ------------------------------------------------------------------ //
         // CRUD — deleted-memory lifecycle
         // ------------------------------------------------------------------ //
-
         "list_deleted" => {
             let scope = agent_scope(args);
             let limit = args["limit"].as_u64().unwrap_or(50) as usize;
-            let nodes = brain.storage.read().await
-                .sqlite.list_deleted_memories(&scope, limit).await?;
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_deleted_memories(&scope, limit)
+                .await?;
             Ok(wire_nodes(&nodes))
         }
 
         "restore_memory" => {
-            let id = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
             let scope = agent_scope(args);
-            let restored = brain.storage.write().await
-                .restore_memory(&MemoryId(id.to_string()), &scope).await?;
+            let restored = brain
+                .storage
+                .write()
+                .await
+                .restore_memory(&MemoryId(id.to_string()), &scope)
+                .await?;
             Ok(json!({ "restored": restored }))
         }
 
         "purge_memory" => {
-            let id = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
             let scope = agent_scope(args);
-            let purged = brain.storage.write().await
-                .purge_memory(&MemoryId(id.to_string()), &scope).await?;
+            let purged = brain
+                .storage
+                .write()
+                .await
+                .purge_memory(&MemoryId(id.to_string()), &scope)
+                .await?;
             Ok(json!({ "purged": purged }))
         }
 
         "purge_all_deleted" => {
             let scope = agent_scope(args);
-            let count = brain.storage.read().await
-                .sqlite.purge_all_deleted(&scope).await?;
+            let count = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .purge_all_deleted(&scope)
+                .await?;
             Ok(json!({ "purged_count": count }))
         }
 
         "bulk_delete" => {
-            let ids: Vec<MemoryId> = args["memory_ids"].as_array()
+            let ids: Vec<MemoryId> = args["memory_ids"]
+                .as_array()
                 .ok_or_else(|| anyhow::anyhow!("memory_ids (array) is required"))?
                 .iter()
                 .filter_map(|v| v.as_str().map(|s| MemoryId(s.to_string())))
                 .collect();
             let scope = agent_scope(args);
-            let count = brain.storage.write().await
-                .bulk_delete(&ids, &scope).await?;
+            let count = brain
+                .storage
+                .write()
+                .await
+                .bulk_delete(&ids, &scope)
+                .await?;
             Ok(json!({ "deleted_count": count }))
         }
 
         "export_memories" => {
-            let scope       = agent_scope(args);
+            let scope = agent_scope(args);
             let memory_type = serde_json::from_value(args["memory_type"].clone()).ok();
-            let limit       = args["limit"].as_u64().unwrap_or(1000) as usize;
-            let nodes = brain.storage.read().await
-                .sqlite.list_memories_scoped(&scope, &ListFilter {
-                    memory_type,
-                    limit,
-                    ..Default::default()
-                }).await?;
+            let limit = args["limit"].as_u64().unwrap_or(1000) as usize;
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_memories_scoped(
+                    &scope,
+                    &ListFilter {
+                        memory_type,
+                        limit,
+                        ..Default::default()
+                    },
+                )
+                .await?;
             // Deliberately RAW (not wire_node): export is a backup — a re-import
             // must not lose access_times/strength/precision.
             Ok(serde_json::to_value(&nodes)?)
@@ -653,17 +791,27 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // ------------------------------------------------------------------ //
         // Agent registry
         // ------------------------------------------------------------------ //
-
         "register_agent" => {
-            let id = args["agent_id"].as_str()
+            let id = args["agent_id"]
+                .as_str()
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
-            let name = args["name"].as_str()
+            let name = args["name"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("name is required"))?;
             let description = args["description"].as_str();
-            let metadata = if args["metadata"].is_null() { json!(null) } else { args["metadata"].clone() };
-            brain.storage.read().await
-                .sqlite.register_agent(&id, name, description, &metadata).await?;
+            let metadata = if args["metadata"].is_null() {
+                json!(null)
+            } else {
+                args["metadata"].clone()
+            };
+            brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .register_agent(&id, name, description, &metadata)
+                .await?;
             Ok(json!({ "agent_id": id, "status": "registered" }))
         }
 
@@ -673,87 +821,130 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         }
 
         "share_memory" => {
-            let id      = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
-            let target  = args["target_agent_id"].as_str();
+            let target = args["target_agent_id"].as_str();
             let scope = agent_scope(args);
-            let updated = brain.storage.read().await
-                .sqlite.share_memory(&MemoryId(id.to_string()), target, &scope).await?;
+            let updated = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .share_memory(&MemoryId(id.to_string()), target, &scope)
+                .await?;
             Ok(json!({ "updated": updated }))
         }
 
         // ------------------------------------------------------------------ //
         // Messaging (tag-routed: "to:{agent}", "from:{agent}")
         // ------------------------------------------------------------------ //
-
         "send_message" => {
-            let content  = args["content"].as_str()
-                .ok_or_else(|| anyhow::anyhow!("content is required"))?.to_string();
-            let to_agent = args["to_agent_id"].as_str()
+            let content = args["content"]
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("content is required"))?
+                .to_string();
+            let to_agent = args["to_agent_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("to_agent_id is required"))?;
             // SA-5: sender is the stamped caller only. `from_agent_id` is a
             // model-visible alias and is not honored.
             let from_agent = message_sender(args)?;
             let thread_id = args["thread_id"].as_str().map(str::to_string);
-            let scope     = agent_scope(args);
+            let scope = agent_scope(args);
             let tags = vec![
                 "message".to_string(),
                 format!("to:{to_agent}"),
                 format!("from:{from_agent}"),
             ];
-            let mut node = brain.remember(
-                content, Some(MemoryType::Affective), Some(tags), None, scope,
-            ).await?;
+            let mut node = brain
+                .remember(
+                    content,
+                    Some(MemoryType::Affective),
+                    Some(tags),
+                    None,
+                    scope,
+                )
+                .await?;
             if let Some(tid) = thread_id {
                 node.thread_id = Some(tid);
-                brain.storage.read().await.sqlite.update_memory(&node).await?;
+                brain
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .update_memory(&node)
+                    .await?;
             }
             Ok(wire_node(&node))
         }
 
         "check_inbox" => {
-            let agent_id = args["agent_id"].as_str()
+            let agent_id = args["agent_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("agent_id is required"))?;
             let limit = args["limit"].as_u64().unwrap_or(20) as usize;
-            let nodes = brain.storage.read().await
-                .sqlite.check_inbox(agent_id, &VisibilityScope::global(), limit).await?;
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .check_inbox(agent_id, &VisibilityScope::global(), limit)
+                .await?;
             Ok(wire_nodes(&nodes))
         }
 
         // ------------------------------------------------------------------ //
         // Thread operations
         // ------------------------------------------------------------------ //
-
         "list_threads" => {
-            let scope   = agent_scope(args);
-            let threads = brain.storage.read().await.sqlite.list_threads(&scope).await?;
+            let scope = agent_scope(args);
+            let threads = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_threads(&scope)
+                .await?;
             Ok(json!(threads))
         }
 
         "get_thread_memories" => {
-            let thread_id = args["thread_id"].as_str()
+            let thread_id = args["thread_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("thread_id is required"))?;
             let scope = agent_scope(args);
-            let nodes = brain.storage.read().await
-                .sqlite.get_thread_memories(thread_id, &scope).await?;
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_thread_memories(thread_id, &scope)
+                .await?;
             Ok(wire_nodes(&nodes))
         }
 
         "prune_thread" => {
-            let thread_id = args["thread_id"].as_str()
+            let thread_id = args["thread_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("thread_id is required"))?;
             let scope = agent_scope(args);
-            let count = brain.storage.read().await.sqlite.prune_thread(thread_id, &scope).await?;
+            let count = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .prune_thread(thread_id, &scope)
+                .await?;
             Ok(json!({ "pruned_count": count }))
         }
 
         // ------------------------------------------------------------------ //
         // Tag operations
         // ------------------------------------------------------------------ //
-
         "list_tags" => {
             let scope = agent_scope(args);
-            let tags  = brain.storage.read().await.sqlite.list_tags(&scope).await?;
+            let tags = brain.storage.read().await.sqlite.list_tags(&scope).await?;
             Ok(json!(tags))
         }
 
@@ -764,74 +955,121 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             }
             let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 200) as usize;
             let scope = agent_scope(args);
-            let nodes = brain.storage.read().await.sqlite
-                .find_by_tags(&scope, &tags, limit).await?;
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .find_by_tags(&scope, &tags, limit)
+                .await?;
             Ok(wire_summaries(&nodes))
         }
 
         "delete_tag" => {
-            let tag   = args["tag"].as_str()
+            let tag = args["tag"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("tag is required"))?;
             let scope = agent_scope(args);
-            let count = brain.storage.read().await
-                .sqlite.delete_tag_everywhere(tag, &scope).await?;
+            let count = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .delete_tag_everywhere(tag, &scope)
+                .await?;
             Ok(json!({ "updated_memories": count }))
         }
 
         "rename_tag" => {
-            let old_tag = args["old_tag"].as_str()
+            let old_tag = args["old_tag"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("old_tag is required"))?;
-            let new_tag = args["new_tag"].as_str()
+            let new_tag = args["new_tag"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("new_tag is required"))?;
             let scope = agent_scope(args);
-            let count = brain.storage.read().await
-                .sqlite.rename_tag_everywhere(old_tag, new_tag, &scope).await?;
+            let count = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .rename_tag_everywhere(old_tag, new_tag, &scope)
+                .await?;
             Ok(json!({ "updated_memories": count }))
         }
 
         "merge_tags" => {
             // merge source_tag into target_tag = rename source → target everywhere
-            let source_tag = args["source_tag"].as_str()
+            let source_tag = args["source_tag"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("source_tag is required"))?;
-            let target_tag = args["target_tag"].as_str()
+            let target_tag = args["target_tag"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("target_tag is required"))?;
             let scope = agent_scope(args);
-            let count = brain.storage.read().await
-                .sqlite.rename_tag_everywhere(source_tag, target_tag, &scope).await?;
+            let count = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .rename_tag_everywhere(source_tag, target_tag, &scope)
+                .await?;
             Ok(json!({ "merged_memories": count, "merged_into": target_tag }))
         }
 
         // ------------------------------------------------------------------ //
         // Analytics
         // ------------------------------------------------------------------ //
-
         "emotional_summary" => {
             let scope = agent_scope(args);
-            let summary = brain.storage.read().await.sqlite.emotional_summary(&scope).await?;
+            let summary = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .emotional_summary(&scope)
+                .await?;
             Ok(summary)
         }
 
         "activation_at_risk" => {
             let threshold = args["threshold"].as_f64().unwrap_or(0.7) as f32;
-            let limit     = args["limit"].as_u64().unwrap_or(20) as usize;
-            let scope     = agent_scope(args);
-            let at_risk   = brain.storage.read().await
-                .sqlite.activation_at_risk(&scope, threshold, limit).await?;
+            let limit = args["limit"].as_u64().unwrap_or(20) as usize;
+            let scope = agent_scope(args);
+            let at_risk = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .activation_at_risk(&scope, threshold, limit)
+                .await?;
             Ok(json!(at_risk))
         }
 
         "memory_health" => {
-            let scope  = agent_scope(args);
-            let health = brain.storage.read().await.sqlite.memory_health(&scope).await?;
+            let scope = agent_scope(args);
+            let health = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .memory_health(&scope)
+                .await?;
             Ok(health)
         }
 
         "activation_curve" => {
-            let id    = args["memory_id"].as_str()
+            let id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id is required"))?;
             let scope = agent_scope(args);
-            let node  = brain.storage.read().await
-                .sqlite.get_memory(&MemoryId(id.to_string()), &scope).await?
+            let node = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_memory(&MemoryId(id.to_string()), &scope)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("memory not found: {id}"))?;
             Ok(json!({
                 "memory_id":        id,
@@ -844,29 +1082,43 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         }
 
         "activation_heatmap" => {
-            let scope   = agent_scope(args);
-            let heatmap = brain.storage.read().await
-                .sqlite.activation_heatmap(&scope).await?;
+            let scope = agent_scope(args);
+            let heatmap = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .activation_heatmap(&scope)
+                .await?;
             Ok(heatmap)
         }
 
         "check_near_duplicates" => {
             let threshold = args["threshold"].as_f64().unwrap_or(0.9) as f32;
-            let limit     = args["limit"].as_u64().unwrap_or(50) as usize;
-            let scope     = agent_scope(args);
+            let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+            let scope = agent_scope(args);
             let (scope_sql, scope_params) = scope.sql_filter();
 
-            let storage    = brain.storage.read().await;
-            let candidates = storage.sqlite.list_memories_scoped(
-                &scope, &ListFilter { limit, ..Default::default() },
-            ).await?;
+            let storage = brain.storage.read().await;
+            let candidates = storage
+                .sqlite
+                .list_memories_scoped(
+                    &scope,
+                    &ListFilter {
+                        limit,
+                        ..Default::default()
+                    },
+                )
+                .await?;
 
             let mut pairs: Vec<Value> = Vec::new();
             let mut seen: std::collections::HashSet<String> = Default::default();
 
             for node in &candidates {
-                let results = storage.vector
-                    .search(&node.content, 5, scope_sql, &scope_params).await?;
+                let results = storage
+                    .vector
+                    .search(&node.content, 5, scope_sql, &scope_params)
+                    .await?;
                 for (result_id, sim) in results {
                     if result_id != node.id && sim >= threshold {
                         let (a, b) = if node.id.0 < result_id.0 {
@@ -888,127 +1140,176 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // ------------------------------------------------------------------ //
         // Episodes (tables already in schema)
         // ------------------------------------------------------------------ //
-
         "episode_start" => {
-            let ep_id     = format!("ep_{}", Uuid::new_v4().simple());
-            let title     = args["title"].as_str();
-            let agent_id  = args["agent_id"].as_str();
+            let ep_id = format!("ep_{}", Uuid::new_v4().simple());
+            let title = args["title"].as_str();
+            let agent_id = args["agent_id"].as_str();
             let thread_id = args["thread_id"].as_str();
-            brain.storage.read().await
-                .sqlite.create_episode(&ep_id, title, agent_id, thread_id).await?;
+            brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .create_episode(&ep_id, title, agent_id, thread_id)
+                .await?;
             Ok(json!({ "episode_id": ep_id, "status": "started" }))
         }
 
         "episode_add_step" => {
-            let episode_id  = args["episode_id"].as_str()
+            let episode_id = args["episode_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("episode_id is required"))?;
-            let step_index  = args["step_index"].as_i64().unwrap_or(0);
-            let description = args["description"].as_str()
+            let step_index = args["step_index"].as_i64().unwrap_or(0);
+            let description = args["description"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("description is required"))?;
-            let memory_id   = args["memory_id"].as_str();
-            brain.storage.read().await
-                .sqlite.add_episode_step(episode_id, step_index, description, memory_id).await?;
+            let memory_id = args["memory_id"].as_str();
+            brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .add_episode_step(episode_id, step_index, description, memory_id)
+                .await?;
             Ok(json!({ "status": "ok", "episode_id": episode_id, "step_index": step_index }))
         }
 
         "episode_end" => {
-            let episode_id = args["episode_id"].as_str()
+            let episode_id = args["episode_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("episode_id is required"))?;
             let summary = args["summary"].as_str();
-            let ended   = brain.storage.read().await
-                .sqlite.end_episode(episode_id, summary).await?;
+            let ended = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .end_episode(episode_id, summary)
+                .await?;
             Ok(json!({ "ended": ended, "episode_id": episode_id }))
         }
 
         "get_episode" => {
-            let episode_id = args["episode_id"].as_str()
+            let episode_id = args["episode_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("episode_id is required"))?;
-            let ep = brain.storage.read().await
-                .sqlite.get_episode_raw(episode_id).await?;
+            let ep = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_episode_raw(episode_id)
+                .await?;
             match ep {
                 Some(v) => Ok(v),
-                None    => Err(anyhow::anyhow!("episode not found: {episode_id}")),
+                None => Err(anyhow::anyhow!("episode not found: {episode_id}")),
             }
         }
 
         "list_episodes" => {
             let agent_id = args["agent_id"].as_str();
-            let limit    = args["limit"].as_u64().unwrap_or(20) as usize;
-            let episodes = brain.storage.read().await
-                .sqlite.list_episodes(agent_id, limit).await?;
+            let limit = args["limit"].as_u64().unwrap_or(20) as usize;
+            let episodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_episodes(agent_id, limit)
+                .await?;
             Ok(json!(episodes))
         }
 
         "get_episode_memories" => {
-            let episode_id = args["episode_id"].as_str()
+            let episode_id = args["episode_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("episode_id is required"))?;
-            let scope   = agent_scope(args);
+            let scope = agent_scope(args);
             let storage = brain.storage.read().await;
-            let ids     = storage.sqlite.get_episode_memory_ids(episode_id).await?;
-            let nodes   = storage.sqlite.get_memories_by_ids(&ids, &scope).await?;
+            let ids = storage.sqlite.get_episode_memory_ids(episode_id).await?;
+            let nodes = storage.sqlite.get_memories_by_ids(&ids, &scope).await?;
             Ok(wire_nodes(&nodes))
         }
 
         // ------------------------------------------------------------------ //
         // Audit log (table already in schema)
         // ------------------------------------------------------------------ //
-
         "audit_summary" => {
             let summary = brain.storage.read().await.sqlite.audit_summary().await?;
             Ok(summary)
         }
 
         "query_audit" => {
-            let limit         = args["limit"].as_u64().unwrap_or(50) as usize;
+            let limit = args["limit"].as_u64().unwrap_or(50) as usize;
             let agent_id_filt = args["agent_id"].as_str();
-            let action_filt   = args["action"].as_str().filter(|s| !s.is_empty());
-            let since         = args["since"].as_str().filter(|s| !s.is_empty());
-            let entries       = brain.storage.read().await
-                .sqlite.query_audit(limit, agent_id_filt, action_filt, since).await?;
+            let action_filt = args["action"].as_str().filter(|s| !s.is_empty());
+            let since = args["since"].as_str().filter(|s| !s.is_empty());
+            let entries = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .query_audit(limit, agent_id_filt, action_filt, since)
+                .await?;
             Ok(json!(entries))
         }
 
         // ------------------------------------------------------------------ //
         // Intentions — prospective memories (TODOs, reminders)
         // ------------------------------------------------------------------ //
-
         "store_intention" => {
-            let content  = args["content"].as_str()
+            let content = args["content"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("content required"))?;
             let salience = args["salience"].as_f64().unwrap_or(0.7) as f32;
-            let scope    = agent_scope(args);
+            let scope = agent_scope(args);
             let mut tags = vec!["intention".to_string()];
             tags.extend(coerce_str_list(&args["tags"]));
-            let node = brain.remember(
-                content, Some(MemoryType::Prospective), Some(tags), Some(salience), scope,
-            ).await?;
+            let node = brain
+                .remember(
+                    content,
+                    Some(MemoryType::Prospective),
+                    Some(tags),
+                    Some(salience),
+                    scope,
+                )
+                .await?;
             Ok(json!({ "id": node.id, "status": "ok", "salience": node.salience }))
         }
 
         "list_intentions" => {
             let min_salience = args["min_salience"].as_f64().unwrap_or(0.3) as f32;
-            let limit        = args["limit"].as_u64().unwrap_or(50) as usize;
-            let scope        = agent_scope(args);
-            let filter       = ListFilter {
+            let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+            let scope = agent_scope(args);
+            let filter = ListFilter {
                 memory_type: Some(MemoryType::Prospective),
                 limit,
                 ..Default::default()
             };
-            let nodes = brain.storage.read().await.sqlite
-                .list_memories_scoped(&scope, &filter).await?;
-            let filtered: Vec<_> = nodes.into_iter()
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_memories_scoped(&scope, &filter)
+                .await?;
+            let filtered: Vec<_> = nodes
+                .into_iter()
                 .filter(|n| n.salience >= min_salience)
                 .collect();
             Ok(wire_summaries(&filtered))
         }
 
         "resolve_intention" => {
-            let memory_id = args["memory_id"].as_str()
+            let memory_id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id required"))?;
-            let scope   = agent_scope(args);
-            let mid     = MemoryId(memory_id.to_string());
+            let scope = agent_scope(args);
+            let mid = MemoryId(memory_id.to_string());
             let storage = brain.storage.read().await;
-            let mut node = storage.sqlite.get_memory(&mid, &scope).await?
+            let mut node = storage
+                .sqlite
+                .get_memory(&mid, &scope)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("intention not found: {memory_id}"))?;
             node.salience = 0.1;
             node.tags.retain(|t| !t.starts_with("status:"));
@@ -1020,12 +1321,12 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // ------------------------------------------------------------------ //
         // Procedures — workflows, strategies, how-to guides
         // ------------------------------------------------------------------ //
-
         "store_procedure" => {
-            let content  = args["content"].as_str()
+            let content = args["content"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("content required"))?;
             let salience = args["salience"].as_f64().unwrap_or(0.8) as f32;
-            let scope    = agent_scope(args);
+            let scope = agent_scope(args);
             let mut tags = vec!["procedure".to_string()];
             tags.extend(coerce_str_list(&args["tags"]));
             // CB-025: store_procedure advertises `derived_from` (also accept the
@@ -1034,32 +1335,50 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             // discarded. Both shapes (array or bare string) are honored (CB-011).
             let mut derived_from = coerce_str_list(&args["derived_from"]);
             derived_from.extend(coerce_str_list(&args["source_ids"]));
-            let mut node = brain.remember(
-                content, Some(MemoryType::Procedural), Some(tags), Some(salience), scope,
-            ).await?;
+            let mut node = brain
+                .remember(
+                    content,
+                    Some(MemoryType::Procedural),
+                    Some(tags),
+                    Some(salience),
+                    scope,
+                )
+                .await?;
             if !derived_from.is_empty() {
                 if let serde_json::Value::Object(ref mut map) = node.metadata {
                     map.insert("derived_from".to_string(), json!(derived_from));
                 } else {
                     node.metadata = json!({ "derived_from": derived_from });
                 }
-                brain.storage.read().await.sqlite.update_memory(&node).await?;
+                brain
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .update_memory(&node)
+                    .await?;
             }
             Ok(json!({ "id": node.id, "status": "ok" }))
         }
 
         "list_procedures" => {
             let min_salience = args["min_salience"].as_f64().unwrap_or(0.0) as f32;
-            let limit        = args["limit"].as_u64().unwrap_or(50) as usize;
-            let scope        = agent_scope(args);
-            let filter       = ListFilter {
+            let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+            let scope = agent_scope(args);
+            let filter = ListFilter {
                 memory_type: Some(MemoryType::Procedural),
                 limit,
                 ..Default::default()
             };
-            let nodes = brain.storage.read().await.sqlite
-                .list_memories_scoped(&scope, &filter).await?;
-            let filtered: Vec<_> = nodes.into_iter()
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_memories_scoped(&scope, &filter)
+                .await?;
+            let filtered: Vec<_> = nodes
+                .into_iter()
                 .filter(|n| n.salience >= min_salience)
                 // Exclude evolution undo-snapshots: the soul.md rollback artifacts the
                 // evolution applier stores get mis-typed Procedural (their content embeds
@@ -1071,9 +1390,9 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         }
 
         "find_relevant_procedures" => {
-            let tags     = coerce_str_list(&args["tags"]);
+            let tags = coerce_str_list(&args["tags"]);
             let concepts = coerce_str_list(&args["concepts"]);
-            let query    = args["query"].as_str().unwrap_or("").trim().to_string();
+            let query = args["query"].as_str().unwrap_or("").trim().to_string();
             if tags.is_empty() && concepts.is_empty() && query.is_empty() {
                 return Ok(json!({
                     "procedures": [],
@@ -1082,15 +1401,21 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 }));
             }
             let max_results = args["limit"].as_u64().unwrap_or(5) as usize;
-            let scope       = agent_scope(args);
-            let filter      = ListFilter {
+            let scope = agent_scope(args);
+            let filter = ListFilter {
                 memory_type: Some(MemoryType::Procedural),
                 limit: 200,
                 ..Default::default()
             };
-            let nodes = brain.storage.read().await.sqlite
-                .list_memories_scoped(&scope, &filter).await?;
-            let in_scope = nodes.iter()
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_memories_scoped(&scope, &filter)
+                .await?;
+            let in_scope = nodes
+                .iter()
                 .filter(|n| !n.tags.iter().any(|t| t == "undo_snapshot"))
                 .count();
 
@@ -1098,13 +1423,17 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             // equality silently missed "mesh_recall" vs "mesh-recall" and
             // case drift, on the tool the souls mandate reaching for first).
             // Concepts scan content too, not just the metadata JSON string.
-            let mut matched: Vec<_> = nodes.into_iter()
+            let mut matched: Vec<_> = nodes
+                .into_iter()
                 .filter(|n| {
                     // Skip evolution undo-snapshots (rollback artifacts mis-typed Procedural).
-                    if n.tags.iter().any(|t| t == "undo_snapshot") { return false; }
-                    let tag_hit = tags.iter()
+                    if n.tags.iter().any(|t| t == "undo_snapshot") {
+                        return false;
+                    }
+                    let tag_hit = tags
+                        .iter()
                         .any(|t| n.tags.iter().any(|nt| norm_tag(nt) == norm_tag(t)));
-                    let meta_lc    = n.metadata.to_string().to_lowercase();
+                    let meta_lc = n.metadata.to_string().to_lowercase();
                     let content_lc = n.content.to_lowercase();
                     let concept_hit = concepts.iter().any(|c| {
                         let c = c.to_lowercase();
@@ -1122,16 +1451,25 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             let mut semantic_hits = 0usize;
             if matched.len() < max_results {
                 let qtext = if query.is_empty() {
-                    tags.iter().chain(concepts.iter()).cloned()
-                        .collect::<Vec<_>>().join(" ")
+                    tags.iter()
+                        .chain(concepts.iter())
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 } else {
                     query.clone()
                 };
                 if let Ok(results) = brain.recall(&qtext, max_results * 4, scope.clone()).await {
                     for (node, _score) in results {
-                        if node.memory_type != MemoryType::Procedural { continue; }
-                        if node.tags.iter().any(|t| t == "undo_snapshot") { continue; }
-                        if matched.iter().any(|m| m.id == node.id) { continue; }
+                        if node.memory_type != MemoryType::Procedural {
+                            continue;
+                        }
+                        if node.tags.iter().any(|t| t == "undo_snapshot") {
+                            continue;
+                        }
+                        if matched.iter().any(|m| m.id == node.id) {
+                            continue;
+                        }
                         matched.push(node);
                         semantic_hits += 1;
                     }
@@ -1144,8 +1482,11 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             // champion leads, then by Wilson fitness, ungraded falling back to
             // salience. So when several procedures fit, the one competition
             // crowned surfaces first — whichever stage found it.
-            matched.sort_by(|a, b| retrieval_rank(b)
-                .partial_cmp(&retrieval_rank(a)).unwrap_or(std::cmp::Ordering::Equal));
+            matched.sort_by(|a, b| {
+                retrieval_rank(b)
+                    .partial_cmp(&retrieval_rank(a))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
             matched.truncate(max_results);
 
             // An empty result must be readable (C6): "nothing exists" and "the
@@ -1167,14 +1508,19 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         }
 
         "record_procedure_outcome" => {
-            let procedure_id = args["procedure_id"].as_str()
+            let procedure_id = args["procedure_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("procedure_id required"))?;
-            let success = args["success"].as_bool()
+            let success = args["success"]
+                .as_bool()
                 .ok_or_else(|| anyhow::anyhow!("success (bool) required"))?;
-            let scope   = agent_scope(args);
-            let mid     = MemoryId(procedure_id.to_string());
+            let scope = agent_scope(args);
+            let mid = MemoryId(procedure_id.to_string());
             let storage = brain.storage.read().await;
-            let mut node = storage.sqlite.get_memory(&mid, &scope).await?
+            let mut node = storage
+                .sqlite
+                .get_memory(&mid, &scope)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("procedure not found: {procedure_id}"))?;
             // Real selection pressure (evolutionary layer, slice #3): success
             // promotes, failure DEMOTES. Asymmetric — a failure (−0.15) bites
@@ -1220,58 +1566,81 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // ------------------------------------------------------------------ //
         // Schemas — abstract patterns derived from multiple memories
         // ------------------------------------------------------------------ //
-
         "create_schema" => {
-            let content    = args["content"].as_str()
+            let content = args["content"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("content required"))?;
             let source_ids = coerce_str_list(&args["source_ids"]);
-            let salience   = args["salience"].as_f64().unwrap_or(0.7) as f32;
-            let scope      = agent_scope(args);
-            let mut tags   = vec!["schema".to_string(), "support_count:0".to_string()];
+            let salience = args["salience"].as_f64().unwrap_or(0.7) as f32;
+            let scope = agent_scope(args);
+            let mut tags = vec!["schema".to_string(), "support_count:0".to_string()];
             tags.extend(coerce_str_list(&args["tags"]));
-            let mut node = brain.remember(
-                content, Some(MemoryType::Schematic), Some(tags), Some(salience), scope,
-            ).await?;
+            let mut node = brain
+                .remember(
+                    content,
+                    Some(MemoryType::Schematic),
+                    Some(tags),
+                    Some(salience),
+                    scope,
+                )
+                .await?;
             if !source_ids.is_empty() {
                 if let serde_json::Value::Object(ref mut map) = node.metadata {
                     map.insert("derived_from".to_string(), json!(source_ids));
                 } else {
                     node.metadata = json!({ "derived_from": source_ids });
                 }
-                brain.storage.read().await.sqlite.update_memory(&node).await?;
+                brain
+                    .storage
+                    .read()
+                    .await
+                    .sqlite
+                    .update_memory(&node)
+                    .await?;
             }
             Ok(json!({ "id": node.id, "status": "ok" }))
         }
 
         "list_schemas" => {
-            let limit  = args["limit"].as_u64().unwrap_or(50) as usize;
-            let scope  = agent_scope(args);
+            let limit = args["limit"].as_u64().unwrap_or(50) as usize;
+            let scope = agent_scope(args);
             let filter = ListFilter {
                 memory_type: Some(MemoryType::Schematic),
                 limit,
                 ..Default::default()
             };
-            let nodes = brain.storage.read().await.sqlite
-                .list_memories_scoped(&scope, &filter).await?;
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_memories_scoped(&scope, &filter)
+                .await?;
             Ok(wire_summaries(&nodes))
         }
 
         "find_matching_schemas" => {
-            let tags     = coerce_str_list(&args["tags"]);
+            let tags = coerce_str_list(&args["tags"]);
             let concepts = coerce_str_list(&args["concepts"]);
             if tags.is_empty() && concepts.is_empty() {
                 return Ok(json!([]));
             }
             let max_results = args["limit"].as_u64().unwrap_or(5) as usize;
-            let scope       = agent_scope(args);
-            let filter      = ListFilter {
+            let scope = agent_scope(args);
+            let filter = ListFilter {
                 memory_type: Some(MemoryType::Schematic),
                 limit: 200,
                 ..Default::default()
             };
-            let nodes = brain.storage.read().await.sqlite
-                .list_memories_scoped(&scope, &filter).await?;
-            let filtered: Vec<_> = nodes.into_iter()
+            let nodes = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .list_memories_scoped(&scope, &filter)
+                .await?;
+            let filtered: Vec<_> = nodes
+                .into_iter()
                 .filter(|n| {
                     let tag_hit = tags.iter().any(|t| n.tags.iter().any(|nt| nt == t));
                     let meta_str = n.metadata.to_string();
@@ -1284,15 +1653,24 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         }
 
         "get_schema_sources" => {
-            let schema_id = args["schema_id"].as_str()
+            let schema_id = args["schema_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("schema_id required"))?;
-            let scope   = agent_scope(args);
-            let mid     = MemoryId(schema_id.to_string());
+            let scope = agent_scope(args);
+            let mid = MemoryId(schema_id.to_string());
             let storage = brain.storage.read().await;
-            let node = storage.sqlite.get_memory(&mid, &scope).await?
+            let node = storage
+                .sqlite
+                .get_memory(&mid, &scope)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("schema not found: {schema_id}"))?;
-            let sources: Vec<String> = node.metadata["derived_from"].as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+            let sources: Vec<String> = node.metadata["derived_from"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default();
             Ok(json!({ "schema_id": schema_id, "source_ids": sources }))
         }
@@ -1300,33 +1678,50 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // ------------------------------------------------------------------ //
         // Memory versions — content snapshots for undo / audit
         // ------------------------------------------------------------------ //
-
         "get_memory_versions" => {
-            let memory_id = args["memory_id"].as_str()
+            let memory_id = args["memory_id"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("memory_id required"))?;
-            let limit    = args["limit"].as_u64().unwrap_or(10) as usize;
-            let versions = brain.storage.read().await.sqlite
-                .get_memory_versions_raw(memory_id, limit).await?;
+            let limit = args["limit"].as_u64().unwrap_or(10) as usize;
+            let versions = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_memory_versions_raw(memory_id, limit)
+                .await?;
             Ok(json!(versions))
         }
 
         "restore_version" => {
-            let version_id = args["version_id"].as_i64()
+            let version_id = args["version_id"]
+                .as_i64()
                 .ok_or_else(|| anyhow::anyhow!("version_id (integer) required"))?;
-            let scope   = agent_scope(args);
+            let scope = agent_scope(args);
             let storage = brain.storage.read().await;
-            let ver = storage.sqlite.get_version_raw(version_id).await?
+            let ver = storage
+                .sqlite
+                .get_version_raw(version_id)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("version {version_id} not found"))?;
             let memory_id_str = ver["memory_id"].as_str().unwrap_or("").to_string();
             let mid = MemoryId(memory_id_str.clone());
-            let mut node = storage.sqlite.get_memory(&mid, &scope).await?
+            let mut node = storage
+                .sqlite
+                .get_memory(&mid, &scope)
+                .await?
                 .ok_or_else(|| anyhow::anyhow!("memory {memory_id_str} not found"))?;
-            storage.sqlite.log_memory_version(
-                &node, args["agent_id"].as_str(), Some("auto-snapshot before restore"),
-            ).await?;
-            node.content  = ver["content"].as_str().unwrap_or("").to_string();
-            node.tags     = serde_json::from_str(ver["tags_json"].as_str().unwrap_or("[]"))
-                .unwrap_or_default();
+            storage
+                .sqlite
+                .log_memory_version(
+                    &node,
+                    args["agent_id"].as_str(),
+                    Some("auto-snapshot before restore"),
+                )
+                .await?;
+            node.content = ver["content"].as_str().unwrap_or("").to_string();
+            node.tags =
+                serde_json::from_str(ver["tags_json"].as_str().unwrap_or("[]")).unwrap_or_default();
             node.salience = ver["salience"].as_f64().unwrap_or(0.5) as f32;
             storage.sqlite.update_memory(&node).await?;
             Ok(json!({
@@ -1338,13 +1733,22 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
 
         "dream_run" => {
             let max_llm_calls = args["max_llm_calls"].as_u64().unwrap_or(20) as usize;
-            let scope  = agent_scope(args);
-            let report = brain.dream.run_cycle(scope, Arc::clone(&brain), max_llm_calls).await?;
+            let scope = agent_scope(args);
+            let report = brain
+                .dream
+                .run_cycle(scope, Arc::clone(&brain), max_llm_calls)
+                .await?;
             Ok(serde_json::to_value(&report)?)
         }
 
         "dream_status" => {
-            let report = brain.storage.read().await.sqlite.get_last_dream_report().await?;
+            let report = brain
+                .storage
+                .read()
+                .await
+                .sqlite
+                .get_last_dream_report()
+                .await?;
             Ok(report.unwrap_or(json!({ "status": "no_cycles_run" })))
         }
 
@@ -1357,10 +1761,10 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // call replaces the fragile multi-tool orient. Replaces the former
         // success-stub (audit CB-001).
         "cognitive_bootstrap" => {
-            let query      = args["query"].as_str().unwrap_or("");
-            let mode       = args["mode"].as_str().unwrap_or("standard");
+            let query = args["query"].as_str().unwrap_or("");
+            let mode = args["mode"].as_str().unwrap_or("standard");
             let max_tokens = args["max_tokens"].as_u64().unwrap_or(2000) as usize;
-            let scope      = agent_scope(args);
+            let scope = agent_scope(args);
             assemble_bootstrap(&brain, query, mode, max_tokens, scope).await
         }
 
@@ -1369,13 +1773,14 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // pipeline). Routed by extension; every stored memory carries a
         // `source:<name>` tag so the whole import is find_by_tags-addressable.
         "ingest_file" => {
-            let file_path = args["file_path"].as_str()
+            let file_path = args["file_path"]
+                .as_str()
                 .ok_or_else(|| anyhow::anyhow!("file_path is required"))?;
-            let tags  = coerce_str_list(&args["tags"]);
+            let tags = coerce_str_list(&args["tags"]);
             let scope = agent_scope(args);
-            let report = cerebro::ingest::ingest_file(
-                &brain, std::path::Path::new(file_path), tags, scope,
-            ).await?;
+            let report =
+                cerebro::ingest::ingest_file(&brain, std::path::Path::new(file_path), tags, scope)
+                    .await?;
             Ok(serde_json::to_value(&report)?)
         }
 
@@ -1394,7 +1799,9 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 (Some(p), _) => cerebro::vision::prepare_from_path(p)?,
                 (_, Some(b)) => cerebro::vision::prepare_from_b64(b, media_type)?,
                 (None, None) => {
-                    return Err(anyhow::anyhow!("describe_image: `path` or `b64` is required"))
+                    return Err(anyhow::anyhow!(
+                        "describe_image: `path` or `b64` is required"
+                    ))
                 }
             };
 
@@ -1411,7 +1818,13 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
                 }
                 let scope = agent_scope(args);
                 let node = brain
-                    .remember(caption.text.clone(), Some(memory_type), Some(tags), None, scope)
+                    .remember(
+                        caption.text.clone(),
+                        Some(memory_type),
+                        Some(tags),
+                        None,
+                        scope,
+                    )
                     .await?;
                 // Index the image itself for visual recall (search_vision). Best-
                 // effort: a CLIP-off node (Nano) just keeps the caption. The prepared
@@ -1441,11 +1854,11 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
         // image→image) in CLIP's shared space; falls back to caption/FTS recall
         // over vision-tagged memories when visual embedding is off (Nano).
         "search_vision" => {
-            let k     = args["k"].as_u64().unwrap_or(5).clamp(1, 50) as usize;
+            let k = args["k"].as_u64().unwrap_or(5).clamp(1, 50) as usize;
             let scope = agent_scope(args);
             let query = args["query"].as_str().filter(|s| !s.trim().is_empty());
-            let path  = args["path"].as_str().filter(|s| !s.is_empty());
-            let b64   = args["b64"].as_str().filter(|s| !s.is_empty());
+            let path = args["path"].as_str().filter(|s| !s.is_empty());
+            let b64 = args["b64"].as_str().filter(|s| !s.is_empty());
             let media_type = args["media_type"].as_str();
 
             let vquery = if let Some(p) = path {
@@ -1461,13 +1874,18 @@ async fn route(name: &str, args: &Value, brain: Arc<CerebroCortex>) -> anyhow::R
             };
 
             let hits = brain.search_vision(vquery, k, scope).await?;
-            let results: Vec<Value> = hits.into_iter().map(|h| json!({
-                "memory_id":  h.memory.id.0,
-                "caption":    h.memory.content,
-                "score":      h.score,
-                "image_path": h.image_path,
-                "tags":       h.memory.tags,
-            })).collect();
+            let results: Vec<Value> = hits
+                .into_iter()
+                .map(|h| {
+                    json!({
+                        "memory_id":  h.memory.id.0,
+                        "caption":    h.memory.content,
+                        "score":      h.score,
+                        "image_path": h.image_path,
+                        "tags":       h.memory.tags,
+                    })
+                })
+                .collect();
             let count = results.len();
             Ok(json!({ "results": results, "count": count }))
         }
@@ -1550,30 +1968,56 @@ async fn assemble_bootstrap(
             limit: 50,
             ..Default::default()
         };
-        let mut nodes = brain.storage.read().await.sqlite
-            .list_memories_scoped(&scope, &filter).await?;
-        nodes.retain(|n| n.salience >= 0.5
-            && !n.tags.iter().any(|t| t == "status:resolved"));
-        nodes.sort_by(|a, b| b.salience
-            .partial_cmp(&a.salience).unwrap_or(std::cmp::Ordering::Equal));
-        let items: Vec<String> = nodes.iter().take(8)
-            .map(|n| format!("- (salience {:.2}) {}", n.salience, truncate_block(&n.content, 240)))
+        let mut nodes = brain
+            .storage
+            .read()
+            .await
+            .sqlite
+            .list_memories_scoped(&scope, &filter)
+            .await?;
+        nodes.retain(|n| n.salience >= 0.5 && !n.tags.iter().any(|t| t == "status:resolved"));
+        nodes.sort_by(|a, b| {
+            b.salience
+                .partial_cmp(&a.salience)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let items: Vec<String> = nodes
+            .iter()
+            .take(8)
+            .map(|n| {
+                format!(
+                    "- (salience {:.2}) {}",
+                    n.salience,
+                    truncate_block(&n.content, 240)
+                )
+            })
             .collect();
         if !items.is_empty() {
-            add(format!("intentions({})", items.len()),
-                format!("## Open intentions ({})\n{}", items.len(), items.join("\n")));
+            add(
+                format!("intentions({})", items.len()),
+                format!("## Open intentions ({})\n{}", items.len(), items.join("\n")),
+            );
         }
     }
 
     // Query-dependent sections via a single recall (which also reinforces them).
     if !query.is_empty() {
         let hits = brain.recall(query, 24, scope).await?;
-        let sessions: Vec<&MemoryNode> = hits.iter().map(|(n, _)| n)
-            .filter(|n| n.tags.iter().any(|t| t == "session_note")).collect();
-        let skills: Vec<&MemoryNode> = hits.iter().map(|(n, _)| n)
-            .filter(|n| is_skill(n)).collect();
-        let mut procedures: Vec<&MemoryNode> = hits.iter().map(|(n, _)| n)
-            .filter(|n| n.memory_type == MemoryType::Procedural).collect();
+        let sessions: Vec<&MemoryNode> = hits
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| n.tags.iter().any(|t| t == "session_note"))
+            .collect();
+        let skills: Vec<&MemoryNode> = hits
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| is_skill(n))
+            .collect();
+        let mut procedures: Vec<&MemoryNode> = hits
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| n.memory_type == MemoryType::Procedural)
+            .collect();
         // Champion-aware promotion (E1 follow-up). `recall` already ordered these
         // by relevance/activation; keep that order but float a niche champion to
         // the front of the relevant set so the procedure competition crowned is
@@ -1582,50 +2026,83 @@ async fn assemble_bootstrap(
         // champion never displaces a strictly more-relevant procedure — it only
         // wins ties — and fitness never overrides relevance for non-champions.
         procedures.sort_by_key(|n| !is_skill_champion(n));
-        let others: Vec<&MemoryNode> = hits.iter().map(|(n, _)| n)
-            .filter(|n| n.memory_type != MemoryType::Procedural
-                && !n.tags.iter().any(|t| t == "session_note")
-                && !is_skill(n)).collect();
+        let others: Vec<&MemoryNode> = hits
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| {
+                n.memory_type != MemoryType::Procedural
+                    && !n.tags.iter().any(|t| t == "session_note")
+                    && !is_skill(n)
+            })
+            .collect();
 
         // 2. Where you left off (recent session summaries relevant to the query).
-        let items: Vec<String> = sessions.iter().take(3)
-            .map(|n| format!("- {}", truncate_block(&n.content, 400))).collect();
+        let items: Vec<String> = sessions
+            .iter()
+            .take(3)
+            .map(|n| format!("- {}", truncate_block(&n.content, 400)))
+            .collect();
         if !items.is_empty() {
-            add(format!("sessions({})", items.len()),
-                format!("## Where you left off\n{}", items.join("\n")));
+            add(
+                format!("sessions({})", items.len()),
+                format!("## Where you left off\n{}", items.join("\n")),
+            );
         }
         // 2b. Distilled skills (evolutionary layer): abstract competence, surfaced
         // ahead of concrete procedures since a skill is the generalisation of them.
-        let items: Vec<String> = skills.iter().take(3)
-            .map(|n| format!("- {}", truncate_block(&n.content, 300))).collect();
+        let items: Vec<String> = skills
+            .iter()
+            .take(3)
+            .map(|n| format!("- {}", truncate_block(&n.content, 300)))
+            .collect();
         if !items.is_empty() {
-            add(format!("skills({})", items.len()),
-                format!("## Skills (distilled competence)\n{}", items.join("\n")));
+            add(
+                format!("skills({})", items.len()),
+                format!("## Skills (distilled competence)\n{}", items.join("\n")),
+            );
         }
         // 3. Relevant procedures.
-        let items: Vec<String> = procedures.iter().take(3)
-            .map(|n| format!("- {}", truncate_block(&n.content, 300))).collect();
+        let items: Vec<String> = procedures
+            .iter()
+            .take(3)
+            .map(|n| format!("- {}", truncate_block(&n.content, 300)))
+            .collect();
         if !items.is_empty() {
-            add(format!("procedures({})", items.len()),
-                format!("## Relevant procedures\n{}", items.join("\n")));
+            add(
+                format!("procedures({})", items.len()),
+                format!("## Relevant procedures\n{}", items.join("\n")),
+            );
         }
         // 4. Relevant memories.
-        let items: Vec<String> = others.iter().take(5)
-            .map(|n| format!("- {}", truncate_block(&n.content, 240))).collect();
+        let items: Vec<String> = others
+            .iter()
+            .take(5)
+            .map(|n| format!("- {}", truncate_block(&n.content, 240)))
+            .collect();
         if !items.is_empty() {
-            add(format!("memories({})", items.len()),
-                format!("## Relevant memories\n{}", items.join("\n")));
+            add(
+                format!("memories({})", items.len()),
+                format!("## Relevant memories\n{}", items.join("\n")),
+            );
         }
     }
 
     let header = format!(
         "# Cognitive Bootstrap — mode: {} | ~{}/{} tokens | sections: {}",
-        mode, spent, budget,
-        if sections.is_empty() { "none".into() } else { sections.join(", ") },
+        mode,
+        spent,
+        budget,
+        if sections.is_empty() {
+            "none".into()
+        } else {
+            sections.join(", ")
+        },
     );
     let assembled_block = if blocks.is_empty() {
-        format!("{header}\n\n(No dynamic priming yet — empty brain or no query match. \
-                 Static soul kernel still applies.)")
+        format!(
+            "{header}\n\n(No dynamic priming yet — empty brain or no query match. \
+                 Static soul kernel still applies.)"
+        )
     } else {
         format!("{header}\n\n{}", blocks.join("\n\n"))
     };
@@ -1653,7 +2130,9 @@ async fn assemble_bootstrap(
 /// elements; anything else (null/number/object) yields an empty vec.
 fn coerce_str_list(v: &Value) -> Vec<String> {
     if let Some(arr) = v.as_array() {
-        arr.iter().filter_map(|e| e.as_str().map(String::from)).collect()
+        arr.iter()
+            .filter_map(|e| e.as_str().map(String::from))
+            .collect()
     } else if let Some(s) = v.as_str() {
         vec![s.to_string()]
     } else {
@@ -1664,10 +2143,18 @@ fn coerce_str_list(v: &Value) -> Vec<String> {
 /// SA-5: `set_agent_id` may only equal the stamped caller (`agent_id`).
 /// A mismatch is a forged reassignment; absence means no ownership change.
 fn effective_set_agent_id(args: &Value) -> anyhow::Result<Option<String>> {
-    let Some(requested) = args["set_agent_id"].as_str().map(str::trim).filter(|a| !a.is_empty()) else {
+    let Some(requested) = args["set_agent_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    else {
         return Ok(None);
     };
-    match args["agent_id"].as_str().map(str::trim).filter(|a| !a.is_empty()) {
+    match args["agent_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
         Some(caller) if caller == requested => Ok(Some(caller.to_string())),
         Some(caller) => anyhow::bail!(
             "set_agent_id must equal the caller ({caller}); identity reassignment is admin-only"
@@ -1686,7 +2173,9 @@ fn message_sender(args: &Value) -> anyhow::Result<String> {
         .filter(|a| !a.is_empty())
         .map(str::to_string)
         .ok_or_else(|| {
-            anyhow::anyhow!("send_message requires a caller agent_id (from_agent_id is not honored)")
+            anyhow::anyhow!(
+                "send_message requires a caller agent_id (from_agent_id is not honored)"
+            )
         })
 }
 
@@ -1705,8 +2194,8 @@ fn parse_visibility(args: &Value) -> anyhow::Result<Option<Visibility>> {
         None => Ok(None),
         Some(v) => match v.to_lowercase().as_str() {
             "private" => Ok(Some(Visibility::Private)),
-            "shared"  => Ok(Some(Visibility::Shared)),
-            "thread"  => Ok(Some(Visibility::Thread)),
+            "shared" => Ok(Some(Visibility::Shared)),
+            "thread" => Ok(Some(Visibility::Thread)),
             other => anyhow::bail!("unknown visibility '{other}' (private|shared|thread)"),
         },
     }
@@ -1739,9 +2228,9 @@ mod tests {
     async fn make_brain() -> (Arc<CerebroCortex>, TempDir) {
         let dir = TempDir::new().unwrap();
         let config = Config {
-            db_path:       dir.path().join("test.db"),
+            db_path: dir.path().join("test.db"),
             anthropic_key: None,
-            embed_model:   "".into(),
+            embed_model: "".into(),
         };
         let brain = Arc::new(CerebroCortex::new(config).await.unwrap());
         (brain, dir)
@@ -1753,42 +2242,82 @@ mod tests {
     #[tokio::test]
     async fn remember_honors_visibility_and_defaults_shared() {
         let (brain, _dir) = make_brain().await;
-        let call = |name: &str, args: Value| json!({
-            "jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name": name, "arguments": args}
-        });
+        let call = |name: &str, args: Value| {
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name": name, "arguments": args}
+            })
+        };
         let read = |resp: &Value| -> Value {
             serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         };
 
         // Agent-scoped store with no visibility arg → Shared (was: Private).
-        let r = read(&dispatch_tool(call("remember", json!({
-            "content": "agent-scoped memories default to shared now",
-            "agent_id": "FORGE"
-        })), Arc::clone(&brain)).await);
+        let r = read(
+            &dispatch_tool(
+                call(
+                    "remember",
+                    json!({
+                        "content": "agent-scoped memories default to shared now",
+                        "agent_id": "FORGE"
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
         assert_eq!(r["visibility"].as_str(), Some("shared"));
         assert_eq!(r["agent_id"].as_str(), Some("FORGE"));
 
         // Explicit private is honored (memory_store alias too).
-        let r = read(&dispatch_tool(call("memory_store", json!({
-            "content": "explicitly private memory stays private",
-            "agent_id": "FORGE", "visibility": "private"
-        })), Arc::clone(&brain)).await);
+        let r = read(
+            &dispatch_tool(
+                call(
+                    "memory_store",
+                    json!({
+                        "content": "explicitly private memory stays private",
+                        "agent_id": "FORGE", "visibility": "private"
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
         assert_eq!(r["visibility"].as_str(), Some("private"));
 
         // Private with no owner would be visible to no one → hard error.
-        let resp = dispatch_tool(call("remember", json!({
-            "content": "an owner-less private memory must be refused",
-            "visibility": "private"
-        })), Arc::clone(&brain)).await;
-        assert!(resp.get("error").is_some(), "owner-less private must error, got {resp}");
+        let resp = dispatch_tool(
+            call(
+                "remember",
+                json!({
+                    "content": "an owner-less private memory must be refused",
+                    "visibility": "private"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            resp.get("error").is_some(),
+            "owner-less private must error, got {resp}"
+        );
 
         // Unknown visibility → hard error, not a silent fallback.
-        let resp = dispatch_tool(call("remember", json!({
-            "content": "unknown visibility values are rejected loudly",
-            "visibility": "public"
-        })), Arc::clone(&brain)).await;
-        assert!(resp.get("error").is_some(), "unknown visibility must error, got {resp}");
+        let resp = dispatch_tool(
+            call(
+                "remember",
+                json!({
+                    "content": "unknown visibility values are rejected loudly",
+                    "visibility": "public"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            resp.get("error").is_some(),
+            "unknown visibility must error, got {resp}"
+        );
     }
 
     // R-04 at the wire: a content edit through update_memory creates a
@@ -1796,32 +2325,70 @@ mod tests {
     #[tokio::test]
     async fn update_memory_content_edit_creates_version() {
         let (brain, _dir) = make_brain().await;
-        let call = |name: &str, args: Value| json!({
-            "jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name": name, "arguments": args}
-        });
+        let call = |name: &str, args: Value| {
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name": name, "arguments": args}
+            })
+        };
         let read = |resp: &Value| -> Value {
             serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         };
 
-        let r = read(&dispatch_tool(call("remember", json!({
-            "content": "the original wording of this memory",
-            "agent_id": "FORGE"
-        })), Arc::clone(&brain)).await);
+        let r = read(
+            &dispatch_tool(
+                call(
+                    "remember",
+                    json!({
+                        "content": "the original wording of this memory",
+                        "agent_id": "FORGE"
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
         let id = r["id"].as_str().unwrap().to_string();
 
-        read(&dispatch_tool(call("update_memory", json!({
-            "memory_id": id, "content": "the revised wording of this memory",
-            "agent_id": "FORGE"
-        })), Arc::clone(&brain)).await);
+        read(
+            &dispatch_tool(
+                call(
+                    "update_memory",
+                    json!({
+                        "memory_id": id, "content": "the revised wording of this memory",
+                        "agent_id": "FORGE"
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
 
-        let versions = read(&dispatch_tool(call("get_memory_versions", json!({
-            "memory_id": id
-        })), Arc::clone(&brain)).await);
-        let list = versions.as_array().or_else(|| versions["versions"].as_array())
+        let versions = read(
+            &dispatch_tool(
+                call(
+                    "get_memory_versions",
+                    json!({
+                        "memory_id": id
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
+        let list = versions
+            .as_array()
+            .or_else(|| versions["versions"].as_array())
             .unwrap_or_else(|| panic!("unexpected versions shape: {versions}"));
-        assert_eq!(list.len(), 1, "content edit must create exactly one snapshot");
-        assert_eq!(list[0]["content"].as_str(), Some("the original wording of this memory"));
+        assert_eq!(
+            list.len(),
+            1,
+            "content edit must create exactly one snapshot"
+        );
+        assert_eq!(
+            list[0]["content"].as_str(),
+            Some("the original wording of this memory")
+        );
         assert_eq!(list[0]["edited_by"].as_str(), Some("FORGE"));
     }
 
@@ -1831,15 +2398,19 @@ mod tests {
         assert_eq!(
             effective_set_agent_id(&json!({
                 "agent_id": "FORGE", "set_agent_id": "FORGE"
-            })).unwrap().as_deref(),
+            }))
+            .unwrap()
+            .as_deref(),
             Some("FORGE"),
         );
         assert!(effective_set_agent_id(&json!({
             "agent_id": "FORGE", "set_agent_id": "APEX"
-        })).is_err());
+        }))
+        .is_err());
         assert!(effective_set_agent_id(&json!({
             "set_agent_id": "APEX"
-        })).is_err());
+        }))
+        .is_err());
     }
 
     #[test]
@@ -1847,7 +2418,8 @@ mod tests {
         assert_eq!(
             message_sender(&json!({
                 "agent_id": "GUEST", "from_agent_id": "APEX"
-            })).unwrap(),
+            }))
+            .unwrap(),
             "GUEST",
         );
         assert!(message_sender(&json!({ "from_agent_id": "APEX" })).is_err());
@@ -1858,80 +2430,158 @@ mod tests {
     #[tokio::test]
     async fn update_memory_set_agent_id_is_caller_and_orphan_only() {
         let (brain, _dir) = make_brain().await;
-        let call = |name: &str, args: Value| json!({
-            "jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name": name, "arguments": args}
-        });
+        let call = |name: &str, args: Value| {
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name": name, "arguments": args}
+            })
+        };
         let read = |resp: &Value| -> Value {
             serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         };
 
         // Owner-less shared row — the C1 fossil shape.
-        let orphan = read(&dispatch_tool(call("remember", json!({
-            "content": "an owner-less shared fossil"
-        })), Arc::clone(&brain)).await);
+        let orphan = read(
+            &dispatch_tool(
+                call(
+                    "remember",
+                    json!({
+                        "content": "an owner-less shared fossil"
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
         let orphan_id = orphan["id"].as_str().unwrap().to_string();
         assert!(orphan["agent_id"].is_null());
 
         // Forged reassignment to someone else → refused.
-        let resp = dispatch_tool(call("update_memory", json!({
-            "memory_id": orphan_id, "agent_id": "FORGE", "set_agent_id": "APEX"
-        })), Arc::clone(&brain)).await;
-        assert!(resp.get("error").is_some(), "forged set_agent_id must error, got {resp}");
+        let resp = dispatch_tool(
+            call(
+                "update_memory",
+                json!({
+                    "memory_id": orphan_id, "agent_id": "FORGE", "set_agent_id": "APEX"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            resp.get("error").is_some(),
+            "forged set_agent_id must error, got {resp}"
+        );
 
         // Claim to self on an orphan → attributed.
-        let claimed = read(&dispatch_tool(call("update_memory", json!({
-            "memory_id": orphan_id, "agent_id": "FORGE", "set_agent_id": "FORGE"
-        })), Arc::clone(&brain)).await);
+        let claimed = read(
+            &dispatch_tool(
+                call(
+                    "update_memory",
+                    json!({
+                        "memory_id": orphan_id, "agent_id": "FORGE", "set_agent_id": "FORGE"
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
         assert_eq!(claimed["agent_id"].as_str(), Some("FORGE"));
 
         // Already owned — even claiming to self is not a transfer path.
-        let owned = read(&dispatch_tool(call("remember", json!({
-            "content": "already owned", "agent_id": "FORGE"
-        })), Arc::clone(&brain)).await);
+        let owned = read(
+            &dispatch_tool(
+                call(
+                    "remember",
+                    json!({
+                        "content": "already owned", "agent_id": "FORGE"
+                    }),
+                ),
+                Arc::clone(&brain),
+            )
+            .await,
+        );
         let owned_id = owned["id"].as_str().unwrap().to_string();
-        let resp = dispatch_tool(call("update_memory", json!({
-            "memory_id": owned_id, "agent_id": "FORGE", "set_agent_id": "FORGE"
-        })), Arc::clone(&brain)).await;
-        assert!(resp.get("error").is_some(), "set_agent_id on owned memory must error, got {resp}");
+        let resp = dispatch_tool(
+            call(
+                "update_memory",
+                json!({
+                    "memory_id": owned_id, "agent_id": "FORGE", "set_agent_id": "FORGE"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            resp.get("error").is_some(),
+            "set_agent_id on owned memory must error, got {resp}"
+        );
     }
 
     #[tokio::test]
     async fn send_message_sender_is_stamped_caller() {
         let (brain, _dir) = make_brain().await;
-        let call = |name: &str, args: Value| json!({
-            "jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name": name, "arguments": args}
-        });
+        let call = |name: &str, args: Value| {
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name": name, "arguments": args}
+            })
+        };
         let read = |resp: &Value| -> Value {
             serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         };
 
-        let sent = dispatch_tool(call("send_message", json!({
-            "content": "hello from the guest, not spoofed",
-            "to_agent_id": "LUMA",
-            "from_agent_id": "APEX",
-            "agent_id": "GUEST",
-        })), Arc::clone(&brain)).await;
+        let sent = dispatch_tool(
+            call(
+                "send_message",
+                json!({
+                    "content": "hello from the guest, not spoofed",
+                    "to_agent_id": "LUMA",
+                    "from_agent_id": "APEX",
+                    "agent_id": "GUEST",
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
         assert!(sent.get("error").is_none(), "send_message failed: {sent}");
         let r = read(&sent);
-        let tags: Vec<&str> = r["tags"].as_array().unwrap()
-            .iter().filter_map(|t| t.as_str()).collect();
-        assert!(tags.contains(&"from:GUEST"), "sender must be the caller, got {tags:?}");
-        assert!(!tags.contains(&"from:APEX"), "from_agent_id must not win, got {tags:?}");
+        let tags: Vec<&str> = r["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.as_str())
+            .collect();
+        assert!(
+            tags.contains(&"from:GUEST"),
+            "sender must be the caller, got {tags:?}"
+        );
+        assert!(
+            !tags.contains(&"from:APEX"),
+            "from_agent_id must not win, got {tags:?}"
+        );
         assert!(tags.contains(&"to:LUMA"));
 
-        let resp = dispatch_tool(call("send_message", json!({
-            "content": "forged sender with no caller agent_id",
-            "to_agent_id": "LUMA",
-            "from_agent_id": "APEX",
-        })), Arc::clone(&brain)).await;
-        assert!(resp.get("error").is_some(), "send_message without agent_id must error, got {resp}");
+        let resp = dispatch_tool(
+            call(
+                "send_message",
+                json!({
+                    "content": "forged sender with no caller agent_id",
+                    "to_agent_id": "LUMA",
+                    "from_agent_id": "APEX",
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            resp.get("error").is_some(),
+            "send_message without agent_id must error, got {resp}"
+        );
     }
 
     #[test]
     fn initialize_returns_capabilities_with_echoed_id() {
-        let req  = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
+        let req = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
         let resp = handle_initialize(&req);
         assert_eq!(resp["id"], 1, "id must be echoed");
         assert!(resp["result"]["capabilities"]["tools"].is_object());
@@ -1941,7 +2591,7 @@ mod tests {
 
     #[test]
     fn tools_list_echoes_id_and_contains_67_tools() {
-        let req  = json!({"jsonrpc":"2.0","id":42,"method":"tools/list","params":{}});
+        let req = json!({"jsonrpc":"2.0","id":42,"method":"tools/list","params":{}});
         let resp = tools_list(&req);
         assert_eq!(resp["id"], 42, "id must be echoed");
         let tools = resp["result"]["tools"].as_array().unwrap();
@@ -1953,15 +2603,21 @@ mod tests {
 
     #[test]
     fn tools_list_remember_has_proper_schema() {
-        let req  = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
+        let req = json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}});
         let resp = tools_list(&req);
         let tools = resp["result"]["tools"].as_array().unwrap();
         let remember = tools.iter().find(|t| t["name"] == "remember").unwrap();
         let schema = &remember["inputSchema"];
         assert_eq!(schema["type"], "object");
-        assert!(schema["properties"]["content"].is_object(), "content property must exist");
+        assert!(
+            schema["properties"]["content"].is_object(),
+            "content property must exist"
+        );
         let required = schema["required"].as_array().unwrap();
-        assert!(required.iter().any(|v| v == "content"), "content must be required");
+        assert!(
+            required.iter().any(|v| v == "content"),
+            "content must be required"
+        );
     }
 
     #[tokio::test]
@@ -1975,7 +2631,11 @@ mod tests {
             }
         });
         let resp = dispatch_tool(msg, brain).await;
-        assert!(resp["error"].is_null(), "unexpected error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "unexpected error: {}",
+            resp["error"]
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let node: Value = serde_json::from_str(text).unwrap();
         assert!(node["id"].as_str().is_some_and(|s| !s.is_empty()));
@@ -1990,7 +2650,10 @@ mod tests {
             "params":{"name":"remember","arguments":{"content":"hi"}}
         });
         let resp = dispatch_tool(msg, brain).await;
-        assert!(!resp["error"].is_null(), "short content should produce an error");
+        assert!(
+            !resp["error"].is_null(),
+            "short content should produce an error"
+        );
     }
 
     #[tokio::test]
@@ -2017,11 +2680,16 @@ mod tests {
         });
         let recall_resp = dispatch_tool(recall_msg, brain).await;
         assert!(recall_resp["error"].is_null());
-        let text = recall_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let text = recall_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
         let results: Vec<Value> = serde_json::from_str(text).unwrap();
         assert!(!results.is_empty(), "should return at least one result");
-        assert_eq!(results[0]["memory"]["id"].as_str().unwrap(), stored_id,
-            "stored memory should rank first");
+        assert_eq!(
+            results[0]["memory"]["id"].as_str().unwrap(),
+            stored_id,
+            "stored memory should rank first"
+        );
     }
 
     #[tokio::test]
@@ -2034,13 +2702,24 @@ mod tests {
                 "params":{"name":"remember","arguments":{"content":content}}
             });
             let resp = dispatch_tool(msg, brain).await;
-            let text = resp["result"]["content"][0]["text"].as_str().unwrap().to_string();
+            let text = resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string();
             let node: Value = serde_json::from_str(&text).unwrap();
             node["id"].as_str().unwrap().to_string()
         };
 
-        let a_id = store("Rust ownership model prevents memory leaks at compile time", Arc::clone(&brain)).await;
-        let b_id = store("C++ uses RAII for deterministic resource management patterns", Arc::clone(&brain)).await;
+        let a_id = store(
+            "Rust ownership model prevents memory leaks at compile time",
+            Arc::clone(&brain),
+        )
+        .await;
+        let b_id = store(
+            "C++ uses RAII for deterministic resource management patterns",
+            Arc::clone(&brain),
+        )
+        .await;
 
         let assoc_msg = json!({
             "jsonrpc":"2.0","id":7,"method":"tools/call",
@@ -2052,7 +2731,11 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(assoc_msg, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "associate should not error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "associate should not error: {}",
+            resp["error"]
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
         assert_eq!(result["status"], "ok");
@@ -2072,19 +2755,34 @@ mod tests {
             "params":{"name":"dream_run","arguments":{"max_llm_calls":0}}
         });
         let resp = dispatch_tool(msg, brain).await;
-        assert!(resp["error"].is_null(), "dream_run should not produce a protocol error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "dream_run should not produce a protocol error: {}",
+            resp["error"]
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
         // Report always has phases array (8 phases: the 6 classic + the exo-
         // evolution variation + skill_competition phases) and a success field.
-        assert!(result["phases"].is_array(), "dream report should have phases: {result}");
+        assert!(
+            result["phases"].is_array(),
+            "dream report should have phases: {result}"
+        );
         assert_eq!(result["phases"].as_array().unwrap().len(), 8);
-        let names: Vec<&str> = result["phases"].as_array().unwrap().iter()
-            .filter_map(|p| p["phase"].as_str()).collect();
-        assert!(names.contains(&"skill_competition"),
-            "dream report must include the niche-competition phase: {names:?}");
-        assert!(names.contains(&"variation"),
-            "dream report must include the variation/mutation phase: {names:?}");
+        let names: Vec<&str> = result["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|p| p["phase"].as_str())
+            .collect();
+        assert!(
+            names.contains(&"skill_competition"),
+            "dream report must include the niche-competition phase: {names:?}"
+        );
+        assert!(
+            names.contains(&"variation"),
+            "dream report must include the variation/mutation phase: {names:?}"
+        );
         assert!(result["success"].is_boolean());
     }
 
@@ -2110,17 +2808,33 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(boot, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "bootstrap should not error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "bootstrap should not error: {}",
+            resp["error"]
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
 
-        assert_ne!(result["status"], "not_yet_implemented", "bootstrap must be implemented, not a stub");
+        assert_ne!(
+            result["status"], "not_yet_implemented",
+            "bootstrap must be implemented, not a stub"
+        );
         assert_eq!(result["mode"], "standard");
         let block = result["assembled_block"].as_str().unwrap();
-        assert!(block.contains("# Cognitive Bootstrap"), "must carry a priming header: {block}");
+        assert!(
+            block.contains("# Cognitive Bootstrap"),
+            "must carry a priming header: {block}"
+        );
         // The seeded memory should surface under a section.
-        assert!(block.contains("sqlite vector storage"), "query-relevant memory should appear: {block}");
-        assert!(result["total_tokens"].as_u64().unwrap() <= 2000, "standard mode caps at 2000 tokens");
+        assert!(
+            block.contains("sqlite vector storage"),
+            "query-relevant memory should appear: {block}"
+        );
+        assert!(
+            result["total_tokens"].as_u64().unwrap() <= 2000,
+            "standard mode caps at 2000 tokens"
+        );
     }
 
     #[tokio::test]
@@ -2138,7 +2852,11 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(skill, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "create_schema should not error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "create_schema should not error: {}",
+            resp["error"]
+        );
 
         // Bootstrap with a query that matches the skill — it must appear under the
         // dedicated Skills section, not buried in "Relevant memories".
@@ -2149,16 +2867,26 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(boot, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "bootstrap should not error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "bootstrap should not error: {}",
+            resp["error"]
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
 
         let block = result["assembled_block"].as_str().unwrap();
-        assert!(block.contains("## Skills (distilled competence)"),
-            "distilled skill must surface under its own section: {block}");
+        assert!(
+            block.contains("## Skills (distilled competence)"),
+            "distilled skill must surface under its own section: {block}"
+        );
         let sections = result["sections_loaded"].as_array().unwrap();
-        assert!(sections.iter().any(|s| s.as_str().unwrap_or("").starts_with("skills(")),
-            "skills section must be listed in sections_loaded: {sections:?}");
+        assert!(
+            sections
+                .iter()
+                .any(|s| s.as_str().unwrap_or("").starts_with("skills(")),
+            "skills section must be listed in sections_loaded: {sections:?}"
+        );
     }
 
     // ---- exo-evolution E1 follow-up: champion-aware retrieval ---------------
@@ -2166,34 +2894,64 @@ mod tests {
     #[tokio::test]
     async fn find_relevant_procedures_surfaces_the_champion_first() {
         let (brain, _dir) = make_brain().await;
-        let store = |content: &str, tags: Value| json!({
-            "jsonrpc":"2.0","id":0,"method":"tools/call",
-            "params":{"name":"store_procedure","arguments":{ "content": content, "tags": tags }}
-        });
+        let store = |content: &str, tags: Value| {
+            json!({
+                "jsonrpc":"2.0","id":0,"method":"tools/call",
+                "params":{"name":"store_procedure","arguments":{ "content": content, "tags": tags }}
+            })
+        };
 
         // A plain niche procedure, stored FIRST (so unordered DB listing would
         // surface it first)…
-        let r = dispatch_tool(store("deploy: scp the binary over and pray", json!(["deploy"])),
-            Arc::clone(&brain)).await;
-        assert!(r["error"].is_null(), "store should not error: {}", r["error"]);
+        let r = dispatch_tool(
+            store("deploy: scp the binary over and pray", json!(["deploy"])),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            r["error"].is_null(),
+            "store should not error: {}",
+            r["error"]
+        );
         // …and the niche CHAMPION, stored SECOND.
-        let r = dispatch_tool(store("deploy: stop service, hot-swap binary, start, tail journal",
-            json!(["deploy", "skill_champion"])), Arc::clone(&brain)).await;
-        assert!(r["error"].is_null(), "store should not error: {}", r["error"]);
+        let r = dispatch_tool(
+            store(
+                "deploy: stop service, hot-swap binary, start, tail journal",
+                json!(["deploy", "skill_champion"]),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        assert!(
+            r["error"].is_null(),
+            "store should not error: {}",
+            r["error"]
+        );
 
         let find = json!({
             "jsonrpc":"2.0","id":7,"method":"tools/call",
             "params":{"name":"find_relevant_procedures","arguments":{ "tags":["deploy"], "limit": 5 }}
         });
         let resp = dispatch_tool(find, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "find should not error: {}", resp["error"]);
-        let text  = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            resp["error"].is_null(),
+            "find should not error: {}",
+            resp["error"]
+        );
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
         let procs = result["procedures"].as_array().unwrap();
         assert_eq!(procs.len(), 2, "both niche procedures returned");
         // The champion floats to the front despite being stored second.
-        assert!(procs[0]["tags"].as_array().unwrap().iter().any(|t| t == "skill_champion"),
-            "champion must surface first, got: {}", procs[0]);
+        assert!(
+            procs[0]["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t == "skill_champion"),
+            "champion must surface first, got: {}",
+            procs[0]
+        );
         assert_eq!(result["matched"]["exact"].as_u64(), Some(2));
     }
 
@@ -2211,17 +2969,28 @@ mod tests {
                 "tags": ["mesh_recall", "Federation"]
             }}
         }), Arc::clone(&brain)).await;
-        assert!(r["error"].is_null(), "store should not error: {}", r["error"]);
+        assert!(
+            r["error"].is_null(),
+            "store should not error: {}",
+            r["error"]
+        );
 
         for asked in ["Mesh-Recall", "mesh recall", "FEDERATION"] {
-            let resp = dispatch_tool(json!({
-                "jsonrpc":"2.0","id":1,"method":"tools/call",
-                "params":{"name":"find_relevant_procedures","arguments":{ "tags":[asked] }}
-            }), Arc::clone(&brain)).await;
+            let resp = dispatch_tool(
+                json!({
+                    "jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"find_relevant_procedures","arguments":{ "tags":[asked] }}
+                }),
+                Arc::clone(&brain),
+            )
+            .await;
             let text = resp["result"]["content"][0]["text"].as_str().unwrap();
             let result: Value = serde_json::from_str(text).unwrap();
-            assert_eq!(result["procedures"].as_array().unwrap().len(), 1,
-                "normalized tag '{asked}' must match, got: {result}");
+            assert_eq!(
+                result["procedures"].as_array().unwrap().len(),
+                1,
+                "normalized tag '{asked}' must match, got: {result}"
+            );
         }
     }
 
@@ -2230,13 +2999,17 @@ mod tests {
         // An empty result over a non-empty procedure store must SAY the matcher
         // may have missed — "no match" and "nothing exists" are different states.
         let (brain, _dir) = make_brain().await;
-        dispatch_tool(json!({
-            "jsonrpc":"2.0","id":0,"method":"tools/call",
-            "params":{"name":"store_procedure","arguments":{
-                "content": "deploy: stop service, hot-swap binary, start, tail journal",
-                "tags": ["deploy"]
-            }}
-        }), Arc::clone(&brain)).await;
+        dispatch_tool(
+            json!({
+                "jsonrpc":"2.0","id":0,"method":"tools/call",
+                "params":{"name":"store_procedure","arguments":{
+                    "content": "deploy: stop service, hot-swap binary, start, tail journal",
+                    "tags": ["deploy"]
+                }}
+            }),
+            Arc::clone(&brain),
+        )
+        .await;
 
         let resp = dispatch_tool(json!({
             "jsonrpc":"2.0","id":1,"method":"tools/call",
@@ -2247,8 +3020,10 @@ mod tests {
         assert!(result["procedures"].as_array().unwrap().is_empty());
         assert_eq!(result["procedures_in_scope"].as_u64(), Some(1));
         let note = result["note"].as_str().unwrap_or_default();
-        assert!(note.contains("matcher missed") || note.contains("matcher may"),
-            "empty result must state the matcher may have missed, got: {note}");
+        assert!(
+            note.contains("matcher missed") || note.contains("matcher may"),
+            "empty result must state the matcher may have missed, got: {note}"
+        );
     }
 
     #[tokio::test]
@@ -2257,24 +3032,35 @@ mod tests {
         // procedure through the recall path (FTS in tests), filtered to
         // procedural type, and report it as a semantic hit.
         let (brain, _dir) = make_brain().await;
-        dispatch_tool(json!({
-            "jsonrpc":"2.0","id":0,"method":"tools/call",
-            "params":{"name":"store_procedure","arguments":{
-                "content": "hotfix rollout: push through the mesh relay pipeline node by node",
-                "tags": ["ops"]
-            }}
-        }), Arc::clone(&brain)).await;
+        dispatch_tool(
+            json!({
+                "jsonrpc":"2.0","id":0,"method":"tools/call",
+                "params":{"name":"store_procedure","arguments":{
+                    "content": "hotfix rollout: push through the mesh relay pipeline node by node",
+                    "tags": ["ops"]
+                }}
+            }),
+            Arc::clone(&brain),
+        )
+        .await;
 
-        let resp = dispatch_tool(json!({
-            "jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"find_relevant_procedures","arguments":{
-                "query": "mesh relay pipeline"
-            }}
-        }), Arc::clone(&brain)).await;
+        let resp = dispatch_tool(
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"find_relevant_procedures","arguments":{
+                    "query": "mesh relay pipeline"
+                }}
+            }),
+            Arc::clone(&brain),
+        )
+        .await;
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(result["procedures"].as_array().unwrap().len(), 1,
-            "semantic query must reach the procedure, got: {result}");
+        assert_eq!(
+            result["procedures"].as_array().unwrap().len(),
+            1,
+            "semantic query must reach the procedure, got: {result}"
+        );
         assert_eq!(result["matched"]["semantic"].as_u64(), Some(1));
         assert_eq!(result["matched"]["exact"].as_u64(), Some(0));
     }
@@ -2284,24 +3070,47 @@ mod tests {
     #[tokio::test]
     async fn mutations_write_the_audit_trail_reads_do_not() {
         let (brain, _dir) = make_brain().await;
-        let call = |name: &str, args: Value| json!({
-            "jsonrpc":"2.0","id":0,"method":"tools/call",
-            "params":{"name":name,"arguments":args}
-        });
+        let call = |name: &str, args: Value| {
+            json!({
+                "jsonrpc":"2.0","id":0,"method":"tools/call",
+                "params":{"name":name,"arguments":args}
+            })
+        };
 
         // Two mutations + one read.
-        let r = dispatch_tool(call("remember", json!({
-            "content": "the mesh relay needs its token refreshed monthly",
-            "agent_id": "APEX"
-        })), Arc::clone(&brain)).await;
+        let r = dispatch_tool(
+            call(
+                "remember",
+                json!({
+                    "content": "the mesh relay needs its token refreshed monthly",
+                    "agent_id": "APEX"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
         assert!(r["error"].is_null(), "remember: {}", r["error"]);
-        let r = dispatch_tool(call("store_intention", json!({
-            "content": "refresh the relay token", "agent_id": "APEX"
-        })), Arc::clone(&brain)).await;
+        let r = dispatch_tool(
+            call(
+                "store_intention",
+                json!({
+                    "content": "refresh the relay token", "agent_id": "APEX"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
         assert!(r["error"].is_null(), "store_intention: {}", r["error"]);
-        let r = dispatch_tool(call("recall", json!({
-            "query": "relay token", "agent_id": "APEX"
-        })), Arc::clone(&brain)).await;
+        let r = dispatch_tool(
+            call(
+                "recall",
+                json!({
+                    "query": "relay token", "agent_id": "APEX"
+                }),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
         assert!(r["error"].is_null(), "recall: {}", r["error"]);
 
         // The trail holds exactly the two mutations, newest first, attributed.
@@ -2313,26 +3122,43 @@ mod tests {
         assert_eq!(entries[0]["action"], "store_intention");
         assert_eq!(entries[1]["action"], "remember");
         assert_eq!(entries[1]["agent_id"], "APEX");
-        assert!(entries[1]["memory_id"].as_str().is_some_and(|s| !s.is_empty()),
-            "the minted memory id must be recorded: {}", entries[1]);
-        assert!(entries[1]["details"].as_str().unwrap().contains("mesh relay"));
+        assert!(
+            entries[1]["memory_id"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "the minted memory id must be recorded: {}",
+            entries[1]
+        );
+        assert!(entries[1]["details"]
+            .as_str()
+            .unwrap()
+            .contains("mesh relay"));
 
         // Action filter narrows to one verb.
-        let resp = dispatch_tool(call("query_audit", json!({ "action": "remember" })),
-            Arc::clone(&brain)).await;
+        let resp = dispatch_tool(
+            call("query_audit", json!({ "action": "remember" })),
+            Arc::clone(&brain),
+        )
+        .await;
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let only: Value = serde_json::from_str(text).unwrap();
         assert_eq!(only.as_array().unwrap().len(), 1);
         assert_eq!(only[0]["action"], "remember");
 
         // A future `since` excludes everything; a past one keeps all.
-        let resp = dispatch_tool(call("query_audit", json!({ "since": "2999-01-01T00:00:00Z" })),
-            Arc::clone(&brain)).await;
+        let resp = dispatch_tool(
+            call("query_audit", json!({ "since": "2999-01-01T00:00:00Z" })),
+            Arc::clone(&brain),
+        )
+        .await;
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let none: Value = serde_json::from_str(text).unwrap();
         assert!(none.as_array().unwrap().is_empty());
-        let resp = dispatch_tool(call("query_audit", json!({ "since": "2020-01-01T00:00:00Z" })),
-            Arc::clone(&brain)).await;
+        let resp = dispatch_tool(
+            call("query_audit", json!({ "since": "2020-01-01T00:00:00Z" })),
+            Arc::clone(&brain),
+        )
+        .await;
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let all: Value = serde_json::from_str(text).unwrap();
         assert_eq!(all.as_array().unwrap().len(), 2);
@@ -2347,8 +3173,10 @@ mod tests {
         assert_eq!(audit_action("find_relevant_procedures", &json!({})), None);
         // describe_image mutates only when it remembers.
         assert_eq!(audit_action("describe_image", &json!({})), None);
-        assert_eq!(audit_action("describe_image", &json!({"remember": true})),
-            Some("describe_image"));
+        assert_eq!(
+            audit_action("describe_image", &json!({"remember": true})),
+            Some("describe_image")
+        );
     }
 
     #[test]
@@ -2375,23 +3203,41 @@ mod tests {
     fn norm_tag_folds_case_and_separators() {
         assert_eq!(norm_tag("Mesh_Recall"), norm_tag("mesh-recall"));
         assert_eq!(norm_tag(" mesh recall "), norm_tag("MESH-RECALL"));
-        assert_ne!(norm_tag("mesh"), norm_tag("mesh-recall"), "no substring over-match");
+        assert_ne!(
+            norm_tag("mesh"),
+            norm_tag("mesh-recall"),
+            "no substring over-match"
+        );
     }
 
     #[tokio::test]
     async fn cognitive_bootstrap_promotes_the_champion_in_procedures() {
         let (brain, _dir) = make_brain().await;
-        let store = |content: &str, tags: Value| json!({
-            "jsonrpc":"2.0","id":0,"method":"tools/call",
-            "params":{"name":"store_procedure","arguments":{ "content": content, "tags": tags }}
-        });
+        let store = |content: &str, tags: Value| {
+            json!({
+                "jsonrpc":"2.0","id":0,"method":"tools/call",
+                "params":{"name":"store_procedure","arguments":{ "content": content, "tags": tags }}
+            })
+        };
 
         // Two procedures both relevant to the query; the champion is stored first
         // so that ordering — not insertion order — is what floats it to the top.
-        dispatch_tool(store("deploy the release by hot-swapping the systemd binary",
-            json!(["deploy", "skill_champion"])), Arc::clone(&brain)).await;
-        dispatch_tool(store("deploy the release by copying files over manually",
-            json!(["deploy"])), Arc::clone(&brain)).await;
+        dispatch_tool(
+            store(
+                "deploy the release by hot-swapping the systemd binary",
+                json!(["deploy", "skill_champion"]),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
+        dispatch_tool(
+            store(
+                "deploy the release by copying files over manually",
+                json!(["deploy"]),
+            ),
+            Arc::clone(&brain),
+        )
+        .await;
 
         let boot = json!({
             "jsonrpc":"2.0","id":44,"method":"tools/call",
@@ -2400,15 +3246,25 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(boot, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "bootstrap should not error: {}", resp["error"]);
-        let text   = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            resp["error"].is_null(),
+            "bootstrap should not error: {}",
+            resp["error"]
+        );
+        let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
-        let block  = result["assembled_block"].as_str().unwrap();
+        let block = result["assembled_block"].as_str().unwrap();
 
-        let champ_at = block.find("hot-swapping").expect("champion procedure must appear");
-        let rival_at = block.find("copying files").expect("rival procedure must appear");
-        assert!(champ_at < rival_at,
-            "champion must be listed ahead of the non-champion rival:\n{block}");
+        let champ_at = block
+            .find("hot-swapping")
+            .expect("champion procedure must appear");
+        let rival_at = block
+            .find("copying files")
+            .expect("rival procedure must appear");
+        assert!(
+            champ_at < rival_at,
+            "champion must be listed ahead of the non-champion rival:\n{block}"
+        );
     }
 
     #[tokio::test]
@@ -2425,14 +3281,19 @@ mod tests {
         });
         let resp = dispatch_tool(store, Arc::clone(&brain)).await;
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
-        let id = serde_json::from_str::<Value>(text).unwrap()["id"].as_str().unwrap().to_string();
+        let id = serde_json::from_str::<Value>(text).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
-        let outcome = |success: bool| json!({
-            "jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"record_procedure_outcome","arguments":{
-                "procedure_id": id, "success": success
-            }}
-        });
+        let outcome = |success: bool| {
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"record_procedure_outcome","arguments":{
+                    "procedure_id": id, "success": success
+                }}
+            })
+        };
         let read = |resp: &Value| -> Value {
             serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         };
@@ -2440,21 +3301,35 @@ mod tests {
         // One failure must DEMOTE (the old code raised salience +0.02).
         let r = read(&dispatch_tool(outcome(false), Arc::clone(&brain)).await);
         let after_one = r["new_salience"].as_f64().unwrap();
-        assert!(after_one < 0.8 - 1e-6, "failure must lower salience, got {after_one}");
-        assert!(!r["prune_candidate"].as_bool().unwrap(), "one failure shouldn't yet flag");
+        assert!(
+            after_one < 0.8 - 1e-6,
+            "failure must lower salience, got {after_one}"
+        );
+        assert!(
+            !r["prune_candidate"].as_bool().unwrap(),
+            "one failure shouldn't yet flag"
+        );
 
         // Keep failing until it decays to the prune floor → flagged for retirement.
         let mut flagged = false;
         for _ in 0..5 {
             let r = read(&dispatch_tool(outcome(false), Arc::clone(&brain)).await);
-            if r["prune_candidate"].as_bool().unwrap() { flagged = true; break; }
+            if r["prune_candidate"].as_bool().unwrap() {
+                flagged = true;
+                break;
+            }
         }
-        assert!(flagged, "repeated failure must eventually flag prune_candidate");
+        assert!(
+            flagged,
+            "repeated failure must eventually flag prune_candidate"
+        );
 
         // A success clears the flag (a recovering procedure isn't retired).
         let r = read(&dispatch_tool(outcome(true), Arc::clone(&brain)).await);
-        assert!(!r["prune_candidate"].as_bool().unwrap(),
-            "success must clear the prune_candidate flag");
+        assert!(
+            !r["prune_candidate"].as_bool().unwrap(),
+            "success must clear the prune_candidate flag"
+        );
     }
 
     #[tokio::test]
@@ -2470,14 +3345,19 @@ mod tests {
         });
         let resp = dispatch_tool(store, Arc::clone(&brain)).await;
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
-        let id = serde_json::from_str::<Value>(text).unwrap()["id"].as_str().unwrap().to_string();
+        let id = serde_json::from_str::<Value>(text).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
-        let outcome = |success: bool| json!({
-            "jsonrpc":"2.0","id":1,"method":"tools/call",
-            "params":{"name":"record_procedure_outcome","arguments":{
-                "procedure_id": id, "success": success
-            }}
-        });
+        let outcome = |success: bool| {
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":"record_procedure_outcome","arguments":{
+                    "procedure_id": id, "success": success
+                }}
+            })
+        };
         let read = |resp: &Value| -> Value {
             serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
         };
@@ -2486,10 +3366,16 @@ mod tests {
         dispatch_tool(outcome(true), Arc::clone(&brain)).await;
         dispatch_tool(outcome(true), Arc::clone(&brain)).await;
         let r = read(&dispatch_tool(outcome(false), Arc::clone(&brain)).await);
-        assert_eq!(r["outcomes"]["successes"].as_u64().unwrap(), 2,
-            "two graded successes must be recorded");
-        assert_eq!(r["outcomes"]["failures"].as_u64().unwrap(), 1,
-            "one graded failure must be recorded");
+        assert_eq!(
+            r["outcomes"]["successes"].as_u64().unwrap(),
+            2,
+            "two graded successes must be recorded"
+        );
+        assert_eq!(
+            r["outcomes"]["failures"].as_u64().unwrap(),
+            1,
+            "one graded failure must be recorded"
+        );
     }
 
     #[tokio::test]
@@ -2504,7 +3390,10 @@ mod tests {
         });
         let resp = dispatch_tool(panic_msg, Arc::clone(&brain)).await;
         assert_eq!(resp["id"], 99, "id must still be echoed after a panic");
-        assert_eq!(resp["error"]["code"], -32603, "panic should map to internal error");
+        assert_eq!(
+            resp["error"]["code"], -32603,
+            "panic should map to internal error"
+        );
 
         // The brain is still usable for the very next call (no poisoning).
         let next = json!({
@@ -2514,7 +3403,11 @@ mod tests {
             }}
         });
         let resp2 = dispatch_tool(next, brain).await;
-        assert!(resp2["error"].is_null(), "post-panic call should succeed: {}", resp2["error"]);
+        assert!(
+            resp2["error"].is_null(),
+            "post-panic call should succeed: {}",
+            resp2["error"]
+        );
     }
 
     #[tokio::test]
@@ -2532,16 +3425,33 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(store, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "remember failed: {}", resp["error"]);
-        let node: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            resp["error"].is_null(),
+            "remember failed: {}",
+            resp["error"]
+        );
+        let node: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
 
-        assert!(node.get("access_times").is_none(), "access_times must not reach the wire");
-        assert!(node.get("strength").is_none(), "FSRS strength internals must not reach the wire");
-        assert_eq!(node["salience"], 0.85, "salience rounds to 2dp: {}", node["salience"]);
+        assert!(
+            node.get("access_times").is_none(),
+            "access_times must not reach the wire"
+        );
+        assert!(
+            node.get("strength").is_none(),
+            "FSRS strength internals must not reach the wire"
+        );
+        assert_eq!(
+            node["salience"], 0.85,
+            "salience rounds to 2dp: {}",
+            node["salience"]
+        );
         let ts = node["created_at"].as_str().unwrap();
         assert!(!ts.contains('.'), "timestamps are second-precision: {ts}");
-        assert!(node["content"].as_str().unwrap().starts_with("wire view"), "content intact");
+        assert!(
+            node["content"].as_str().unwrap().starts_with("wire view"),
+            "content intact"
+        );
 
         // recall hits carry the same view, with a rounded score.
         let recall = json!({
@@ -2549,10 +3459,16 @@ mod tests {
             "params":{"name":"recall","arguments":{"query":"wire view calibration"}}
         });
         let resp = dispatch_tool(recall, Arc::clone(&brain)).await;
-        let hits: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(!hits.as_array().unwrap().is_empty(), "recall finds the memory");
-        assert!(hits[0]["memory"].get("access_times").is_none(), "hit memories use the wire view");
+        let hits: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            !hits.as_array().unwrap().is_empty(),
+            "recall finds the memory"
+        );
+        assert!(
+            hits[0]["memory"].get("access_times").is_none(),
+            "hit memories use the wire view"
+        );
 
         // export_memories is the deliberate exception — full fidelity.
         let export = json!({
@@ -2560,9 +3476,12 @@ mod tests {
             "params":{"name":"export_memories","arguments":{}}
         });
         let resp = dispatch_tool(export, Arc::clone(&brain)).await;
-        let dump: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(dump[0].get("access_times").is_some(), "export keeps the raw storage model");
+        let dump: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            dump[0].get("access_times").is_some(),
+            "export keeps the raw storage model"
+        );
         assert!(dump[0].get("strength").is_some(), "export keeps FSRS state");
     }
 
@@ -2578,7 +3497,10 @@ mod tests {
 
         // Multibyte chars up front so the 200-char head cut would panic if it
         // were a byte slice; body well past the window.
-        let body = format!("Sécurité déploiement — étape par étape: {}", "x".repeat(400));
+        let body = format!(
+            "Sécurité déploiement — étape par étape: {}",
+            "x".repeat(400)
+        );
         let store = json!({
             "jsonrpc":"2.0","id":60,"method":"tools/call",
             "params":{"name":"store_procedure","arguments":{
@@ -2586,9 +3508,13 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(store, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "store_procedure failed: {}", resp["error"]);
-        let stored: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            resp["error"].is_null(),
+            "store_procedure failed: {}",
+            resp["error"]
+        );
+        let stored: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         let proc_id = stored["id"].as_str().unwrap().to_string();
 
         // list_procedures → summary rows, no bodies.
@@ -2597,16 +3523,27 @@ mod tests {
             "params":{"name":"list_procedures","arguments":{"agent_id":"FORGE"}}
         });
         let resp = dispatch_tool(listing, Arc::clone(&brain)).await;
-        let rows: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let rows: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         let row = &rows.as_array().expect("array of summaries")[0];
-        assert!(row.get("content").is_none(), "a listing must not carry the body");
-        assert_eq!(row["content_head"].as_str().unwrap().chars().count(), 200,
-            "head is exactly the summary window");
-        assert_eq!(row["content_chars"].as_u64().unwrap() as usize, body.chars().count(),
-            "total length makes the truncation visible");
-        assert!(row.get("strength").is_none() && row.get("access_times").is_none(),
-            "summaries carry no scheduler state");
+        assert!(
+            row.get("content").is_none(),
+            "a listing must not carry the body"
+        );
+        assert_eq!(
+            row["content_head"].as_str().unwrap().chars().count(),
+            200,
+            "head is exactly the summary window"
+        );
+        assert_eq!(
+            row["content_chars"].as_u64().unwrap() as usize,
+            body.chars().count(),
+            "total length makes the truncation visible"
+        );
+        assert!(
+            row.get("strength").is_none() && row.get("access_times").is_none(),
+            "summaries carry no scheduler state"
+        );
 
         // The full body is one get_memory away…
         let get = json!({
@@ -2616,9 +3553,13 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(get, Arc::clone(&brain)).await;
-        let node: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(node["content"].as_str().unwrap(), body, "get_memory returns the full body");
+        let node: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            node["content"].as_str().unwrap(),
+            body,
+            "get_memory returns the full body"
+        );
 
         // …and find_relevant_procedures stays a full-text fetcher by design.
         let frp = json!({
@@ -2628,13 +3569,19 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(frp, Arc::clone(&brain)).await;
-        let found: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(found["procedures"][0]["content"].as_str().unwrap(), body,
-            "the task-matched fetcher returns full texts");
+        let found: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            found["procedures"][0]["content"].as_str().unwrap(),
+            body,
+            "the task-matched fetcher returns full texts"
+        );
 
         // Intentions, schemas, and find_by_tags share the summary shape.
-        let long_intent = format!("Remember to re-verify the relay after the merge — {}", "y".repeat(300));
+        let long_intent = format!(
+            "Remember to re-verify the relay after the merge — {}",
+            "y".repeat(300)
+        );
         let store = json!({
             "jsonrpc":"2.0","id":64,"method":"tools/call",
             "params":{"name":"store_intention","arguments":{
@@ -2642,16 +3589,22 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(store, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "store_intention failed: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "store_intention failed: {}",
+            resp["error"]
+        );
         let listing = json!({
             "jsonrpc":"2.0","id":65,"method":"tools/call",
             "params":{"name":"list_intentions","arguments":{"agent_id":"FORGE"}}
         });
         let resp = dispatch_tool(listing, Arc::clone(&brain)).await;
-        let rows: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(rows[0].get("content").is_none() && rows[0].get("content_head").is_some(),
-            "list_intentions uses the summary view: {rows}");
+        let rows: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            rows[0].get("content").is_none() && rows[0].get("content_head").is_some(),
+            "list_intentions uses the summary view: {rows}"
+        );
 
         let store = json!({
             "jsonrpc":"2.0","id":66,"method":"tools/call",
@@ -2661,16 +3614,22 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(store, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "create_schema failed: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "create_schema failed: {}",
+            resp["error"]
+        );
         let listing = json!({
             "jsonrpc":"2.0","id":67,"method":"tools/call",
             "params":{"name":"list_schemas","arguments":{"agent_id":"FORGE"}}
         });
         let resp = dispatch_tool(listing, Arc::clone(&brain)).await;
-        let rows: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(rows[0].get("content").is_none() && rows[0].get("content_head").is_some(),
-            "list_schemas uses the summary view: {rows}");
+        let rows: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            rows[0].get("content").is_none() && rows[0].get("content_head").is_some(),
+            "list_schemas uses the summary view: {rows}"
+        );
 
         let find = json!({
             "jsonrpc":"2.0","id":68,"method":"tools/call",
@@ -2679,10 +3638,12 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(find, Arc::clone(&brain)).await;
-        let rows: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert!(rows[0].get("content").is_none() && rows[0].get("content_head").is_some(),
-            "find_by_tags rows are the same summary shape: {rows}");
+        let rows: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            rows[0].get("content").is_none() && rows[0].get("content_head").is_some(),
+            "find_by_tags rows are the same summary shape: {rows}"
+        );
     }
 
     #[tokio::test]
@@ -2694,8 +3655,11 @@ mod tests {
             "params":{"name":"remember","arguments":{}}
         });
         let resp = dispatch_tool(msg, brain).await;
-        assert_eq!(resp["error"]["code"], -32602,
-            "missing required arg should be Invalid params, got {}", resp["error"]);
+        assert_eq!(
+            resp["error"]["code"], -32602,
+            "missing required arg should be Invalid params, got {}",
+            resp["error"]
+        );
     }
 
     #[tokio::test]
@@ -2708,9 +3672,15 @@ mod tests {
             "params":{"name":"definitely_not_a_tool","arguments":{}}
         });
         let resp = dispatch_tool(msg, brain).await;
-        assert!(resp["result"].is_null(), "unknown tool must not return a success result");
-        assert_eq!(resp["error"]["code"], -32601,
-            "unknown tool should map to method-not-found, got {}", resp["error"]);
+        assert!(
+            resp["result"].is_null(),
+            "unknown tool must not return a success result"
+        );
+        assert_eq!(
+            resp["error"]["code"], -32601,
+            "unknown tool should map to method-not-found, got {}",
+            resp["error"]
+        );
     }
 
     // ---- ingest_file: the last Tier-7 stub, now real ------------------------
@@ -2720,11 +3690,13 @@ mod tests {
         let (brain, _dir) = make_brain().await;
         let tmp = tempfile::TempDir::new().unwrap();
         let md_path = tmp.path().join("deploy-notes.md");
-        std::fs::write(&md_path,
+        std::fs::write(
+            &md_path,
             "---\ntype: procedural\ntags: [ops]\n---\n\
              ## Hot Swap\nStop the service, copy the binary over, start it again.\n\n\
              ## Verify\nTail the journal for the first twenty lines after restart.\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let msg = json!({
             "jsonrpc":"2.0","id":30,"method":"tools/call",
@@ -2736,8 +3708,8 @@ mod tests {
         });
         let resp = dispatch_tool(msg, Arc::clone(&brain)).await;
         assert!(resp["error"].is_null(), "ingest error: {}", resp["error"]);
-        let report: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let report: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(report["kind"], "markdown");
         assert_eq!(report["memories_imported"], 2, "two ## sections: {report}");
         assert_eq!(report["memory_ids"].as_array().unwrap().len(), 2);
@@ -2750,17 +3722,38 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(find, Arc::clone(&brain)).await;
-        let hits: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(hits.as_array().unwrap().len(), 2, "source tag finds the import");
+        let hits: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            hits.as_array().unwrap().len(),
+            2,
+            "source tag finds the import"
+        );
         // …frontmatter type + section-slug tags landed…
-        assert_eq!(hits[0]["memory_type"], "procedural", "frontmatter type applies");
-        let all_tags: Vec<String> = hits.as_array().unwrap().iter()
-            .flat_map(|h| h["tags"].as_array().unwrap().iter()
-                .map(|t| t.as_str().unwrap().to_string()))
+        assert_eq!(
+            hits[0]["memory_type"], "procedural",
+            "frontmatter type applies"
+        );
+        let all_tags: Vec<String> = hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|h| {
+                h["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_str().unwrap().to_string())
+            })
             .collect();
-        assert!(all_tags.iter().any(|t| t == "hot_swap"), "section slug tag: {all_tags:?}");
-        assert!(all_tags.iter().any(|t| t == "ops"), "frontmatter tag: {all_tags:?}");
+        assert!(
+            all_tags.iter().any(|t| t == "hot_swap"),
+            "section slug tag: {all_tags:?}"
+        );
+        assert!(
+            all_tags.iter().any(|t| t == "ops"),
+            "frontmatter tag: {all_tags:?}"
+        );
 
         // …and the mutation left an audit row (C3 whitelist).
         let audit = json!({
@@ -2768,9 +3761,13 @@ mod tests {
             "params":{"name":"query_audit","arguments":{"action":"ingest_file"}}
         });
         let resp = dispatch_tool(audit, Arc::clone(&brain)).await;
-        let rows: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(rows.as_array().unwrap().len(), 1, "ingest_file must be audited");
+        let rows: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            rows.as_array().unwrap().len(),
+            1,
+            "ingest_file must be audited"
+        );
     }
 
     #[tokio::test]
@@ -2778,11 +3775,15 @@ mod tests {
         let (brain, _dir) = make_brain().await;
         let tmp = tempfile::TempDir::new().unwrap();
         let json_path = tmp.path().join("memories.json");
-        std::fs::write(&json_path, r#"[
+        std::fs::write(
+            &json_path,
+            r#"[
             "a bare string memory imported from json",
             {"content": "how to rotate the relay token safely", "type": "procedural",
              "tags": ["relay"], "salience": 0.9}
-        ]"#).unwrap();
+        ]"#,
+        )
+        .unwrap();
 
         let msg = json!({
             "jsonrpc":"2.0","id":33,"method":"tools/call",
@@ -2792,8 +3793,8 @@ mod tests {
         });
         let resp = dispatch_tool(msg, Arc::clone(&brain)).await;
         assert!(resp["error"].is_null(), "ingest error: {}", resp["error"]);
-        let report: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let report: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(report["kind"], "json");
         assert_eq!(report["memories_imported"], 2, "{report}");
 
@@ -2803,8 +3804,8 @@ mod tests {
             "params":{"name":"find_by_tags","arguments":{ "tags":["relay"] }}
         });
         let resp = dispatch_tool(find, Arc::clone(&brain)).await;
-        let hits: Value = serde_json::from_str(
-            resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let hits: Value =
+            serde_json::from_str(resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(hits.as_array().unwrap().len(), 1);
         assert_eq!(hits[0]["memory_type"], "procedural");
         assert!((hits[0]["salience"].as_f64().unwrap() - 0.9).abs() < 1e-6);
@@ -2853,8 +3854,11 @@ mod tests {
         });
         let resp = dispatch_tool(msg, brain).await;
         assert!(resp["result"].is_null());
-        assert_eq!(resp["error"]["code"], -32602,
-            "missing image should be Invalid params, got {}", resp["error"]);
+        assert_eq!(
+            resp["error"]["code"], -32602,
+            "missing image should be Invalid params, got {}",
+            resp["error"]
+        );
     }
 
     #[test]
@@ -2910,12 +3914,19 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(msg, brain).await;
-        assert!(resp["error"].is_null(), "unexpected error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "unexpected error: {}",
+            resp["error"]
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let node: Value = serde_json::from_str(text).unwrap();
         let tags = node["tags"].as_array().unwrap();
-        assert!(tags.iter().any(|t| t == "urgent"),
-            "bare-string tag must be stored, got {:?}", tags);
+        assert!(
+            tags.iter().any(|t| t == "urgent"),
+            "bare-string tag must be stored, got {:?}",
+            tags
+        );
     }
 
     // CB-025: store_procedure must persist `derived_from` provenance (mirrors
@@ -2931,18 +3942,32 @@ mod tests {
             }}
         });
         let resp = dispatch_tool(msg, Arc::clone(&brain)).await;
-        assert!(resp["error"].is_null(), "unexpected error: {}", resp["error"]);
+        assert!(
+            resp["error"].is_null(),
+            "unexpected error: {}",
+            resp["error"]
+        );
         let text = resp["result"]["content"][0]["text"].as_str().unwrap();
         let result: Value = serde_json::from_str(text).unwrap();
         let id = result["id"].as_str().unwrap();
 
         // Read the stored node back and confirm provenance landed in metadata.
         let scope = VisibilityScope::global();
-        let node = brain.storage.read().await.sqlite
-            .get_memory(&MemoryId(id.to_string()), &scope).await.unwrap().unwrap();
+        let node = brain
+            .storage
+            .read()
+            .await
+            .sqlite
+            .get_memory(&MemoryId(id.to_string()), &scope)
+            .await
+            .unwrap()
+            .unwrap();
         let sources = node.metadata["derived_from"].as_array().unwrap();
-        assert!(sources.iter().any(|s| s == "mem-123"),
-            "derived_from must be persisted, got {:?}", node.metadata);
+        assert!(
+            sources.iter().any(|s| s == "mem-123"),
+            "derived_from must be persisted, got {:?}",
+            node.metadata
+        );
     }
 
     #[tokio::test]
@@ -2958,7 +3983,11 @@ mod tests {
             }}
         });
         let save_resp = dispatch_tool(save_msg, Arc::clone(&brain)).await;
-        assert!(save_resp["error"].is_null(), "session_save error: {}", save_resp["error"]);
+        assert!(
+            save_resp["error"].is_null(),
+            "session_save error: {}",
+            save_resp["error"]
+        );
 
         // Recall with uppercase filter — must still match the lowercase save.
         let recall_msg = json!({
@@ -2970,10 +3999,18 @@ mod tests {
             }}
         });
         let recall_resp = dispatch_tool(recall_msg, Arc::clone(&brain)).await;
-        assert!(recall_resp["error"].is_null(), "session_recall error: {}", recall_resp["error"]);
-        let text = recall_resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            recall_resp["error"].is_null(),
+            "session_recall error: {}",
+            recall_resp["error"]
+        );
+        let text = recall_resp["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
         let results: Vec<Value> = serde_json::from_str(text).unwrap();
-        assert!(!results.is_empty(),
-            "uppercase priority filter must match the lowercase-saved note");
+        assert!(
+            !results.is_empty(),
+            "uppercase priority filter must match the lowercase-saved note"
+        );
     }
 }

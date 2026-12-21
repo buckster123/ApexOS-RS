@@ -23,16 +23,16 @@ use tokio::sync::RwLock;
 use crate::PeerRegistry;
 
 const DEFAULT_INTERVAL_SECS: u64 = 30;
-const DEFAULT_STALE_MISSES:  u32 = 3;
-const PROBE_TIMEOUT_SECS:    u64 = 5;
-const MIN_INTERVAL_SECS:     u64 = 10; // floor so a typo can't hammer the LAN
+const DEFAULT_STALE_MISSES: u32 = 3;
+const PROBE_TIMEOUT_SECS: u64 = 5;
+const MIN_INTERVAL_SECS: u64 = 10; // floor so a typo can't hammer the LAN
 
 /// Per-peer liveness, held in the shared `LivenessMap`. `last_ok` is monotonic
 /// (Instant) — the HTTP handler reports `last_ok.elapsed()` as seconds-since-seen.
 #[derive(Debug, Clone, Default)]
 pub struct PeerLiveness {
-    pub dark:    bool,
-    pub misses:  u32,
+    pub dark: bool,
+    pub misses: u32,
     pub last_ok: Option<Instant>,
 }
 
@@ -41,7 +41,10 @@ pub type LivenessMap = Arc<RwLock<HashMap<String, PeerLiveness>>>;
 
 /// An up↔down transition the beacon should announce (only on the edge, never every poll).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BeaconEdge { WentDark, Recovered }
+pub enum BeaconEdge {
+    WentDark,
+    Recovered,
+}
 
 /// Pure liveness state-machine step (unit-tested): given the current miss-streak,
 /// dark flag, this probe's outcome, and the dark threshold, return the new streak,
@@ -49,9 +52,18 @@ pub enum BeaconEdge { WentDark, Recovered }
 /// rule; the loop is just IO around this. A miss only goes dark once it reaches the
 /// threshold; a success recovers only if it was dark — so flapping below threshold
 /// or repeated misses while already dark emit nothing.
-pub fn beacon_step(misses: u32, dark: bool, ok: bool, threshold: u32) -> (u32, bool, Option<BeaconEdge>) {
+pub fn beacon_step(
+    misses: u32,
+    dark: bool,
+    ok: bool,
+    threshold: u32,
+) -> (u32, bool, Option<BeaconEdge>) {
     if ok {
-        let edge = if dark { Some(BeaconEdge::Recovered) } else { None };
+        let edge = if dark {
+            Some(BeaconEdge::Recovered)
+        } else {
+            None
+        };
         (0, false, edge)
     } else {
         let m = misses.saturating_add(1);
@@ -65,7 +77,10 @@ pub fn beacon_step(misses: u32, dark: bool, ok: bool, threshold: u32) -> (u32, b
 
 fn env_flag_on(key: &str) -> bool {
     match std::env::var(key) {
-        Ok(v) => { let v = v.to_lowercase(); v != "0" && v != "false" && v != "off" }
+        Ok(v) => {
+            let v = v.to_lowercase();
+            v != "0" && v != "false" && v != "off"
+        }
         Err(_) => true, // default ON
     }
 }
@@ -76,7 +91,9 @@ fn env_flag_on(key: &str) -> bool {
 /// `/api/capabilities` body the old probe pulled and discarded every round; a
 /// pre-ping peer 404s, which still counts as alive (it answered).
 async fn probe_peer(ws_url: &str, token: Option<&str>) -> bool {
-    let http_base = ws_url.replacen("ws://", "http://", 1).replacen("wss://", "https://", 1);
+    let http_base = ws_url
+        .replacen("ws://", "http://", 1)
+        .replacen("wss://", "https://", 1);
     let mut req = reqwest::Client::new()
         .get(format!("{http_base}/api/ping"))
         .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS));
@@ -93,10 +110,14 @@ pub fn spawn_beacon_loop(peers: Arc<RwLock<PeerRegistry>>, bus: BusHandle, liven
         return;
     }
     let interval_secs = std::env::var("MESH_BEACON_INTERVAL_SECS")
-        .ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(DEFAULT_INTERVAL_SECS)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_INTERVAL_SECS)
         .max(MIN_INTERVAL_SECS);
     let threshold = std::env::var("MESH_BEACON_STALE_MISSES")
-        .ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(DEFAULT_STALE_MISSES)
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(DEFAULT_STALE_MISSES)
         .max(1);
     let notify_agent = env_flag_on("MESH_BEACON_NOTIFY_AGENT");
 
@@ -114,7 +135,10 @@ pub fn spawn_beacon_loop(peers: Arc<RwLock<PeerRegistry>>, bus: BusHandle, liven
             // Snapshot targets under a short read lock — never hold it across a probe/await.
             let targets: Vec<(String, String, Option<String>)> = {
                 let reg = peers.read().await;
-                reg.peers.iter().map(|p| (p.node_id.clone(), p.ws_url.clone(), p.token.clone())).collect()
+                reg.peers
+                    .iter()
+                    .map(|p| (p.node_id.clone(), p.ws_url.clone(), p.token.clone()))
+                    .collect()
             };
 
             for (node_id, ws_url, token) in targets {
@@ -125,7 +149,9 @@ pub fn spawn_beacon_loop(peers: Arc<RwLock<PeerRegistry>>, bus: BusHandle, liven
                     let (m, dark, edge) = beacon_step(e.misses, e.dark, ok, threshold);
                     e.misses = m;
                     e.dark = dark;
-                    if ok { e.last_ok = Some(Instant::now()); }
+                    if ok {
+                        e.last_ok = Some(Instant::now());
+                    }
                     let secs = e.last_ok.map(|t| t.elapsed().as_secs()).unwrap_or(0);
                     (edge, secs)
                 };
@@ -134,8 +160,11 @@ pub fn spawn_beacon_loop(peers: Arc<RwLock<PeerRegistry>>, bus: BusHandle, liven
                     Some(BeaconEdge::WentDark) => {
                         eprintln!("[beacon] {node_id} went DARK (last seen {last_seen_secs}s ago)");
                         bus.emit(Event::MeshNodeStatus {
-                            node_id: node_id.clone(), status: "dark".into(), last_seen_secs,
-                        }).await;
+                            node_id: node_id.clone(),
+                            status: "dark".into(),
+                            last_seen_secs,
+                        })
+                        .await;
                         if notify_agent {
                             let text = format!(
                                 "⚠️ Mesh node **{node_id}** has gone DARK — no heartbeat for ~{last_seen_secs}s \
@@ -143,17 +172,32 @@ pub fn spawn_beacon_loop(peers: Arc<RwLock<PeerRegistry>>, bus: BusHandle, liven
                                  LAN. If it's a sensor node, that's a monitoring blind spot right now — assess and \
                                  flag André if it matters."
                             );
-                            bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+                            bus.emit(Event::UserPrompt {
+                                session: SessionId(0),
+                                text,
+                                images: vec![],
+                            })
+                            .await;
                         }
                     }
                     Some(BeaconEdge::Recovered) => {
                         eprintln!("[beacon] {node_id} RECOVERED");
                         bus.emit(Event::MeshNodeStatus {
-                            node_id: node_id.clone(), status: "alive".into(), last_seen_secs: 0,
-                        }).await;
+                            node_id: node_id.clone(),
+                            status: "alive".into(),
+                            last_seen_secs: 0,
+                        })
+                        .await;
                         if notify_agent {
-                            let text = format!("✓ Mesh node **{node_id}** is back ONLINE — heartbeat restored.");
-                            bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+                            let text = format!(
+                                "✓ Mesh node **{node_id}** is back ONLINE — heartbeat restored."
+                            );
+                            bus.emit(Event::UserPrompt {
+                                session: SessionId(0),
+                                text,
+                                images: vec![],
+                            })
+                            .await;
                         }
                     }
                     None => {}
@@ -171,9 +215,15 @@ pub fn spawn_beacon_loop(peers: Arc<RwLock<PeerRegistry>>, bus: BusHandle, liven
 pub async fn peer_liveness(liveness: &LivenessMap, node_id: &str) -> (&'static str, u64) {
     let map = liveness.read().await;
     match map.get(node_id) {
-        Some(l) if l.dark => ("dark", l.last_ok.map(|t| t.elapsed().as_secs()).unwrap_or(0)),
-        Some(l)           => ("alive", l.last_ok.map(|t| t.elapsed().as_secs()).unwrap_or(0)),
-        None              => ("alive", 0),
+        Some(l) if l.dark => (
+            "dark",
+            l.last_ok.map(|t| t.elapsed().as_secs()).unwrap_or(0),
+        ),
+        Some(l) => (
+            "alive",
+            l.last_ok.map(|t| t.elapsed().as_secs()).unwrap_or(0),
+        ),
+        None => ("alive", 0),
     }
 }
 
@@ -199,20 +249,29 @@ mod tests {
 
     #[test]
     fn threshold_miss_goes_dark_once() {
-        assert_eq!(beacon_step(2, false, false, 3), (3, true, Some(BeaconEdge::WentDark)));
+        assert_eq!(
+            beacon_step(2, false, false, 3),
+            (3, true, Some(BeaconEdge::WentDark))
+        );
         // already dark → keep counting, but no repeated edge
         assert_eq!(beacon_step(3, true, false, 3), (4, true, None));
     }
 
     #[test]
     fn success_while_dark_recovers_once() {
-        assert_eq!(beacon_step(5, true, true, 3), (0, false, Some(BeaconEdge::Recovered)));
+        assert_eq!(
+            beacon_step(5, true, true, 3),
+            (0, false, Some(BeaconEdge::Recovered))
+        );
         // and a healthy success after recovery is quiet
         assert_eq!(beacon_step(0, false, true, 3), (0, false, None));
     }
 
     #[test]
     fn threshold_of_one_darks_on_first_miss() {
-        assert_eq!(beacon_step(0, false, false, 1), (1, true, Some(BeaconEdge::WentDark)));
+        assert_eq!(
+            beacon_step(0, false, false, 1),
+            (1, true, Some(BeaconEdge::WentDark))
+        );
     }
 }

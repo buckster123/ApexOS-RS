@@ -58,25 +58,39 @@ impl CellForm {
     pub const SWARM: Self = CellForm(0b110);
     pub const MANDALA: Self = CellForm(0b111);
 
-    pub fn joins(self) -> bool { self.0 & 0b001 != 0 }
-    pub fn recurs(self) -> bool { self.0 & 0b010 != 0 }
-    pub fn branches(self) -> bool { self.0 & 0b100 != 0 }
+    pub fn joins(self) -> bool {
+        self.0 & 0b001 != 0
+    }
+    pub fn recurs(self) -> bool {
+        self.0 & 0b010 != 0
+    }
+    pub fn branches(self) -> bool {
+        self.0 & 0b100 != 0
+    }
 
     /// Hamming weight = armed-guard count = risk order = ship order.
-    pub fn weight(self) -> u32 { (self.0 & 0b111).count_ones() }
+    pub fn weight(self) -> u32 {
+        (self.0 & 0b111).count_ones()
+    }
 
     /// Arm the J bit (a barrier landed on this cell) — one bit at a time,
     /// the changing-line rule: every mutation is a single-bit step between
     /// named forms.
-    pub fn arm_join(self) -> Self { CellForm(self.0 | 0b001) }
+    pub fn arm_join(self) -> Self {
+        CellForm(self.0 | 0b001)
+    }
 
     /// Arm the R bit (M1c — a MEASURE landed on this cell). Never armed
     /// without one: recurrence without a measure is the classic livelock,
     /// which is why this arm waited for the measure machinery to exist.
-    pub fn arm_recur(self) -> Self { CellForm(self.0 | 0b010) }
+    pub fn arm_recur(self) -> Self {
+        CellForm(self.0 | 0b010)
+    }
 
     /// Arm the B bit (a >1 fan landed under this cell).
-    pub fn arm_branch(self) -> Self { CellForm(self.0 | 0b100) }
+    pub fn arm_branch(self) -> Self {
+        CellForm(self.0 | 0b100)
+    }
 
     /// Engineering name for status output — no numerology in logs.
     pub fn name(self) -> &'static str {
@@ -95,7 +109,12 @@ impl CellForm {
     /// Well-formedness is total: every set bit's guard is configured. At M1a
     /// only weight-0 forms are admitted at runtime, so all three guards may
     /// legitimately be absent — the check still ships whole for M1b/M1c.
-    pub fn guards_armed(self, breadth_cap: Option<u8>, measure: Option<&str>, barrier_timeout_s: Option<u64>) -> bool {
+    pub fn guards_armed(
+        self,
+        breadth_cap: Option<u8>,
+        measure: Option<&str>,
+        barrier_timeout_s: Option<u64>,
+    ) -> bool {
         (!self.branches() || breadth_cap.is_some())
             && (!self.recurs() || measure.is_some())
             && (!self.joins() || barrier_timeout_s.is_some())
@@ -223,9 +242,13 @@ impl Addr {
     /// Parse + validate: dot-separated decimal segments, root segment "0".
     /// Rejects anything that could escape the tree dir as a filename.
     pub fn parse(s: &str) -> Option<Addr> {
-        if s.is_empty() || s.len() > 64 { return None; }
+        if s.is_empty() || s.len() > 64 {
+            return None;
+        }
         let mut segs = s.split('.');
-        if segs.next() != Some("0") { return None; }
+        if segs.next() != Some("0") {
+            return None;
+        }
         for seg in segs {
             if seg.is_empty() || seg.len() > 6 || !seg.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
@@ -235,7 +258,9 @@ impl Addr {
     }
 
     pub fn parent(&self) -> Option<Addr> {
-        self.0.rsplit_once('.').map(|(head, _)| Addr(head.to_string()))
+        self.0
+            .rsplit_once('.')
+            .map(|(head, _)| Addr(head.to_string()))
     }
 
     /// Depth below the root: root = 0, "0.3" = 1, "0.3.1" = 2.
@@ -342,9 +367,27 @@ impl Lattice {
 /// the presets (unit-tested).
 pub fn ring_width(lattice: Lattice, ring: u8) -> u8 {
     match lattice {
-        Lattice::Spine => if ring < 6 { 2 } else { 0 },
-        Lattice::Quad => if ring < 3 { 4 } else { 0 },
-        Lattice::Fan => if ring < 2 { 8 } else { 0 },
+        Lattice::Spine => {
+            if ring < 6 {
+                2
+            } else {
+                0
+            }
+        }
+        Lattice::Quad => {
+            if ring < 3 {
+                4
+            } else {
+                0
+            }
+        }
+        Lattice::Fan => {
+            if ring < 2 {
+                8
+            } else {
+                0
+            }
+        }
         // Per-parent widths, Π ≤ 64 (the conservation law): fib caps at ring 4
         // (1·1·2·3·5 = 30) — deeper spiral growth is M1c renewal, never free width.
         Lattice::Spiral => match ring {
@@ -471,7 +514,9 @@ pub struct CellRecord {
     pub node: Option<String>,
 }
 
-fn default_open() -> String { "open".into() }
+fn default_open() -> String {
+    "open".into()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MandalaRecord {
@@ -544,16 +589,26 @@ pub fn save_cell(tree_dir: &Path, cell: &CellRecord) {
 /// missing parents reparent by prefix.
 pub fn load_tree(tree_dir: &Path) -> HashMap<String, CellRecord> {
     let mut cells: HashMap<String, CellRecord> = HashMap::new();
-    let Ok(rd) = std::fs::read_dir(tree_dir) else { return cells };
+    let Ok(rd) = std::fs::read_dir(tree_dir) else {
+        return cells;
+    };
     for entry in rd.flatten() {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") { continue; }
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
-        let Ok(cell) = serde_json::from_str::<CellRecord>(&text) else { continue };
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(cell) = serde_json::from_str::<CellRecord>(&text) else {
+            continue;
+        };
         // The filename is authoritative for the address (position IS identity);
         // a record whose body disagrees with its position is skipped as corrupt.
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-        if Addr::parse(stem).as_ref() != Some(&cell.addr) { continue; }
+        if Addr::parse(stem).as_ref() != Some(&cell.addr) {
+            continue;
+        }
         cells.insert(cell.addr.0.clone(), cell);
     }
     reparent_orphans(&mut cells);
@@ -567,8 +622,12 @@ pub fn reparent_orphans(cells: &mut HashMap<String, CellRecord>) -> Vec<Addr> {
     let addrs: Vec<Addr> = cells.values().map(|c| c.addr.clone()).collect();
     let mut moved = Vec::new();
     for addr in &addrs {
-        let Some(parent) = addr.parent() else { continue }; // root has no parent
-        if cells.contains_key(&parent.0) { continue; }
+        let Some(parent) = addr.parent() else {
+            continue;
+        }; // root has no parent
+        if cells.contains_key(&parent.0) {
+            continue;
+        }
         // Walk up to the nearest living ancestor (the root always lives; a
         // fully-orphaned fragment attaches to the root record if present).
         let mut anc = parent.parent();
@@ -603,7 +662,9 @@ pub fn next_child_ordinal(cells: &HashMap<String, CellRecord>, parent: &Addr) ->
         .filter_map(|k| {
             let a = Addr(k.clone());
             if parent.is_ancestor_of(&a) {
-                a.0.split('.').nth(child_depth).and_then(|n| n.parse::<u32>().ok())
+                a.0.split('.')
+                    .nth(child_depth)
+                    .and_then(|n| n.parse::<u32>().ok())
             } else {
                 None
             }
@@ -659,11 +720,7 @@ pub fn k_stalled(history: &[u64]) -> bool {
     if history.len() < K_STALL + 1 {
         return false;
     }
-    history
-        .windows(2)
-        .rev()
-        .take(K_STALL)
-        .all(|w| w[1] >= w[0])
+    history.windows(2).rev().take(K_STALL).all(|w| w[1] >= w[0])
 }
 
 /// The renewal law (grow where progress is): an R-cell at its step ceiling
@@ -692,7 +749,9 @@ pub fn voucher_scope_ok(own: &Addr, parent: &Addr) -> bool {
 pub fn save_mandalas(mandalas: &HashMap<u64, MandalaRecord>, path: &Path) {
     let mut snapshot: Vec<&MandalaRecord> = mandalas.values().collect();
     snapshot.sort_by_key(|m| m.id);
-    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
         let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, &json).is_ok() {
@@ -718,7 +777,11 @@ mod tests {
         assert_eq!(CellForm::SPINE.weight(), 0);
         assert_eq!(CellForm::GATE.weight(), 1);
         assert_eq!(CellForm::MANDALA.weight(), 3);
-        assert!(CellForm::DIAMOND.branches() && CellForm::DIAMOND.joins() && !CellForm::DIAMOND.recurs());
+        assert!(
+            CellForm::DIAMOND.branches()
+                && CellForm::DIAMOND.joins()
+                && !CellForm::DIAMOND.recurs()
+        );
         // Well-formedness: every set bit needs its guard — weight 0 needs none.
         assert!(CellForm::SPINE.guards_armed(None, None, None));
         assert!(!CellForm::GATE.guards_armed(None, None, None));
@@ -745,14 +808,33 @@ mod tests {
         assert_eq!((free, cond, forb), (36, 12, 16), "the charter's partition");
         // The semantics behind the counts:
         // R-over-R is forbidden whatever else is armed…
-        assert_eq!(compose(CellForm::SPIRAL, CellForm::SPIRAL), Compose::Forbidden);
-        assert_eq!(compose(CellForm::FORGE_FORM, CellForm::SPIRAL), Compose::Forbidden);
-        assert_eq!(compose(CellForm::MANDALA, CellForm::SWARM), Compose::Forbidden);
+        assert_eq!(
+            compose(CellForm::SPIRAL, CellForm::SPIRAL),
+            Compose::Forbidden
+        );
+        assert_eq!(
+            compose(CellForm::FORGE_FORM, CellForm::SPIRAL),
+            Compose::Forbidden
+        );
+        assert_eq!(
+            compose(CellForm::MANDALA, CellForm::SWARM),
+            Compose::Forbidden
+        );
         // …B-over-B is conditional (breadth product) unless R-over-R trumps it…
         assert_eq!(compose(CellForm::FAN, CellForm::FAN), Compose::Conditional);
-        assert_eq!(compose(CellForm::DIAMOND, CellForm::FAN), Compose::Conditional);
-        assert_eq!(compose(CellForm::SWARM, CellForm::FAN), Compose::Conditional);
-        assert_eq!(compose(CellForm::SWARM, CellForm::SWARM), Compose::Forbidden, "R∧B over R∧B: R wins");
+        assert_eq!(
+            compose(CellForm::DIAMOND, CellForm::FAN),
+            Compose::Conditional
+        );
+        assert_eq!(
+            compose(CellForm::SWARM, CellForm::FAN),
+            Compose::Conditional
+        );
+        assert_eq!(
+            compose(CellForm::SWARM, CellForm::SWARM),
+            Compose::Forbidden,
+            "R∧B over R∧B: R wins"
+        );
         // …everything else is free: depth under breadth, joins anywhere,
         // recurrence under a plain fan, spines everywhere.
         assert_eq!(compose(CellForm::SPINE, CellForm::SPINE), Compose::Free);
@@ -766,12 +848,27 @@ mod tests {
     fn breadth_product_walks_the_actual_tree() {
         let mut cells = HashMap::new();
         let mk = |addr: &str| CellRecord {
-            addr: Addr::parse(addr).unwrap(), form: CellForm::SPINE, task: "t".into(),
-            budget: BudgetVec { depth: 3, cells: 1, steps: 4, deadline_s: 600 },
-            invariant_hash: "h".into(), worker: None, state: "open".into(),
-            evidence: None, reparented_to: None, created_epoch: 0,
-            barrier_timeout_s: None, barrier_opened: false,
-            measure: None, measure_history: Vec::new(), voucher: false, node: None,
+            addr: Addr::parse(addr).unwrap(),
+            form: CellForm::SPINE,
+            task: "t".into(),
+            budget: BudgetVec {
+                depth: 3,
+                cells: 1,
+                steps: 4,
+                deadline_s: 600,
+            },
+            invariant_hash: "h".into(),
+            worker: None,
+            state: "open".into(),
+            evidence: None,
+            reparented_to: None,
+            created_epoch: 0,
+            barrier_timeout_s: None,
+            barrier_opened: false,
+            measure: None,
+            measure_history: Vec::new(),
+            voucher: false,
+            node: None,
         };
         // Root with 4 children; 0.1 with 3 children.
         for a in ["0", "0.0", "0.1", "0.2", "0.3", "0.1.0", "0.1.1", "0.1.2"] {
@@ -785,8 +882,18 @@ mod tests {
         // A tighter budget refuses earlier.
         assert!(!breadth_product_ok(&cells, &parent, 5, 32));
         // An empty tree: just the new width vs the budget.
-        assert!(breadth_product_ok(&HashMap::new(), &Addr::parse("0").unwrap(), 8, 64));
-        assert!(!breadth_product_ok(&HashMap::new(), &Addr::parse("0").unwrap(), 8, 4));
+        assert!(breadth_product_ok(
+            &HashMap::new(),
+            &Addr::parse("0").unwrap(),
+            8,
+            64
+        ));
+        assert!(!breadth_product_ok(
+            &HashMap::new(),
+            &Addr::parse("0").unwrap(),
+            8,
+            4
+        ));
     }
 
     #[test]
@@ -804,26 +911,44 @@ mod tests {
         // census folds keys-only — a count-only wobble must NOT move it…
         let jittered: BTreeMap<String, u64> =
             [("live:PBV".to_string(), 9u64), ("waiting:P".to_string(), 1)].into();
-        assert_eq!(epoch_fingerprint("axis1", &mut ev1.clone(), &jittered, &no_remote), f1,
-                   "count jitter must not perturb the fingerprint");
+        assert_eq!(
+            epoch_fingerprint("axis1", &mut ev1.clone(), &jittered, &no_remote),
+            f1,
+            "count jitter must not perturb the fingerprint"
+        );
         // …while any real change moves it: new evidence, a different word
         // SET, another axis.
         let mut ev3 = vec!["aaa".to_string(), "bbb".to_string(), "ccc".to_string()];
-        assert_ne!(epoch_fingerprint("axis1", &mut ev3, &census, &no_remote), f1);
+        assert_ne!(
+            epoch_fingerprint("axis1", &mut ev3, &census, &no_remote),
+            f1
+        );
         let census2: BTreeMap<String, u64> = [("live:PBV".to_string(), 5u64)].into();
-        assert_ne!(epoch_fingerprint("axis1", &mut ev1.clone(), &census2, &no_remote), f1);
-        assert_ne!(epoch_fingerprint("axis2", &mut ev1.clone(), &census, &no_remote), f1);
+        assert_ne!(
+            epoch_fingerprint("axis1", &mut ev1.clone(), &census2, &no_remote),
+            f1
+        );
+        assert_ne!(
+            epoch_fingerprint("axis2", &mut ev1.clone(), &census, &no_remote),
+            f1
+        );
         // Remote-body states join the signature (M2): a working remote ring
         // is never invisible sameness — presence and transitions both move it.
         let r1: BTreeMap<String, String> = [("0.1.0".to_string(), "running".to_string())].into();
         let r2: BTreeMap<String, String> = [("0.1.0".to_string(), "done".to_string())].into();
         let fr1 = epoch_fingerprint("axis1", &mut ev1.clone(), &census, &r1);
         assert_ne!(fr1, f1, "a remote body appearing moves the fingerprint");
-        assert_ne!(epoch_fingerprint("axis1", &mut ev1.clone(), &census, &r2), fr1,
-                   "a remote state transition moves the fingerprint");
+        assert_ne!(
+            epoch_fingerprint("axis1", &mut ev1.clone(), &census, &r2),
+            fr1,
+            "a remote state transition moves the fingerprint"
+        );
         // The orbit rule: equal-consecutive AND open cells; rest is rest.
         assert!(is_orbit(Some(&f1), &f2, 3));
-        assert!(!is_orbit(Some(&f1), &f2, 0), "a settled tree repeating is rest, not an orbit");
+        assert!(
+            !is_orbit(Some(&f1), &f2, 0),
+            "a settled tree repeating is rest, not an orbit"
+        );
         assert!(!is_orbit(None, &f1, 3), "the first epoch can never orbit");
         let other = epoch_fingerprint("axis1", &mut ev3, &census, &no_remote);
         assert!(!is_orbit(Some(&f1), &other, 3));
@@ -842,7 +967,9 @@ mod tests {
         assert!(root.is_ancestor_of(&a));
         assert!(!a.is_ancestor_of(&root));
         // "0.31" is not a child of "0.3" — prefix check is segment-aware.
-        assert!(!Addr::parse("0.3").unwrap().is_ancestor_of(&Addr::parse("0.31").unwrap()));
+        assert!(!Addr::parse("0.3")
+            .unwrap()
+            .is_ancestor_of(&Addr::parse("0.31").unwrap()));
         // Validation: escapes and junk refuse.
         for bad in ["", "1", "0.", "0..1", "0.x", "0.1234567", "../etc", "0/1"] {
             assert!(Addr::parse(bad).is_none(), "{bad}");
@@ -851,7 +978,12 @@ mod tests {
 
     #[test]
     fn budget_descent_is_a_theorem() {
-        let parent = BudgetVec { depth: 3, cells: 8, steps: 12, deadline_s: 3600 };
+        let parent = BudgetVec {
+            depth: 3,
+            cells: 8,
+            steps: 12,
+            deadline_s: 3600,
+        };
         let child = contract_child(&parent);
         assert_eq!(child.depth, 2);
         assert_eq!(child.steps, 6); // the shipped 0.5 contraction
@@ -860,13 +992,25 @@ mod tests {
         assert!(!admissible(&parent, &BudgetVec { depth: 3, ..child }, 2));
         // Non-increase elsewhere.
         assert!(!admissible(&parent, &BudgetVec { steps: 13, ..child }, 2));
-        assert!(!admissible(&parent, &BudgetVec { deadline_s: 7200, ..child }, 2));
+        assert!(!admissible(
+            &parent,
+            &BudgetVec {
+                deadline_s: 7200,
+                ..child
+            },
+            2
+        ));
         // All components positive; a full ring refuses.
         assert!(!admissible(&parent, &BudgetVec { depth: 0, ..child }, 2));
         assert!(!admissible(&parent, &BudgetVec { steps: 0, ..child }, 2));
         assert!(!admissible(&parent, &child, 0));
         // Depth exhausts: a depth-1 parent admits no child.
-        let leaf_parent = BudgetVec { depth: 1, cells: 1, steps: 1, deadline_s: 60 };
+        let leaf_parent = BudgetVec {
+            depth: 1,
+            cells: 1,
+            steps: 1,
+            deadline_s: 60,
+        };
         assert!(!admissible(&leaf_parent, &contract_child(&leaf_parent), 1));
     }
 
@@ -875,13 +1019,18 @@ mod tests {
         // Π(ring widths) ≤ 64 for every preset — the conservation law the
         // presets were chosen to satisfy (2⁶ = 4³ = 8² = 64).
         for (lat, name) in [
-            (Lattice::Spine, "spine"), (Lattice::Quad, "quad"), (Lattice::Fan, "fan"),
-            (Lattice::Spiral, "spiral"), (Lattice::Funnel, "funnel"),
+            (Lattice::Spine, "spine"),
+            (Lattice::Quad, "quad"),
+            (Lattice::Fan, "fan"),
+            (Lattice::Spiral, "spiral"),
+            (Lattice::Funnel, "funnel"),
         ] {
             let mut product: u64 = 1;
             for ring in 0..DEPTH_CEIL {
                 let w = ring_width(lat, ring) as u64;
-                if w == 0 { break; }
+                if w == 0 {
+                    break;
+                }
                 product = product.saturating_mul(w);
             }
             assert!(product <= CELLS_CEIL as u64, "{name}: Π widths = {product}");
@@ -896,9 +1045,21 @@ mod tests {
 
     #[test]
     fn invariant_is_content_addressed_and_rides_verbatim() {
-        let a = Invariant::new("port the parser", "cargo test -p parser green", "cargo test -p parser");
-        let b = Invariant::new("port the parser", "cargo test -p parser green", "cargo test -p parser");
-        let c = Invariant::new("port the parser", "cargo test -p parser green", "cargo test --workspace");
+        let a = Invariant::new(
+            "port the parser",
+            "cargo test -p parser green",
+            "cargo test -p parser",
+        );
+        let b = Invariant::new(
+            "port the parser",
+            "cargo test -p parser green",
+            "cargo test -p parser",
+        );
+        let c = Invariant::new(
+            "port the parser",
+            "cargo test -p parser green",
+            "cargo test --workspace",
+        );
         assert_eq!(a.hash, b.hash, "same bytes, same address");
         assert_ne!(a.hash, c.hash, "any drift changes the address");
         let block = a.directive_block();
@@ -916,11 +1077,24 @@ mod tests {
             addr: Addr::parse(addr).unwrap(),
             form: CellForm::SPINE,
             task: format!("task at {addr}"),
-            budget: BudgetVec { depth: 3, cells: 1, steps: 4, deadline_s: 600 },
+            budget: BudgetVec {
+                depth: 3,
+                cells: 1,
+                steps: 4,
+                deadline_s: 600,
+            },
             invariant_hash: "abc".into(),
-            worker: None, state: "open".into(), evidence: None, reparented_to: None,
-            created_epoch: 0, barrier_timeout_s: None, barrier_opened: false,
-            measure: None, measure_history: Vec::new(), voucher: false, node: None,
+            worker: None,
+            state: "open".into(),
+            evidence: None,
+            reparented_to: None,
+            created_epoch: 0,
+            barrier_timeout_s: None,
+            barrier_opened: false,
+            measure: None,
+            measure_history: Vec::new(),
+            voucher: false,
+            node: None,
         };
         for a in ["0", "0.0", "0.0.0", "0.1", "0.1.2"] {
             save_cell(&dir, &mk(a));
@@ -930,7 +1104,10 @@ mod tests {
         let cells = load_tree(&dir);
         assert_eq!(cells.len(), 4);
         assert_eq!(cells["0.1.2"].reparented_to.as_ref().unwrap().0, "0");
-        assert!(cells["0.0.0"].reparented_to.is_none(), "intact chains don't move");
+        assert!(
+            cells["0.0.0"].reparented_to.is_none(),
+            "intact chains don't move"
+        );
         // Ordinals never reuse an address: 0.1's file is gone but its lineage
         // (0.1.2) survives — the next root child must be 2, never 1.
         assert_eq!(next_child_ordinal(&cells, &Addr::parse("0").unwrap()), 2);
@@ -943,16 +1120,32 @@ mod tests {
     fn corrupt_position_is_skipped() {
         // A record whose body disagrees with its filename is corrupt — position
         // IS identity, and the filename is the position.
-        let dir = std::env::temp_dir().join(format!("apexos-mandala-corrupt-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("apexos-mandala-corrupt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let cell = CellRecord {
-            addr: Addr::parse("0.5").unwrap(), form: CellForm::SPINE, task: "t".into(),
-            budget: BudgetVec { depth: 1, cells: 1, steps: 1, deadline_s: 60 },
-            invariant_hash: "x".into(), worker: None, state: "open".into(),
-            evidence: None, reparented_to: None,
-            created_epoch: 0, barrier_timeout_s: None, barrier_opened: false,
-            measure: None, measure_history: Vec::new(), voucher: false, node: None,
+            addr: Addr::parse("0.5").unwrap(),
+            form: CellForm::SPINE,
+            task: "t".into(),
+            budget: BudgetVec {
+                depth: 1,
+                cells: 1,
+                steps: 1,
+                deadline_s: 60,
+            },
+            invariant_hash: "x".into(),
+            worker: None,
+            state: "open".into(),
+            evidence: None,
+            reparented_to: None,
+            created_epoch: 0,
+            barrier_timeout_s: None,
+            barrier_opened: false,
+            measure: None,
+            measure_history: Vec::new(),
+            voucher: false,
+            node: None,
         };
         std::fs::write(dir.join("0.9.json"), serde_json::to_string(&cell).unwrap()).unwrap();
         assert!(load_tree(&dir).is_empty());
@@ -1005,15 +1198,36 @@ mod tests {
     fn descendant_sets_are_segment_aware_and_sorted() {
         let mut cells = HashMap::new();
         let mk = |addr: &str, state: &str| CellRecord {
-            addr: Addr::parse(addr).unwrap(), form: CellForm::SPINE, task: "t".into(),
-            budget: BudgetVec { depth: 3, cells: 1, steps: 4, deadline_s: 600 },
-            invariant_hash: "h".into(), worker: None, state: state.into(),
-            evidence: None, reparented_to: None,
-            created_epoch: 0, barrier_timeout_s: None, barrier_opened: false,
-            measure: None, measure_history: Vec::new(), voucher: false, node: None,
+            addr: Addr::parse(addr).unwrap(),
+            form: CellForm::SPINE,
+            task: "t".into(),
+            budget: BudgetVec {
+                depth: 3,
+                cells: 1,
+                steps: 4,
+                deadline_s: 600,
+            },
+            invariant_hash: "h".into(),
+            worker: None,
+            state: state.into(),
+            evidence: None,
+            reparented_to: None,
+            created_epoch: 0,
+            barrier_timeout_s: None,
+            barrier_opened: false,
+            measure: None,
+            measure_history: Vec::new(),
+            voucher: false,
+            node: None,
         };
-        for (a, s) in [("0", "open"), ("0.1", "open"), ("0.1.0", "done"),
-                       ("0.1.1", "open"), ("0.1.1.0", "failed"), ("0.10", "open")] {
+        for (a, s) in [
+            ("0", "open"),
+            ("0.1", "open"),
+            ("0.1.0", "done"),
+            ("0.1.1", "open"),
+            ("0.1.1.0", "failed"),
+            ("0.10", "open"),
+        ] {
             cells.insert(a.to_string(), mk(a, s));
         }
         let gate = Addr::parse("0.1").unwrap();
@@ -1021,10 +1235,15 @@ mod tests {
         // of the wait-set (Failed counts as closed — integration data opens
         // the gate, honesty rides the evidence list).
         let waiting = open_descendants(&cells, &gate);
-        assert_eq!(waiting.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), vec!["0.1.1"]);
+        assert_eq!(
+            waiting.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(),
+            vec!["0.1.1"]
+        );
         let all = descendants(&cells, &gate);
-        assert_eq!(all.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(),
-                   vec!["0.1.0", "0.1.1", "0.1.1.0"]);
+        assert_eq!(
+            all.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(),
+            vec!["0.1.0", "0.1.1", "0.1.1.0"]
+        );
         // An empty subtree waits on nothing — but the GATE rule (worker.rs)
         // still holds it: zero descendants means the fan hasn't landed yet.
         assert!(open_descendants(&cells, &Addr::parse("0.10").unwrap()).is_empty());
@@ -1045,7 +1264,10 @@ mod tests {
         // …two consecutive non-decreasing laps are a plateau: break.
         assert!(k_stalled(&[9, 7, 7, 7]));
         assert!(k_stalled(&[9, 7, 7, 8]));
-        assert!(k_stalled(&[3, 4, 5]), "an INCREASING measure is the worst plateau");
+        assert!(
+            k_stalled(&[3, 4, 5]),
+            "an INCREASING measure is the worst plateau"
+        );
         // A zero-loop self-terminates: 0→0→0 stalls (report done at 0 instead).
         assert!(k_stalled(&[2, 0, 0, 0]));
     }
@@ -1079,7 +1301,10 @@ mod tests {
     #[test]
     fn voucher_scope_is_own_subtree_only() {
         let own = Addr::parse("0.2").unwrap();
-        assert!(voucher_scope_ok(&own, &own), "a sub-conductor may fan under itself");
+        assert!(
+            voucher_scope_ok(&own, &own),
+            "a sub-conductor may fan under itself"
+        );
         assert!(voucher_scope_ok(&own, &Addr::parse("0.2.1").unwrap()));
         assert!(voucher_scope_ok(&own, &Addr::parse("0.2.1.0").unwrap()));
         // Never a sibling, an ancestor, or a segment-prefix lookalike.
@@ -1097,7 +1322,10 @@ mod tests {
         assert!(cell.measure.is_none());
         assert!(cell.measure_history.is_empty());
         assert!(!cell.voucher);
-        assert!(cell.node.is_none(), "pre-M2 cells are local-bodied by default");
+        assert!(
+            cell.node.is_none(),
+            "pre-M2 cells are local-bodied by default"
+        );
         // The R forms' guard law: SPIRAL needs a measure, FORGE needs both.
         assert!(!CellForm::SPIRAL.guards_armed(None, None, None));
         assert!(CellForm::SPIRAL.guards_armed(None, Some("grep -c TODO"), None));
@@ -1114,15 +1342,31 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("mandalas.json");
         let mut m = HashMap::new();
-        m.insert(1, MandalaRecord {
-            id: 1, conductor: 84, lattice: Lattice::Spine,
-            budget: BudgetVec { depth: 6, cells: 64, steps: 32, deadline_s: 86_400 },
-            invariant: Invariant::new("o", "d", "v"),
-            state: "open".into(), repo: None, created_epoch: 0,
-            epoch: 0, last_fingerprint: None,
-            last_census: std::collections::BTreeMap::new(), orbits: 0,
-            orbit_fingerprint: None, orbit_council: None, orbit_synthesis: None,
-        });
+        m.insert(
+            1,
+            MandalaRecord {
+                id: 1,
+                conductor: 84,
+                lattice: Lattice::Spine,
+                budget: BudgetVec {
+                    depth: 6,
+                    cells: 64,
+                    steps: 32,
+                    deadline_s: 86_400,
+                },
+                invariant: Invariant::new("o", "d", "v"),
+                state: "open".into(),
+                repo: None,
+                created_epoch: 0,
+                epoch: 0,
+                last_fingerprint: None,
+                last_census: std::collections::BTreeMap::new(),
+                orbits: 0,
+                orbit_fingerprint: None,
+                orbit_council: None,
+                orbit_synthesis: None,
+            },
+        );
         save_mandalas(&m, &path);
         let back = load_mandalas(&path);
         assert_eq!(back.len(), 1);

@@ -321,9 +321,7 @@ async fn report_status(args: &Args) -> ExitCode {
                 } else {
                     format!("node_id={node_id}")
                 };
-                println!(
-                    "{who} neighbors={neighbors} queued={queued} counter_high_water={ctr_hw}"
-                );
+                println!("{who} neighbors={neighbors} queued={queued} counter_high_water={ctr_hw}");
                 return ExitCode::SUCCESS;
             }
         }
@@ -381,13 +379,7 @@ async fn main() -> ExitCode {
                 return ExitCode::FAILURE;
             }
         };
-        match seal(
-            &Psk(psk),
-            MeshClass::Critical,
-            CORTEX_SENDER,
-            ctr,
-            &packet,
-        ) {
+        match seal(&Psk(psk), MeshClass::Critical, CORTEX_SENDER, ctr, &packet) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("sealing provision failed: {e}");

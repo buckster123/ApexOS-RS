@@ -1,13 +1,11 @@
+use crate::anthropic::AnthropicProvider;
+use crate::oai::{OaiKeyRing, OaiProvider};
+use crate::provider::{Chunk, Provider};
+use apexos_core::{BusHandle, ContentBlock, CouncilAgentDef, Event, Message};
+use futures_util::StreamExt;
 use std::fmt::Write as FmtWrite;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
-use futures_util::StreamExt;
-use apexos_core::{
-    BusHandle, CouncilAgentDef, ContentBlock, Event, Message,
-};
-use crate::provider::{Chunk, Provider};
-use crate::anthropic::AnthropicProvider;
-use crate::oai::{OaiKeyRing, OaiProvider};
 
 // ── Native agent personas (council-mode: concise deliberation persona) ────────
 
@@ -47,54 +45,62 @@ pub fn native_persona(id: &str) -> Option<&'static str> {
 
 pub fn native_color(id: &str) -> &'static str {
     match id {
-        "AZOTH"   => "#ffd700",
-        "VAJRA"   => "#4fc3f7",
+        "AZOTH" => "#ffd700",
+        "VAJRA" => "#4fc3f7",
         "ELYSIAN" => "#e8b4ff",
-        "KETHER"  => "#9b59b6",
-        _         => "#888888",
+        "KETHER" => "#9b59b6",
+        _ => "#888888",
     }
 }
 
 // ── Internal resolved agent (persona + backend always set) ────────────────────
 
 struct CouncilAgent {
-    id:      String,
+    id: String,
     persona: String,
     backend: String,
-    model:   String,
-    color:   String,
+    model: String,
+    color: String,
 }
 
 fn resolve_agents(
-    defs:            &[CouncilAgentDef],
+    defs: &[CouncilAgentDef],
     default_backend: &str,
-    default_model:   &str,
+    default_model: &str,
 ) -> Vec<CouncilAgent> {
-    defs.iter().map(|d| {
-        let persona = if d.persona.is_empty() {
-            native_persona(&d.id)
-                .unwrap_or("You are a council participant. Share your perspective concisely.")
-                .to_owned()
-        } else {
-            d.persona.clone()
-        };
-        CouncilAgent {
-            id:      d.id.clone(),
-            persona,
-            backend: d.backend.clone().unwrap_or_else(|| default_backend.to_owned()),
-            model:   d.model.clone().unwrap_or_else(|| default_model.to_owned()),
-            color:   d.color.clone().unwrap_or_else(|| native_color(&d.id).to_owned()),
-        }
-    }).collect()
+    defs.iter()
+        .map(|d| {
+            let persona = if d.persona.is_empty() {
+                native_persona(&d.id)
+                    .unwrap_or("You are a council participant. Share your perspective concisely.")
+                    .to_owned()
+            } else {
+                d.persona.clone()
+            };
+            CouncilAgent {
+                id: d.id.clone(),
+                persona,
+                backend: d
+                    .backend
+                    .clone()
+                    .unwrap_or_else(|| default_backend.to_owned()),
+                model: d.model.clone().unwrap_or_else(|| default_model.to_owned()),
+                color: d
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| native_color(&d.id).to_owned()),
+            }
+        })
+        .collect()
 }
 
 // ── Ephemeral per-agent provider ──────────────────────────────────────────────
 
 fn make_provider(
-    agent:         &CouncilAgent,
+    agent: &CouncilAgent,
     anthropic_key: &str,
-    oai_keys:      &OaiKeyRing,
-    oai_base_url:  &str,
+    oai_keys: &OaiKeyRing,
+    oai_base_url: &str,
 ) -> Box<dyn Provider> {
     let model = Arc::new(RwLock::new(agent.model.clone()));
     match agent.backend.as_str() {
@@ -102,7 +108,10 @@ fn make_provider(
             let base_url = Arc::new(RwLock::new(oai_base_url.to_owned()));
             // Ephemeral ring with only this agent's slot filled — no cross-slot bleed.
             let mut ring = OaiKeyRing::default();
-            ring.set_for_backend(&agent.backend, oai_keys.for_backend(&agent.backend).to_owned());
+            ring.set_for_backend(
+                &agent.backend,
+                oai_keys.for_backend(&agent.backend).to_owned(),
+            );
             let keys = Arc::new(RwLock::new(ring));
             let backend = Arc::new(RwLock::new(agent.backend.clone()));
             Box::new(OaiProvider::new(base_url, keys, backend, model))
@@ -141,12 +150,23 @@ fn build_context(prior_rounds: &[CouncilRound], pending_butt_in: Option<&str>) -
 fn convergence_score(responses: &[(String, String)]) -> f32 {
     // Single-word markers matched on whole tokens (so "agree" does NOT match
     // "disagree"/"disagreement"), plus multi-word phrases matched as substrings.
-    const AGREE_WORDS:   &[&str] = &["agree", "consensus", "align", "concur", "support", "exactly"];
+    const AGREE_WORDS: &[&str] = &[
+        "agree",
+        "consensus",
+        "align",
+        "concur",
+        "support",
+        "exactly",
+    ];
     const AGREE_PHRASES: &[&str] = &[
-        "same conclusion", "i think so too", "in agreement", "we converge",
+        "same conclusion",
+        "i think so too",
+        "in agreement",
+        "we converge",
     ];
     let total = (AGREE_WORDS.len() + AGREE_PHRASES.len()) as f32;
-    let joined = responses.iter()
+    let joined = responses
+        .iter()
         .map(|(_, t)| t.to_lowercase())
         .collect::<Vec<_>>()
         .join(" ");
@@ -155,10 +175,13 @@ fn convergence_score(responses: &[(String, String)]) -> f32 {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
         .collect();
-    let word_hits   = AGREE_WORDS.iter().filter(|&&w| tokens.contains(w)).count();
-    let phrase_hits = AGREE_PHRASES.iter().filter(|&&p| joined.contains(p)).count();
+    let word_hits = AGREE_WORDS.iter().filter(|&&w| tokens.contains(w)).count();
+    let phrase_hits = AGREE_PHRASES
+        .iter()
+        .filter(|&&p| joined.contains(p))
+        .count();
     let hits = (word_hits + phrase_hits) as f32;
-    (hits / total * 2.5).min(1.0)  // scale: 40% of keywords → 1.0
+    (hits / total * 2.5).min(1.0) // scale: 40% of keywords → 1.0
 }
 
 fn extract_agreements(responses: &[(String, String)]) -> Vec<String> {
@@ -169,11 +192,17 @@ fn extract_agreements(responses: &[(String, String)]) -> Vec<String> {
             let low = sentence.to_lowercase();
             if low.contains("agree") || low.contains("consensus") || low.contains("we should") {
                 let s = format!("[{agent_id}] {}", sentence.trim().trim_end_matches('.'));
-                if s.len() < 200 { out.push(s); }
-                if out.len() >= 5 { break; }
+                if s.len() < 200 {
+                    out.push(s);
+                }
+                if out.len() >= 5 {
+                    break;
+                }
             }
         }
-        if out.len() >= 5 { break; }
+        if out.len() >= 5 {
+            break;
+        }
     }
     out
 }
@@ -181,25 +210,29 @@ fn extract_agreements(responses: &[(String, String)]) -> Vec<String> {
 // ── Per-round agent task ──────────────────────────────────────────────────────
 
 struct CouncilRound {
-    round:     u32,
+    round: u32,
     responses: Vec<(String, String)>,
     human_msg: Option<String>,
 }
 
 async fn run_agent(
     council_id: String,
-    round:      u32,
-    agent:      CouncilAgent,
-    provider:   Box<dyn Provider>,
-    history:    Vec<Message>,
-    bcast:      broadcast::Sender<Event>,
+    round: u32,
+    agent: CouncilAgent,
+    provider: Box<dyn Provider>,
+    history: Vec<Message>,
+    bcast: broadcast::Sender<Event>,
 ) -> (String, String) {
-    let mut stream = match provider.messages_stream(&history, &[], Some(&agent.persona)).await {
-        Ok(s)  => s,
+    let mut stream = match provider
+        .messages_stream(&history, &[], Some(&agent.persona))
+        .await
+    {
+        Ok(s) => s,
         Err(e) => {
             eprintln!("[council] agent {} round {round} error: {e}", agent.id);
             let _ = bcast.send(Event::CouncilAgentDone {
-                council_id: council_id.clone(), round,
+                council_id: council_id.clone(),
+                round,
                 agent_id: agent.id.clone(),
                 full_text: format!("[error: {e}]"),
             });
@@ -213,12 +246,15 @@ async fn run_agent(
             Ok(Chunk::TextDelta(t)) => {
                 full_text.push_str(&t);
                 let _ = bcast.send(Event::CouncilAgentDelta {
-                    council_id: council_id.clone(), round,
+                    council_id: council_id.clone(),
+                    round,
                     agent_id: agent.id.clone(),
                     delta: t,
                 });
             }
-            Ok(Chunk::TextBlock(t)) => { full_text = t; }
+            Ok(Chunk::TextBlock(t)) => {
+                full_text = t;
+            }
             Ok(Chunk::Done) => break,
             Err(e) => {
                 eprintln!("[council] stream error agent {}: {e}", agent.id);
@@ -229,22 +265,19 @@ async fn run_agent(
     }
 
     let _ = bcast.send(Event::CouncilAgentDone {
-        council_id: council_id.clone(), round,
-        agent_id:   agent.id.clone(),
-        full_text:  full_text.clone(),
+        council_id: council_id.clone(),
+        round,
+        agent_id: agent.id.clone(),
+        full_text: full_text.clone(),
     });
     (agent.id.clone(), full_text)
 }
 
 // ── Synthesis ─────────────────────────────────────────────────────────────────
 
-async fn synthesize(
-    topic:    &str,
-    rounds:   &[CouncilRound],
-    provider: &dyn Provider,
-) -> String {
+async fn synthesize(topic: &str, rounds: &[CouncilRound], provider: &dyn Provider) -> String {
     let context = build_context(rounds, None);
-    let system  = "You are a neutral synthesis engine. In 2-3 sentences, summarize the key \
+    let system = "You are a neutral synthesis engine. In 2-3 sentences, summarize the key \
                    conclusions, areas of consensus, and any unresolved disagreements from this \
                    council deliberation.";
     let history = vec![Message::User {
@@ -253,14 +286,17 @@ async fn synthesize(
         }],
     }];
     let mut stream = match provider.messages_stream(&history, &[], Some(system)).await {
-        Ok(s)  => s,
+        Ok(s) => s,
         Err(e) => return format!("synthesis failed: {e}"),
     };
     let mut text = String::new();
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(Chunk::TextDelta(t)) => text.push_str(&t),
-            Ok(Chunk::TextBlock(t)) => { text = t; break; }
+            Ok(Chunk::TextBlock(t)) => {
+                text = t;
+                break;
+            }
             Ok(Chunk::Done) | Err(_) => break,
             _ => {}
         }
@@ -272,32 +308,32 @@ async fn synthesize(
 
 #[allow(clippy::too_many_arguments)] // shared council orchestration state (engine, bus, members, transcript, …), threaded by design
 pub async fn run_council(
-    council_id:          String,
-    topic:               String,
-    agent_defs:          Vec<CouncilAgentDef>,
-    max_rounds:          u32,
+    council_id: String,
+    topic: String,
+    agent_defs: Vec<CouncilAgentDef>,
+    max_rounds: u32,
     consensus_threshold: f32,
-    anthropic_key:       Arc<RwLock<String>>,
-    oai_keys:            Arc<RwLock<OaiKeyRing>>,
-    oai_base_url:        Arc<RwLock<String>>,
-    default_backend:     String,
-    default_model:       String,
-    _bus:                BusHandle,
-    bcast:               broadcast::Sender<Event>,
-    mut butt_in_rx:      tokio::sync::mpsc::Receiver<String>,
+    anthropic_key: Arc<RwLock<String>>,
+    oai_keys: Arc<RwLock<OaiKeyRing>>,
+    oai_base_url: Arc<RwLock<String>>,
+    default_backend: String,
+    default_model: String,
+    _bus: BusHandle,
+    bcast: broadcast::Sender<Event>,
+    mut butt_in_rx: tokio::sync::mpsc::Receiver<String>,
 ) -> String {
     let agents = resolve_agents(&agent_defs, &default_backend, &default_model);
 
     // Read shared key arcs once (they don't change mid-council)
-    let ant_key     = anthropic_key.read().await.clone();
-    let oai_keys    = oai_keys.read().await.clone();
-    let oai_url     = oai_base_url.read().await.clone();
+    let ant_key = anthropic_key.read().await.clone();
+    let oai_keys = oai_keys.read().await.clone();
+    let oai_url = oai_base_url.read().await.clone();
 
     // Emit CouncilStarted
     let _ = bcast.send(Event::CouncilStarted {
         council_id: council_id.clone(),
-        topic:      topic.clone(),
-        agents:     agent_defs.clone(),
+        topic: topic.clone(),
+        agents: agent_defs.clone(),
     });
 
     let mut history: Vec<CouncilRound> = Vec::new();
@@ -323,9 +359,11 @@ pub async fn run_council(
         let round_user_text = if context.is_empty() {
             format!("Topic: {topic}\n\nRound {round_num}: Share your perspective.")
         } else {
-            format!("Topic: {topic}\n\n{context}\nRound {round_num}: Continue the deliberation. \
+            format!(
+                "Topic: {topic}\n\n{context}\nRound {round_num}: Continue the deliberation. \
                      Build on prior responses, note agreements/disagreements, and advance toward \
-                     resolution.")
+                     resolution."
+            )
         };
 
         // Spawn parallel tasks — one per agent
@@ -333,41 +371,49 @@ pub async fn run_council(
         for agent in agents.iter() {
             let provider = make_provider(agent, &ant_key, &oai_keys, &oai_url);
             let hist = vec![Message::User {
-                content: vec![ContentBlock::Text { text: round_user_text.clone() }],
+                content: vec![ContentBlock::Text {
+                    text: round_user_text.clone(),
+                }],
             }];
             // Build a CouncilAgent value to move into the task
             let ca = CouncilAgent {
-                id:      agent.id.clone(),
+                id: agent.id.clone(),
                 persona: agent.persona.clone(),
                 backend: agent.backend.clone(),
-                model:   agent.model.clone(),
-                color:   agent.color.clone(),
+                model: agent.model.clone(),
+                color: agent.color.clone(),
             };
-            let cid   = council_id.clone();
-            let bc    = bcast.clone();
-            handles.push(tokio::spawn(run_agent(cid, round_num, ca, provider, hist, bc)));
+            let cid = council_id.clone();
+            let bc = bcast.clone();
+            handles.push(tokio::spawn(run_agent(
+                cid, round_num, ca, provider, hist, bc,
+            )));
         }
 
         // Collect responses
         let mut responses: Vec<(String, String)> = Vec::new();
         for handle in handles {
             match handle.await {
-                Ok(r)  => responses.push(r),
+                Ok(r) => responses.push(r),
                 Err(e) => eprintln!("[council] task panicked: {e}"),
             }
         }
 
         let convergence = convergence_score(&responses);
-        let agreements  = extract_agreements(&responses);
+        let agreements = extract_agreements(&responses);
 
         let _ = bcast.send(Event::CouncilRoundDone {
-            council_id:  council_id.clone(),
-            round:       round_num,
+            council_id: council_id.clone(),
+            round: round_num,
             convergence,
-            agreements:  agreements.clone(),
+            agreements: agreements.clone(),
         });
 
-        history.push(CouncilRound { round: round_num, responses, human_msg });
+        history.push(CouncilRound {
+            round: round_num,
+            responses,
+            human_msg,
+        });
 
         if convergence >= consensus_threshold {
             final_reason = "consensus".to_owned();
@@ -386,9 +432,9 @@ pub async fn run_council(
 
     let _ = bcast.send(Event::CouncilComplete {
         council_id: council_id.clone(),
-        rounds:     history.len() as u32,
-        reason:     final_reason,
-        synthesis:  synthesis.clone(),
+        rounds: history.len() as u32,
+        reason: final_reason,
+        synthesis: synthesis.clone(),
     });
 
     synthesis
@@ -403,8 +449,14 @@ mod tests {
         // A flat disagreement must not inflate the consensus score: "disagree"
         // contains the substring "agree" but is a distinct token.
         let responses = vec![
-            ("A".to_string(), "I disagree with this entirely.".to_string()),
-            ("B".to_string(), "This is a disagreement; the disagreements remain.".to_string()),
+            (
+                "A".to_string(),
+                "I disagree with this entirely.".to_string(),
+            ),
+            (
+                "B".to_string(),
+                "This is a disagreement; the disagreements remain.".to_string(),
+            ),
         ];
         assert_eq!(convergence_score(&responses), 0.0);
     }
@@ -412,7 +464,10 @@ mod tests {
     #[test]
     fn genuine_agreement_scores_above_zero() {
         let responses = vec![
-            ("A".to_string(), "I agree, we have consensus here.".to_string()),
+            (
+                "A".to_string(),
+                "I agree, we have consensus here.".to_string(),
+            ),
             ("B".to_string(), "Exactly, I concur.".to_string()),
         ];
         assert!(convergence_score(&responses) > 0.0);

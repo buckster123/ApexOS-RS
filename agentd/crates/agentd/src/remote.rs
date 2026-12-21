@@ -62,7 +62,12 @@ pub struct RemoteTaskItem {
 }
 
 /// Build the `POST /api/worker/fanout` body (conductor → peer).
-pub fn build_fanout_body(from: &str, origin_batch: u64, deadline_s: u64, tasks: &[RemoteTaskItem]) -> serde_json::Value {
+pub fn build_fanout_body(
+    from: &str,
+    origin_batch: u64,
+    deadline_s: u64,
+    tasks: &[RemoteTaskItem],
+) -> serde_json::Value {
     serde_json::json!({
         "from": from,
         "origin_batch": origin_batch,
@@ -85,16 +90,29 @@ pub struct AcceptedRow {
 /// an assign refusal must reach the conductor's rows as an honest detail.
 pub fn parse_fanout_accept(v: &serde_json::Value) -> Result<(u64, Vec<AcceptedRow>), String> {
     if v["ok"].as_bool() != Some(true) {
-        return Err(v["error"].as_str().unwrap_or("peer refused the fan").to_string());
+        return Err(v["error"]
+            .as_str()
+            .unwrap_or("peer refused the fan")
+            .to_string());
     }
     let batch = v["batch"].as_u64().ok_or("accept carries no batch id")?;
-    let rows = v["workers"].as_array().ok_or("accept carries no workers array")?;
+    let rows = v["workers"]
+        .as_array()
+        .ok_or("accept carries no workers array")?;
     let mut out = Vec::with_capacity(rows.len());
     for r in rows {
-        let (Some(index), Some(worker), Some(session)) =
-            (r["index"].as_u64(), r["worker"].as_u64(), r["session"].as_u64())
-        else { return Err("accept row missing index/worker/session".into()) };
-        out.push(AcceptedRow { index: index as usize, worker, session });
+        let (Some(index), Some(worker), Some(session)) = (
+            r["index"].as_u64(),
+            r["worker"].as_u64(),
+            r["session"].as_u64(),
+        ) else {
+            return Err("accept row missing index/worker/session".into());
+        };
+        out.push(AcceptedRow {
+            index: index as usize,
+            worker,
+            session,
+        });
     }
     Ok((batch, out))
 }
@@ -118,7 +136,12 @@ pub struct WireRow {
 
 /// Build the report/query response body (peer side). Report-home POSTs and
 /// query replies share this shape — one parser on the conductor covers both.
-pub fn build_rows_body(from: &str, origin_batch: u64, peer_batch: u64, rows: &[WireRow]) -> serde_json::Value {
+pub fn build_rows_body(
+    from: &str,
+    origin_batch: u64,
+    peer_batch: u64,
+    rows: &[WireRow],
+) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
         "from": from,
@@ -132,11 +155,14 @@ pub fn build_rows_body(from: &str, origin_batch: u64, peer_batch: u64, rows: &[W
 /// half-broken payload still advances the batch; the poll loop retries the
 /// rest), absent arrays read empty.
 pub fn parse_rows(v: &serde_json::Value) -> Vec<WireRow> {
-    v["rows"].as_array().map(|rows| {
-        rows.iter()
-            .filter_map(|r| serde_json::from_value::<WireRow>(r.clone()).ok())
-            .collect()
-    }).unwrap_or_default()
+    v["rows"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| serde_json::from_value::<WireRow>(r.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ── State mapping (the tolerant boundary) ───────────────────────────────────
@@ -213,7 +239,9 @@ pub struct RemoteWorker {
 }
 
 impl RemoteWorker {
-    pub fn is_terminal(&self) -> bool { is_terminal_state_str(&self.state_raw) }
+    pub fn is_terminal(&self) -> bool {
+        is_terminal_state_str(&self.state_raw)
+    }
 }
 
 /// On-disk form. New fields MUST carry `#[serde(default)]` (the
@@ -243,15 +271,32 @@ pub struct PersistedRemoteWorker {
     pub assigned_epoch: u64,
 }
 
-pub fn save_remotes(remotes: &std::collections::HashMap<u64, RemoteWorker>, path: &std::path::Path) {
-    let mut snapshot: Vec<PersistedRemoteWorker> = remotes.iter().map(|(id, r)| PersistedRemoteWorker {
-        id: *id, batch: r.batch, parent: r.parent, node: r.node.clone(), task: r.task.clone(),
-        model: r.model.clone(), remote_batch: r.remote_batch, remote_worker: r.remote_worker,
-        remote_session: r.remote_session, state_raw: r.state_raw.clone(),
-        summary: r.summary.clone(), evidence: r.evidence.clone(), assigned_epoch: r.assigned_epoch,
-    }).collect();
+pub fn save_remotes(
+    remotes: &std::collections::HashMap<u64, RemoteWorker>,
+    path: &std::path::Path,
+) {
+    let mut snapshot: Vec<PersistedRemoteWorker> = remotes
+        .iter()
+        .map(|(id, r)| PersistedRemoteWorker {
+            id: *id,
+            batch: r.batch,
+            parent: r.parent,
+            node: r.node.clone(),
+            task: r.task.clone(),
+            model: r.model.clone(),
+            remote_batch: r.remote_batch,
+            remote_worker: r.remote_worker,
+            remote_session: r.remote_session,
+            state_raw: r.state_raw.clone(),
+            summary: r.summary.clone(),
+            evidence: r.evidence.clone(),
+            assigned_epoch: r.assigned_epoch,
+        })
+        .collect();
     snapshot.sort_by_key(|r| r.id);
-    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
         let tmp = path.with_extension("json.tmp");
         if std::fs::write(&tmp, &json).is_ok() {
@@ -261,7 +306,8 @@ pub fn save_remotes(remotes: &std::collections::HashMap<u64, RemoteWorker>, path
 }
 
 pub fn load_remotes(path: &std::path::Path) -> Vec<PersistedRemoteWorker> {
-    std::fs::read_to_string(path).ok()
+    std::fs::read_to_string(path)
+        .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default()
 }
@@ -273,7 +319,11 @@ pub fn load_remotes(path: &std::path::Path) -> Vec<PersistedRemoteWorker> {
 /// so batch rows and integration are uniform: reading the mirror IS the
 /// integration step. Artifacts stay on the peer (their paths are the peer's
 /// workspace); `mesh_file_send` is the colony's hand for bringing one home.
-pub fn compose_mirror_doc(local_wid: u64, r: &RemoteWorker, completed_at: &str) -> serde_json::Value {
+pub fn compose_mirror_doc(
+    local_wid: u64,
+    r: &RemoteWorker,
+    completed_at: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "worker": local_wid,
         "batch": r.batch,
@@ -296,9 +346,15 @@ pub fn compose_mirror_doc(local_wid: u64, r: &RemoteWorker, completed_at: &str) 
 /// else the peer recorded ride under `remote_evidence`; its artifact list is
 /// ALSO lifted to the top level so integration reads one shape for local and
 /// remote rows alike).
-pub fn fold_remote_evidence(mut mirror: serde_json::Value, evidence_doc: Option<&serde_json::Value>) -> serde_json::Value {
+pub fn fold_remote_evidence(
+    mut mirror: serde_json::Value,
+    evidence_doc: Option<&serde_json::Value>,
+) -> serde_json::Value {
     if let Some(doc) = evidence_doc {
-        mirror["artifacts"] = doc.get("artifacts").cloned().unwrap_or(serde_json::json!([]));
+        mirror["artifacts"] = doc
+            .get("artifacts")
+            .cloned()
+            .unwrap_or(serde_json::json!([]));
         mirror["remote_evidence"] = doc.clone();
     } else {
         mirror["artifacts"] = serde_json::json!([]);
@@ -327,7 +383,11 @@ pub fn rows_fingerprint(rows: &[WireRow]) -> u64 {
 /// peers are skipped upstream (the beacon owns dark detection — a poll is
 /// never the liveness probe).
 pub fn next_poll_in(attempt: u32, changed: bool, base: Duration) -> Duration {
-    if changed { base } else { crate::review::fib_backoff(attempt, base) }
+    if changed {
+        base
+    } else {
+        crate::review::fib_backoff(attempt, base)
+    }
 }
 
 // ── The task provenance prefix (peer-side board honesty) ────────────────────
@@ -343,20 +403,44 @@ pub fn provenance_prefix(from: &str, origin_batch: u64, prompt: &str) -> String 
 mod tests {
     use super::*;
 
-    fn item(p: &str) -> RemoteTaskItem { RemoteTaskItem { prompt: p.into(), model: None, steps: None } }
+    fn item(p: &str) -> RemoteTaskItem {
+        RemoteTaskItem {
+            prompt: p.into(),
+            model: None,
+            steps: None,
+        }
+    }
 
     #[test]
     fn fanout_body_and_accept_round_trip() {
-        let body = build_fanout_body("apex1", 7, 1800, &[item("write tests"), RemoteTaskItem { prompt: "port docs".into(), model: Some("claude-haiku-4-5".into()), steps: Some(6) }]);
+        let body = build_fanout_body(
+            "apex1",
+            7,
+            1800,
+            &[
+                item("write tests"),
+                RemoteTaskItem {
+                    prompt: "port docs".into(),
+                    model: Some("claude-haiku-4-5".into()),
+                    steps: Some(6),
+                },
+            ],
+        );
         assert_eq!(body["from"], "apex1");
         assert_eq!(body["origin_batch"], 7);
         assert_eq!(body["deadline_s"], 1800);
         assert_eq!(body["tasks"][1]["model"], "claude-haiku-4-5");
-        assert!(body["tasks"][0].get("model").is_none(), "None model must not serialize");
+        assert!(
+            body["tasks"][0].get("model").is_none(),
+            "None model must not serialize"
+        );
         // M2: a cell's step ceiling rides as assignment data; a plain task
         // carries no such key (an old peer sees exactly the W2 body).
         assert_eq!(body["tasks"][1]["steps"], 6);
-        assert!(body["tasks"][0].get("steps").is_none(), "None steps must not serialize");
+        assert!(
+            body["tasks"][0].get("steps").is_none(),
+            "None steps must not serialize"
+        );
         // yolo NEVER crosses the wire — the body has no such key, structurally.
         assert!(body.get("yolo").is_none());
 
@@ -369,10 +453,20 @@ mod tests {
         let (batch, rows) = parse_fanout_accept(&accept).unwrap();
         assert_eq!(batch, 3);
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0], AcceptedRow { index: 0, worker: 11, session: 4611686018427387904 });
+        assert_eq!(
+            rows[0],
+            AcceptedRow {
+                index: 0,
+                worker: 11,
+                session: 4611686018427387904
+            }
+        );
         // Refusals surface the peer's error string.
         let refused = serde_json::json!({ "ok": false, "error": "mesh workers disabled" });
-        assert_eq!(parse_fanout_accept(&refused).unwrap_err(), "mesh workers disabled");
+        assert_eq!(
+            parse_fanout_accept(&refused).unwrap_err(),
+            "mesh workers disabled"
+        );
         // Shape breaks are named, not panics.
         assert!(parse_fanout_accept(&serde_json::json!({ "ok": true })).is_err());
     }
@@ -397,8 +491,16 @@ mod tests {
         assert_eq!(parse_state_tolerant(&rows[1].state), None);
         assert_eq!(row_state(&rows[1].state), WorkerState::Queued);
         // Round trip every known state string.
-        for s in [WorkerState::Queued, WorkerState::Running, WorkerState::Idle, WorkerState::Parked,
-                  WorkerState::Blocked, WorkerState::Done, WorkerState::Failed, WorkerState::Cancelled] {
+        for s in [
+            WorkerState::Queued,
+            WorkerState::Running,
+            WorkerState::Idle,
+            WorkerState::Parked,
+            WorkerState::Blocked,
+            WorkerState::Done,
+            WorkerState::Failed,
+            WorkerState::Cancelled,
+        ] {
             assert_eq!(parse_state_tolerant(&state_str(s)), Some(s));
         }
         assert!(is_terminal_state_str("cancelled"));
@@ -408,33 +510,51 @@ mod tests {
 
     fn remote(state: &str) -> RemoteWorker {
         RemoteWorker {
-            batch: 7, parent: 42, node: "apex-3".into(), task: "port the docs".into(),
-            model: None, remote_batch: Some(3), remote_worker: Some(11),
-            remote_session: Some(4611686018427387904), state_raw: state.into(),
-            summary: Some("shipped".into()), evidence: None, assigned_epoch: 0,
+            batch: 7,
+            parent: 42,
+            node: "apex-3".into(),
+            task: "port the docs".into(),
+            model: None,
+            remote_batch: Some(3),
+            remote_worker: Some(11),
+            remote_session: Some(4611686018427387904),
+            state_raw: state.into(),
+            summary: Some("shipped".into()),
+            evidence: None,
+            assigned_epoch: 0,
         }
     }
 
     #[test]
     fn mirror_doc_carries_provenance_and_uniform_shape() {
         let m = compose_mirror_doc(31, &remote("done"), "2026-08-01T00:00:00Z");
-        assert_eq!(m["worker"], 31, "mirror keys the LOCAL row id — batch rows stay uniform");
+        assert_eq!(
+            m["worker"], 31,
+            "mirror keys the LOCAL row id — batch rows stay uniform"
+        );
         assert_eq!(m["node"], "apex-3");
         assert_eq!(m["remote_worker"], 11);
         assert_eq!(m["state"], "done");
-        assert_eq!(m["history"], "remote:apex-3:sessions/4611686018427387904.jsonl");
+        assert_eq!(
+            m["history"],
+            "remote:apex-3:sessions/4611686018427387904.jsonl"
+        );
         assert_eq!(m["origin"], "mesh-mirror");
         // The peer's evidence doc folds in: artifacts lift to the top level.
-        let folded = fold_remote_evidence(m.clone(), Some(&serde_json::json!({
-            "artifacts": ["out/a.md"], "task": "port the docs", "episode": "ep_9"
-        })));
+        let folded = fold_remote_evidence(
+            m.clone(),
+            Some(&serde_json::json!({
+                "artifacts": ["out/a.md"], "task": "port the docs", "episode": "ep_9"
+            })),
+        );
         assert_eq!(folded["artifacts"][0], "out/a.md");
         assert_eq!(folded["remote_evidence"]["episode"], "ep_9");
         // No doc (assign-fail, straggler) → empty artifacts, shape intact.
         let bare = fold_remote_evidence(m, None);
         assert_eq!(bare["artifacts"], serde_json::json!([]));
         // A never-assigned row still composes an honest history line.
-        let mut na = remote(STATE_ASSIGNING); na.remote_session = None;
+        let mut na = remote(STATE_ASSIGNING);
+        na.remote_session = None;
         let m2 = compose_mirror_doc(32, &na, "t");
         assert_eq!(m2["history"], "remote:apex-3:(never assigned)");
     }
@@ -454,13 +574,16 @@ mod tests {
         assert_eq!(back[0].remote_batch, Some(3));
         assert_eq!(back[0].state_raw, "running");
         // A minimal legacy row loads through the defaults.
-        let legacy: PersistedRemoteWorker = serde_json::from_str(
-            r#"{"id":1,"batch":2,"parent":0,"node":"tvpi","task":"x"}"#).unwrap();
+        let legacy: PersistedRemoteWorker =
+            serde_json::from_str(r#"{"id":1,"batch":2,"parent":0,"node":"tvpi","task":"x"}"#)
+                .unwrap();
         assert_eq!(legacy.state_raw, "");
         assert!(legacy.remote_worker.is_none());
         let _ = std::fs::remove_dir_all(&dir);
         // Missing file loads empty, never fatal.
-        assert!(load_remotes(std::path::Path::new("/nonexistent/apexos-remotes-x.json")).is_empty());
+        assert!(
+            load_remotes(std::path::Path::new("/nonexistent/apexos-remotes-x.json")).is_empty()
+        );
     }
 
     #[test]
@@ -482,14 +605,23 @@ mod tests {
     #[test]
     fn poll_ladder_holds_on_change_and_climbs_when_quiet() {
         let base = Duration::from_secs(30);
-        assert_eq!(next_poll_in(4, true, base), base, "a changed snapshot resets to the base period");
+        assert_eq!(
+            next_poll_in(4, true, base),
+            base,
+            "a changed snapshot resets to the base period"
+        );
         let a0 = next_poll_in(0, false, base);
         let a3 = next_poll_in(3, false, base);
         assert!(a3 > a0, "repeated identical snapshots widen the interval");
         // Fingerprints: state changes flip it; identical snapshots don't.
-        let rows1 = parse_rows(&serde_json::json!({ "rows": [ {"worker":1,"session":9,"state":"running"} ] }));
-        let rows2 = parse_rows(&serde_json::json!({ "rows": [ {"worker":1,"session":9,"state":"running"} ] }));
-        let rows3 = parse_rows(&serde_json::json!({ "rows": [ {"worker":1,"session":9,"state":"done"} ] }));
+        let rows1 = parse_rows(
+            &serde_json::json!({ "rows": [ {"worker":1,"session":9,"state":"running"} ] }),
+        );
+        let rows2 = parse_rows(
+            &serde_json::json!({ "rows": [ {"worker":1,"session":9,"state":"running"} ] }),
+        );
+        let rows3 =
+            parse_rows(&serde_json::json!({ "rows": [ {"worker":1,"session":9,"state":"done"} ] }));
         assert_eq!(rows_fingerprint(&rows1), rows_fingerprint(&rows2));
         assert_ne!(rows_fingerprint(&rows1), rows_fingerprint(&rows3));
     }
@@ -497,8 +629,11 @@ mod tests {
     #[test]
     fn report_body_and_provenance_prefix_carry_the_contract() {
         let rows = vec![WireRow {
-            worker: 11, session: 4611686018427387904, state: "done".into(),
-            timed_out: false, summary: Some("shipped".into()),
+            worker: 11,
+            session: 4611686018427387904,
+            state: "done".into(),
+            timed_out: false,
+            summary: Some("shipped".into()),
             evidence_doc: Some(serde_json::json!({"artifacts": []})),
         }];
         let body = build_rows_body("apex-3", 7, 3, &rows);

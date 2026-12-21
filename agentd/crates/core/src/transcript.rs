@@ -53,11 +53,7 @@ pub fn target_allowed(
 /// Keeps the most recent `max` hits (one pass, ring buffer). Empty query → no
 /// hits (callers should refuse before scanning). Blank / unparseable lines are
 /// skipped and do not increment the message index.
-pub fn search_transcript<R: BufRead>(
-    reader: R,
-    query: &str,
-    max: usize,
-) -> Vec<TranscriptHit> {
+pub fn search_transcript<R: BufRead>(reader: R, query: &str, max: usize) -> Vec<TranscriptHit> {
     let terms = query_terms(query);
     if terms.is_empty() || max == 0 {
         return Vec::new();
@@ -256,7 +252,7 @@ pub fn format_hits(session_id: u64, hits: &[TranscriptHit], query: &str) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{WORKER_SESSION_BASE, SPAWN_SESSION_BASE};
+    use crate::{SPAWN_SESSION_BASE, WORKER_SESSION_BASE};
     use serde_json::json;
     use std::io::Cursor;
 
@@ -359,7 +355,11 @@ mod tests {
     #[test]
     fn skips_blank_and_garbage_lines() {
         let mut raw = b"\nnot-json\n".to_vec();
-        raw.extend(serde_json::to_string(&user("keep me needle")).unwrap().into_bytes());
+        raw.extend(
+            serde_json::to_string(&user("keep me needle"))
+                .unwrap()
+                .into_bytes(),
+        );
         raw.push(b'\n');
         let hits = search_transcript(Cursor::new(raw), "needle", 20);
         assert_eq!(hits.len(), 1);
@@ -403,7 +403,11 @@ mod tests {
         let mut raw = b"\n".to_vec();
         raw.extend(serde_json::to_string(&asst("later")).unwrap().into_bytes());
         raw.push(b'\n');
-        raw.extend(serde_json::to_string(&user("hello world from the top")).unwrap().into_bytes());
+        raw.extend(
+            serde_json::to_string(&user("hello world from the top"))
+                .unwrap()
+                .into_bytes(),
+        );
         raw.push(b'\n');
         let (n, preview) = jsonl_count_and_preview(Cursor::new(raw), 11);
         assert_eq!(n, 2);
