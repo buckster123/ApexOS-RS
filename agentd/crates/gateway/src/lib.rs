@@ -8105,8 +8105,11 @@ async fn audio_waveform_handler(Json(body): Json<WaveformBody>) -> impl IntoResp
         }
 
         let raw: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect();
 
         // Max-envelope into n bins

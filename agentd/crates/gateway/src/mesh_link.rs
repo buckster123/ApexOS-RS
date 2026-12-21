@@ -278,11 +278,15 @@ impl MeshLink {
     pub fn link_down(&self) {
         // saturating: a double-down must never wrap to usize::MAX and make a
         // dead lane look gloriously healthy.
-        let _ = self
-            .links
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                Some(n.saturating_sub(1))
-            });
+        let mut cur = self.links.load(Ordering::Relaxed);
+        while let Err(next) = self.links.compare_exchange_weak(
+            cur,
+            cur.saturating_sub(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            cur = next;
+        }
     }
 
     pub fn connected(&self) -> usize {
