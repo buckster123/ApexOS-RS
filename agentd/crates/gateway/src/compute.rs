@@ -17,8 +17,9 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 /// (port, kind) pairs probed on every candidate host, by convention:
-/// ollama 11434 · vLLM 8000 · LM Studio 1234 · llama.cpp server 8080.
+/// apexrouter 8888 · ollama 11434 · vLLM 8000 · LM Studio 1234 · llama.cpp server 8080.
 pub const OAI_PROBE_PORTS: &[(u16, &str)] = &[
+    (8888, "apexrouter"),
     (11434, "ollama"),
     (8000, "vllm"),
     (1234, "lmstudio"),

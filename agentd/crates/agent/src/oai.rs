@@ -28,40 +28,50 @@ struct OaiReasoningEnvelope {
     tool_extra_content: HashMap<String, Value>,
 }
 
-/// Per-cloud-backend Bearer keys for OpenAI-compatible endpoints.
+/// Per-cloud-backend API keys for native Gemini and OpenAI-compatible endpoints.
 ///
-/// OpenRouter, xAI, and a generic custom OAI slot **coexist** — no first-wins
-/// env chain. Selection is by live backend name at request time.
+/// Gemini, ApexRouter, OpenRouter, xAI, and a generic custom OAI slot **coexist** —
+/// no first-wins env chain. Selection is by live backend name at request time.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OaiKeyRing {
     /// Generic / custom OAI + vLLM (and unused for local ollama).
     pub oai: String,
     pub openrouter: String,
     pub xai: String,
+    /// Native Google Gemini `v1beta` (`x-goog-api-key`).
+    pub gemini: String,
+    /// Optional local `ApexRouter` (`127.0.0.1:8888`) bearer key.
+    pub apexrouter: String,
 }
 
 impl OaiKeyRing {
     /// Which ring slot a backend name uses.
     pub fn slot_for_backend(backend: &str) -> &'static str {
         match backend {
+            "gemini" => "gemini",
+            "apexrouter" => "apexrouter",
             "openrouter" => "openrouter",
             "xai" => "xai",
             _ => "oai", // ollama | vllm | oai | anything else OAI-shaped
         }
     }
 
-    /// Bearer for this backend. Empty string = no Authorization header (ollama).
+    /// Key for this backend. Empty string = no Authorization header (ollama / tokenless apexrouter).
     pub fn for_backend(&self, backend: &str) -> &str {
         match Self::slot_for_backend(backend) {
+            "gemini" => self.gemini.as_str(),
+            "apexrouter" => self.apexrouter.as_str(),
             "openrouter" => self.openrouter.as_str(),
             "xai" => self.xai.as_str(),
             _ => self.oai.as_str(),
         }
     }
 
-    /// Write one slot (names: `oai` | `openrouter` | `xai`). Unknown → `oai`.
+    /// Write one slot (names: `gemini` | `apexrouter` | `oai` | `openrouter` | `xai`). Unknown → `oai`.
     pub fn set_slot(&mut self, slot: &str, key: String) {
         match slot {
+            "gemini" => self.gemini = key,
+            "apexrouter" => self.apexrouter = key,
             "openrouter" => self.openrouter = key,
             "xai" => self.xai = key,
             _ => self.oai = key,
@@ -74,6 +84,8 @@ impl OaiKeyRing {
 
     pub fn slot_set(&self, slot: &str) -> bool {
         !match slot {
+            "gemini" => self.gemini.is_empty(),
+            "apexrouter" => self.apexrouter.is_empty(),
             "openrouter" => self.openrouter.is_empty(),
             "xai" => self.xai.is_empty(),
             _ => self.oai.is_empty(),
@@ -168,6 +180,7 @@ impl Provider for OaiProvider {
 fn build_http_client() -> reqwest::Client {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
+        .tcp_keepalive(std::time::Duration::from_secs(30))
         // Guard against silent upstream SSE stalls without violating Nano-first
         // patience (CLAUDE.md: no LLM timeouts under 30s).
         .read_timeout(std::time::Duration::from_secs(180))
@@ -271,11 +284,14 @@ fn build_body_for_backend(
                 }
 
                 messages.extend(tool_results);
-                // User text + any attached images → one (possibly multimodal) user
-                // message: OpenAI carries images inline as image_url parts. A
-                // non-vision model simply ignores the image parts and sees the text.
-                if !text_parts.is_empty() || !user_image_parts.is_empty() {
-                    if user_image_parts.is_empty() {
+                // Merge user text, attached images, and any deferred vision tool-result
+                // images into ONE user message (`M-05`) so consecutive `"role": "user"`
+                // turns never hit strict alternating-role proxies (Gemini OAI / vLLM).
+                if !text_parts.is_empty()
+                    || !user_image_parts.is_empty()
+                    || !vision_parts.is_empty()
+                {
+                    if user_image_parts.is_empty() && vision_parts.is_empty() {
                         messages.push(serde_json::json!({
                             "role":    "user",
                             "content": text_parts.join("\n"),
@@ -283,21 +299,20 @@ fn build_body_for_backend(
                     } else {
                         let mut parts: Vec<Value> = Vec::new();
                         if !text_parts.is_empty() {
-                            parts.push(serde_json::json!({ "type": "text", "text": text_parts.join("\n") }));
+                            parts.push(
+                                serde_json::json!({ "type": "text", "text": text_parts.join("\n") }),
+                            );
                         }
                         parts.extend(user_image_parts);
+                        if !vision_parts.is_empty() {
+                            parts.push(serde_json::json!({
+                                "type": "text",
+                                "text": "Image(s) returned by the preceding tool call:",
+                            }));
+                            parts.extend(vision_parts);
+                        }
                         messages.push(serde_json::json!({ "role": "user", "content": parts }));
                     }
-                }
-                // Images from vision tool-results ride in their own user message
-                // (OpenAI multimodal shape); a non-vision model just ignores them.
-                if !vision_parts.is_empty() {
-                    let mut parts = vec![serde_json::json!({
-                        "type": "text",
-                        "text": "Image(s) returned by the preceding tool call:",
-                    })];
-                    parts.extend(vision_parts);
-                    messages.push(serde_json::json!({ "role": "user", "content": parts }));
                 }
             }
 
@@ -306,15 +321,22 @@ fn build_body_for_backend(
                 let mut tool_calls: Vec<Value> = Vec::new();
                 let mut reasoning_details: Vec<Value> = Vec::new();
                 let mut tool_extra_content: HashMap<String, Value> = HashMap::new();
-                let attach_reasoning = matches!(backend, "openrouter" | "oai");
+                let model_is_gemini = model.to_ascii_lowercase().contains("gemini");
+                let attach_reasoning_details = matches!(backend, "openrouter" | "apexrouter");
+                let attach_tool_extra =
+                    matches!(backend, "openrouter" | "oai" | "apexrouter") || model_is_gemini;
 
-                if attach_reasoning {
+                if attach_reasoning_details || attach_tool_extra {
                     for block in content {
                         if let ContentBlock::Thinking { signature, .. } = block {
                             if let Some(raw) = signature.strip_prefix(OAI_REASONING_SIG_PREFIX) {
                                 if let Ok(env) = serde_json::from_str::<OaiReasoningEnvelope>(raw) {
-                                    reasoning_details.extend(env.reasoning_details);
-                                    tool_extra_content.extend(env.tool_extra_content);
+                                    if attach_reasoning_details {
+                                        reasoning_details.extend(env.reasoning_details);
+                                    }
+                                    if attach_tool_extra {
+                                        tool_extra_content.extend(env.tool_extra_content);
+                                    }
                                 }
                             }
                         }
@@ -324,7 +346,7 @@ fn build_body_for_backend(
                 for block in content {
                     match block {
                         ContentBlock::Text { text: t } => text.push_str(t),
-                        ContentBlock::Thinking { .. } => {} // handled above for OpenRouter/OAI
+                        ContentBlock::Thinking { .. } => {} // handled above for OpenRouter/OAI/ApexRouter
                         ContentBlock::ToolUse { id, name, input } => {
                             let mut tc = serde_json::json!({
                                 "id":   id,
@@ -346,7 +368,13 @@ fn build_body_for_backend(
 
                 let mut msg = serde_json::json!({ "role": "assistant" });
                 msg["content"] = if text.is_empty() {
-                    Value::Null
+                    if tool_calls.is_empty() {
+                        // Thought-only assistant turns (`H-02`): avoid `content: null`
+                        // without `tool_calls` which 400s on subsequent turns.
+                        Value::String("…".into())
+                    } else {
+                        Value::Null
+                    }
                 } else {
                     Value::String(text)
                 };
@@ -368,16 +396,33 @@ fn build_body_for_backend(
         "max_tokens": 16000,
     });
 
+    if matches!(
+        backend,
+        "openrouter" | "xai" | "apexrouter" | "oai" | "vllm"
+    ) {
+        body["stream_options"] = serde_json::json!({ "include_usage": true });
+    }
+
     if !tools.is_empty() {
-        let oai_tools: Vec<Value> = tools
-            .iter()
+        // Sort tools deterministically by name (`M-05`) so token-0 prompt prefix
+        // caches hit reliably across OpenAI, Gemini, OpenRouter, ApexRouter, and vLLM.
+        let mut sorted: Vec<&ToolSpec> = tools.iter().collect();
+        sorted.sort_by(|a, b| a.name.cmp(&b.name));
+        let sanitize_for_gemini = model.to_ascii_lowercase().contains("gemini");
+        let oai_tools: Vec<Value> = sorted
+            .into_iter()
             .map(|spec| {
+                let params = if sanitize_for_gemini {
+                    crate::gemini::sanitize_schema_for_gemini(&spec.input_schema)
+                } else {
+                    spec.input_schema.clone()
+                };
                 serde_json::json!({
                     "type": "function",
                     "function": {
                         "name":        spec.name,
                         "description": spec.description,
-                        "parameters":  spec.input_schema,
+                        "parameters":  params,
                     },
                 })
             })
@@ -543,7 +588,11 @@ fn merge_reasoning_detail(acc: &mut Vec<Value>, item: &Value) -> Option<String> 
 fn sse_to_chunks(
     byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
 ) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
+    const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
+    const STREAM_TOTAL_CEILING: std::time::Duration = std::time::Duration::from_secs(900);
+
     async_stream::try_stream! {
+        let started = std::time::Instant::now();
         let mut buf  = String::new();
         let mut carry: Vec<u8> = Vec::new(); // partial multi-byte chars between chunks
         let mut done = false;
@@ -551,11 +600,28 @@ fn sse_to_chunks(
         let mut reasoning_buf: String = String::new();
         let mut reasoning_details: Vec<Value> = Vec::new();
         let mut tool_calls: HashMap<usize, ToolCallState> = HashMap::new();
+        let mut next_unindexed_slot: usize = 0;
+        let mut usage: Option<(u64, u64, u64)> = None;
 
         tokio::pin!(byte_stream);
 
-        while let Some(bytes) = byte_stream.next().await {
+        loop {
             if done { break; }
+            if started.elapsed() > STREAM_TOTAL_CEILING {
+                Err(anyhow::anyhow!(
+                    "OAI SSE stream exceeded {}s total ceiling",
+                    STREAM_TOTAL_CEILING.as_secs()
+                ))?;
+            }
+            let next_item = tokio::time::timeout(STREAM_IDLE_TIMEOUT, byte_stream.next())
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "OAI SSE stream idle for >{}s",
+                        STREAM_IDLE_TIMEOUT.as_secs()
+                    )
+                })?;
+            let Some(bytes) = next_item else { break; };
             let bytes = bytes.map_err(anyhow::Error::from)?;
             carry.extend_from_slice(&bytes);
             match std::str::from_utf8(&carry) {
@@ -588,6 +654,19 @@ fn sse_to_chunks(
 
                 if let Some(err) = val.get("error").filter(|v| !v.is_null()) {
                     Err(anyhow::anyhow!("OAI stream error: {err}"))?;
+                }
+
+                // Token + prompt-cache accounting (`M-05`) — arrives on the final
+                // chunk when `stream_options.include_usage` is enabled.
+                if let Some(u) = val.get("usage").filter(|v| v.is_object()) {
+                    let prompt = u["prompt_tokens"].as_u64().unwrap_or(0);
+                    let cached = u["prompt_tokens_details"]["cached_tokens"]
+                        .as_u64()
+                        .or_else(|| u["cached_tokens"].as_u64())
+                        .unwrap_or(0);
+                    let uncached = prompt.saturating_sub(cached);
+                    let completion = u["completion_tokens"].as_u64().unwrap_or(0);
+                    usage = Some((uncached, cached, completion));
                 }
 
                 let choice = match val["choices"].get(0) {
@@ -634,10 +713,28 @@ fn sse_to_chunks(
                     }
                 }
 
-                // Accumulate tool call fragments by index
+                // Accumulate tool call fragments by index (`H-02`: preserve distinct
+                // indexless parallel calls and never overwrite populated extra_content
+                // with empty `{}` continuation chunks).
                 if let Some(tc_arr) = delta["tool_calls"].as_array() {
                     for tc in tc_arr {
-                        let idx = tc["index"].as_u64().unwrap_or(0) as usize;
+                        let idx = if let Some(i) = tc.get("index").and_then(Value::as_u64) {
+                            let i = i as usize;
+                            next_unindexed_slot = next_unindexed_slot.max(i + 1);
+                            i
+                        } else if let Some(new_id) = tc["id"].as_str().filter(|s| !s.is_empty()) {
+                            if let Some((&existing_idx, _)) =
+                                tool_calls.iter().find(|(_, s)| s.id == new_id)
+                            {
+                                existing_idx
+                            } else {
+                                let slot = next_unindexed_slot;
+                                next_unindexed_slot += 1;
+                                slot
+                            }
+                        } else {
+                            next_unindexed_slot.saturating_sub(1)
+                        };
                         let entry = tool_calls.entry(idx).or_default();
                         if let Some(id) = tc["id"].as_str() {
                             if !id.is_empty() {
@@ -652,7 +749,10 @@ fn sse_to_chunks(
                         if let Some(args) = tc["function"]["arguments"].as_str() {
                             entry.args.push_str(args);
                         }
-                        if let Some(ec) = tc.get("extra_content").filter(|v| !v.is_null()) {
+                        if let Some(ec) = tc
+                            .get("extra_content")
+                            .filter(|v| !v.is_null() && v.as_object().is_none_or(|o| !o.is_empty()))
+                        {
                             entry.extra_content = Some(ec.clone());
                         }
                     }
@@ -677,6 +777,17 @@ fn sse_to_chunks(
                         }
                     }
                 }
+            }
+        }
+
+        if let Some((u_in, u_cr, u_out)) = usage {
+            crate::usage::record_turn_usage(u_in, u_cr, 0, u_out);
+        }
+
+        // Ensure every tool call has a non-empty ID (`H-02`).
+        for (&idx, tc) in tool_calls.iter_mut() {
+            if tc.id.is_empty() && !tc.name.is_empty() {
+                tc.id = format!("call_{idx}");
             }
         }
 
@@ -881,7 +992,11 @@ mod tests {
             oai: "oai-key".into(),
             openrouter: "or-key".into(),
             xai: "xai-key".into(),
+            gemini: "gem-key".into(),
+            apexrouter: "ar-key".into(),
         };
+        assert_eq!(ring.for_backend("gemini"), "gem-key");
+        assert_eq!(ring.for_backend("apexrouter"), "ar-key");
         assert_eq!(ring.for_backend("openrouter"), "or-key");
         assert_eq!(ring.for_backend("xai"), "xai-key");
         assert_eq!(ring.for_backend("oai"), "oai-key");
@@ -892,7 +1007,10 @@ mod tests {
         assert_eq!(ring.for_backend("xai"), "");
         assert_eq!(ring.for_backend("openrouter"), "or-key");
         assert!(ring.backend_key_set("openrouter"));
+        assert!(ring.backend_key_set("gemini"));
         assert!(!ring.backend_key_set("xai"));
+        assert_eq!(OaiKeyRing::slot_for_backend("gemini"), "gemini");
+        assert_eq!(OaiKeyRing::slot_for_backend("apexrouter"), "apexrouter");
         assert_eq!(OaiKeyRing::slot_for_backend("xai"), "xai");
         assert_eq!(OaiKeyRing::slot_for_backend("openrouter"), "openrouter");
         assert_eq!(OaiKeyRing::slot_for_backend("ollama"), "oai");
@@ -1001,9 +1119,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn google_oai_compat_extra_content_thought_signature_roundtrips() {
+    async fn google_oai_compat_extra_content_survives_empty_continuation_chunk_h02() {
         let sse = make_sse(&[
-            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_g1","type":"function","function":{"name":"status","arguments":"{}"},"extra_content":{"google":{"thought_signature":"Ep0CCpoC_SIG"}}}]},"finish_reason":"tool_calls"}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_g1","type":"function","function":{"name":"status","arguments":"{}"},"extra_content":{"google":{"thought_signature":"Ep0CCpoC_SIG"}}}]},"finish_reason":null}]}"#,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"extra_content":{}}]},"finish_reason":"tool_calls"}]}"#,
             "data: [DONE]",
         ]);
 
@@ -1038,7 +1157,7 @@ mod tests {
                 },
             ],
         }];
-        let body = build_body_for_backend("oai", "gemini-2.5-pro", &history, &[], None);
+        let body = build_body_for_backend("apexrouter", "gemini-2.5-pro", &history, &[], None);
         assert_eq!(
             body["messages"][0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
             "Ep0CCpoC_SIG"

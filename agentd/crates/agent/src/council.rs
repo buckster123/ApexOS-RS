@@ -1,4 +1,5 @@
 use crate::anthropic::AnthropicProvider;
+use crate::gemini::GeminiProvider;
 use crate::oai::{OaiKeyRing, OaiProvider};
 use crate::provider::{Chunk, Provider};
 use apexos_core::{BusHandle, ContentBlock, CouncilAgentDef, Event, Message};
@@ -96,6 +97,15 @@ fn resolve_agents(
 
 // ── Ephemeral per-agent provider ──────────────────────────────────────────────
 
+fn canonical_oai_url_for<'a>(backend: &str, node_oai_url: &'a str) -> &'a str {
+    match backend {
+        "openrouter" => "https://openrouter.ai/api/v1",
+        "xai" => "https://api.x.ai/v1",
+        "apexrouter" if !node_oai_url.contains(":8888") => "http://127.0.0.1:8888/v1",
+        _ => node_oai_url,
+    }
+}
+
 fn make_provider(
     agent: &CouncilAgent,
     anthropic_key: &str,
@@ -104,8 +114,15 @@ fn make_provider(
 ) -> Box<dyn Provider> {
     let model = Arc::new(RwLock::new(agent.model.clone()));
     match agent.backend.as_str() {
-        "ollama" | "vllm" | "openrouter" | "oai" | "xai" => {
-            let base_url = Arc::new(RwLock::new(oai_base_url.to_owned()));
+        "gemini" => {
+            let mut ring = OaiKeyRing::default();
+            ring.set_for_backend("gemini", oai_keys.for_backend("gemini").to_owned());
+            Box::new(GeminiProvider::new(Arc::new(RwLock::new(ring)), model))
+        }
+        "apexrouter" | "ollama" | "vllm" | "openrouter" | "oai" | "xai" => {
+            let base_url = Arc::new(RwLock::new(
+                canonical_oai_url_for(&agent.backend, oai_base_url).to_owned(),
+            ));
             // Ephemeral ring with only this agent's slot filled — no cross-slot bleed.
             let mut ring = OaiKeyRing::default();
             ring.set_for_backend(
@@ -241,9 +258,11 @@ async fn run_agent(
     };
 
     let mut full_text = String::new();
+    let mut saw_delta = false;
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(Chunk::TextDelta(t)) => {
+                saw_delta = true;
                 full_text.push_str(&t);
                 let _ = bcast.send(Event::CouncilAgentDelta {
                     council_id: council_id.clone(),
@@ -253,7 +272,9 @@ async fn run_agent(
                 });
             }
             Ok(Chunk::TextBlock(t)) => {
-                full_text = t;
+                if !saw_delta {
+                    full_text.push_str(&t);
+                }
             }
             Ok(Chunk::Done) => break,
             Err(e) => {
@@ -290,12 +311,17 @@ async fn synthesize(topic: &str, rounds: &[CouncilRound], provider: &dyn Provide
         Err(e) => return format!("synthesis failed: {e}"),
     };
     let mut text = String::new();
+    let mut saw_delta = false;
     while let Some(chunk) = stream.next().await {
         match chunk {
-            Ok(Chunk::TextDelta(t)) => text.push_str(&t),
+            Ok(Chunk::TextDelta(t)) => {
+                saw_delta = true;
+                text.push_str(&t);
+            }
             Ok(Chunk::TextBlock(t)) => {
-                text = t;
-                break;
+                if !saw_delta {
+                    text.push_str(&t);
+                }
             }
             Ok(Chunk::Done) | Err(_) => break,
             _ => {}

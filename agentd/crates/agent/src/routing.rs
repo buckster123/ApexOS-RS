@@ -1,5 +1,6 @@
 use crate::anthropic::AnthropicProvider;
 use crate::cache::CacheConfig;
+use crate::gemini::GeminiProvider;
 use crate::oai::{OaiKeyRing, OaiProvider};
 use crate::provider::{ChunkStream, Provider};
 use apexos_core::{Message, ToolSpec};
@@ -8,11 +9,14 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 /// Routes each call to the right backend based on a live-swappable `backend` arc.
-/// Holds both providers pre-wired with the same shared arcs so a UI write to
-/// `backend_arc` takes effect on the very next turn — no restart needed.
+/// Holds native Google Gemini (`v1beta`), Anthropic, and OpenAI-compatible
+/// (`ApexRouter`, OpenRouter, xAI, Ollama, vLLM, custom OAI) providers pre-wired
+/// with the same shared arcs so a UI write to `backend_arc` takes effect on the
+/// very next turn — no restart needed.
 pub struct RoutingProvider {
     backend: Arc<RwLock<String>>,
     anthropic: AnthropicProvider,
+    gemini: GeminiProvider,
     oai: OaiProvider,
 }
 
@@ -32,6 +36,7 @@ impl RoutingProvider {
                 Arc::clone(&model),
                 cache,
             ),
+            gemini: GeminiProvider::new(Arc::clone(&oai_keys), Arc::clone(&model)),
             oai: OaiProvider::new(oai_base_url, oai_keys, backend, model),
         }
     }
@@ -62,10 +67,14 @@ impl Provider for RoutingProvider {
     ) -> anyhow::Result<ChunkStream> {
         let backend = self.backend.read().await.clone();
         match backend.as_str() {
-            "ollama" | "vllm" | "openrouter" | "oai" | "xai" => {
+            "anthropic" => self.anthropic.messages_stream(history, tools, system).await,
+            "gemini" => self.gemini.messages_stream(history, tools, system).await,
+            "apexrouter" | "ollama" | "vllm" | "openrouter" | "oai" | "xai" => {
                 self.oai.messages_stream(history, tools, system).await
             }
-            _ => self.anthropic.messages_stream(history, tools, system).await,
+            other => Err(anyhow::anyhow!(
+                "unknown inference backend '{other}' — expected one of: gemini, apexrouter, anthropic, openrouter, xai, ollama, vllm, oai"
+            )),
         }
     }
 }

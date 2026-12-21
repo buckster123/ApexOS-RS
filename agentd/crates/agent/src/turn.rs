@@ -357,6 +357,18 @@ pub async fn run_turn(
             bus.emit(Event::TurnComplete { session }).await;
             return Ok(history);
         }
+        if pending_tools.is_empty()
+            && !assistant_blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { text } if !text.is_empty()))
+        {
+            // Thought-only completion (`H-02`): guarantee a non-empty Text block so
+            // subsequent OAI/Anthropic/Gemini turns never serialize `content: null`
+            // without `tool_calls`.
+            assistant_blocks.push(ContentBlock::Text {
+                text: "⊘ (empty reply)".into(),
+            });
+        }
         history.push(Message::Assistant {
             content: assistant_blocks,
         });

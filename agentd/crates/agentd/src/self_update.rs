@@ -535,12 +535,17 @@ async fn collect_completion(
         .await
         .map_err(|e| e.to_string())?;
     let mut text = String::new();
+    let mut saw_delta = false;
     while let Some(chunk) = stream.next().await {
         match chunk {
-            Ok(Chunk::TextDelta(t)) => text.push_str(&t),
+            Ok(Chunk::TextDelta(t)) => {
+                saw_delta = true;
+                text.push_str(&t);
+            }
             Ok(Chunk::TextBlock(t)) => {
-                text = t;
-                break;
+                if !saw_delta {
+                    text.push_str(&t);
+                }
             }
             Ok(Chunk::Done) => break,
             Err(e) => return Err(e.to_string()),
