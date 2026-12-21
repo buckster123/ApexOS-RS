@@ -996,14 +996,7 @@ fn read_roots() -> Vec<PathBuf> {
 /// Paths that are NEVER readable, even inside an allowed read root — defence in
 /// depth against secret exfiltration if an operator widens `AGENTD_READ_ROOTS`.
 fn is_secret_path(canon: &Path) -> bool {
-    let s = canon.to_string_lossy();
-    s.starts_with("/etc/agentd/env")                       // AGENTD_TOKEN + provider keys
-        || s.starts_with("/etc/agentd/ui.env")             // kiosk token-only credential (SA-13)
-        || s == "/etc/shadow" || s == "/etc/gshadow"
-        || s.contains("/.ssh/") || s.ends_with("/.ssh")
-        || s.ends_with(".api_key") || s.ends_with(".oai_api_key")
-        || s.ends_with(".openrouter_api_key") || s.ends_with(".xai_api_key")
-        || (s.starts_with("/proc/") && s.ends_with("/environ")) // /proc/<pid>/environ
+    apexos_confine::is_default_secret_path(canon)
 }
 
 /// Resolve and confine a filesystem tool path. Relative paths root onto the

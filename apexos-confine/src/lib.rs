@@ -102,6 +102,43 @@ pub fn canonicalize_lenient(path: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Canonical secret-path denylist shared by `apexos-tools` and `apexos-gateway`.
+/// Blocks node tokens, provider API keys, SSH keys, pairing/identity secrets,
+/// Cerebro SQLite databases, and `/proc/<pid>/environ` even if symlinked or placed
+/// inside an allowed workspace or read root.
+pub fn is_default_secret_path(canon: &Path) -> bool {
+    let s = canon.to_string_lossy();
+    let file_name = canon
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    s.starts_with("/etc/agentd/env")
+        || s.starts_with("/etc/agentd/ui.env")
+        || s.starts_with("/etc/agentd/peers.toml")
+        || s.starts_with("/etc/agentd/identities.toml")
+        || s.starts_with("/etc/agentd/apexnet.psk")
+        || s.starts_with("/etc/imaginarium/env")
+        || s.starts_with("/etc/sonus/env")
+        || s.starts_with("/etc/aditus/env")
+        || s.starts_with("/etc/aditus/token")
+        || s.starts_with("/var/lib/aditus/secrets")
+        || s.starts_with("/var/lib/agentd/cerebro")
+        || s == "/etc/shadow"
+        || s == "/etc/gshadow"
+        || s.contains("/.ssh/")
+        || s.ends_with("/.ssh")
+        || s.ends_with(".api_key")
+        || s.ends_with(".oai_api_key")
+        || s.ends_with(".openrouter_api_key")
+        || s.ends_with(".xai_api_key")
+        || s.ends_with(".gemini_api_key")
+        || file_name == ".env"
+        || file_name.starts_with(".env.")
+        || file_name == "id_rsa"
+        || file_name == "id_ed25519"
+        || (s.starts_with("/proc/") && s.ends_with("/environ"))
+}
+
 /// Confine `requested` for `access`. Writes confine to `workspace`; reads also accept
 /// `read_roots` (each canonicalized). `is_secret` is evaluated **before** any root
 /// is accepted — a workspace (or exo-workspace) `.api_key` / `.ssh` is still denied.

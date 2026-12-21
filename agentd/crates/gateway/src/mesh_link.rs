@@ -110,6 +110,16 @@ pub fn host_accept_frame(of_sender: u16, of_ctr: u64) -> MeshFrame {
     }
 }
 
+type RadioSeenMap =
+    std::collections::HashMap<std::path::PathBuf, std::collections::HashSet<(u16, u64)>>;
+
+/// In-memory per-path cache of persisted `(sender, ctr)` radio inbox pairs (`M-13`)
+/// so inbound radio delivery is $O(1)$ append instead of $O(N^2)$ full-file re-reads.
+fn radio_inbox_seen_cache() -> &'static std::sync::Mutex<RadioSeenMap> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<RadioSeenMap>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
 /// Append one accepted pair. Returns `Ok(true)` if this is news, `Ok(false)`
 /// if `(sender, ctr)` is already on disk (USB retry).
 pub fn persist_radio_inbox(
@@ -119,15 +129,34 @@ pub fn persist_radio_inbox(
     kind: &str,
     body: &str,
 ) -> Result<bool, String> {
-    if let Ok(existing) = std::fs::read_to_string(path) {
-        for line in existing.lines().filter(|l| !l.is_empty()) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
-                if v.get("sender").and_then(|x| x.as_u64()) == Some(sender as u64)
-                    && v.get("ctr").and_then(|x| x.as_u64()) == Some(ctr)
-                {
-                    return Ok(false);
+    let file_exists = path.exists();
+    {
+        let mut cache = radio_inbox_seen_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !file_exists {
+            cache.remove(path);
+        }
+        let seen = cache.entry(path.to_path_buf()).or_insert_with(|| {
+            let mut set = std::collections::HashSet::new();
+            if let Ok(existing) = std::fs::read_to_string(path) {
+                for line in existing.lines().filter(|l| !l.is_empty()) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                        if let (Some(s), Some(c)) = (
+                            v.get("sender")
+                                .and_then(|x| x.as_u64())
+                                .and_then(|x| u16::try_from(x).ok()),
+                            v.get("ctr").and_then(|x| x.as_u64()),
+                        ) {
+                            set.insert((s, c));
+                        }
+                    }
                 }
             }
+            set
+        });
+        if seen.contains(&(sender, ctr)) {
+            return Ok(false);
         }
     }
     if let Some(parent) = path.parent() {
@@ -146,6 +175,16 @@ pub fn persist_radio_inbox(
         .map_err(|e| format!("radio inbox open: {e}"))?;
     use std::io::Write;
     writeln!(f, "{line}").map_err(|e| format!("radio inbox write: {e}"))?;
+    {
+        let mut cache = radio_inbox_seen_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seen = cache.entry(path.to_path_buf()).or_default();
+        if seen.len() > 8192 {
+            seen.clear();
+        }
+        seen.insert((sender, ctr));
+    }
     Ok(true)
 }
 
