@@ -74,7 +74,7 @@ Four facts to hold in your head:
 | `ToolProxy::call` | `agentd/crates/plugins/src/supervisor.rs` | direct call path (10 s timeout) used by daemon-internal code, bypasses policy. |
 | `ToolSpec` / `ToolOutput` / `ToolCall` | `apexos-protocol/src/lib.rs` (re-exported by `apexos-core`) | the in-daemon representations. |
 | Reference server (Rust, sync) | `tools/crates/apexos-tools/src/main.rs` | minimal stdio loop — the template to copy. |
-| Reference server (Rust, async + state) | `cerebro/crates/cerebro-mcp/src/{main.rs,transport.rs}` | tokio loop holding an `Arc<CerebroCortex>`. |
+| Reference server (Rust, async + state) | `../CerebroCortex-RS/crates/cerebro-mcp/src/{main.rs,transport.rs}` | tokio loop holding an `Arc<CerebroCortex>` (sibling repo `buckster123/CerebroCortex-RS`). |
 
 ### The wire contract agentd expects
 

@@ -72,19 +72,40 @@ async fn call_tool_returns_output() {
     assert_eq!(text, "called:mock_tool");
 }
 
-// ── Real CerebroCortex ────────────────────────────────────────────────────────
+// ── Real CerebroCortex-RS sibling binary ──────────────────────────────────────
 
-const CEREBRO_MCP: &str = "/home/andre/Projects/CerebroCortex/cerebro-mcp";
+fn resolve_cerebro_mcp_bin() -> Option<std::path::PathBuf> {
+    if let Ok(explicit) = std::env::var("CEREBRO_MCP_BIN") {
+        let p = std::path::PathBuf::from(explicit);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "../../../..//CerebroCortex-RS/target/release/cerebro-mcp",
+        "../../../../CerebroCortex-RS/target/release/cerebro-mcp",
+        "../../../../CerebroCortex-RS/target/debug/cerebro-mcp",
+    ] {
+        let candidate = manifest_dir.join(rel);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    let installed = std::path::PathBuf::from("/usr/local/bin/cerebro-mcp");
+    installed.exists().then_some(installed)
+}
 
 #[tokio::test]
 #[ignore]
 async fn cerebro_handshake_and_tool_list() {
-    assert!(
-        std::path::Path::new(CEREBRO_MCP).exists(),
-        "cerebro-mcp not found at {CEREBRO_MCP}"
-    );
+    let bin = resolve_cerebro_mcp_bin()
+        .expect("cerebro-mcp not found (set CEREBRO_MCP_BIN or build ../CerebroCortex-RS)");
+    let tmp = tempfile::TempDir::new().expect("tempdir");
 
-    let mut child = Command::new(CEREBRO_MCP)
+    let mut child = Command::new(&bin)
+        .env("CEREBRO_DATA_DIR", tmp.path())
+        .env("CEREBRO_EMBED_MODEL", "")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -96,20 +117,23 @@ async fn cerebro_handshake_and_tool_list() {
     client.initialize().await.unwrap();
 
     let tools = client.list_tools().await.unwrap();
-    assert!(
-        !tools.is_empty(),
-        "expected at least one tool from CerebroCortex"
+    assert_eq!(
+        tools.len(),
+        67,
+        "expected all 67 advertised tools from CerebroCortex-RS"
     );
-    println!("CerebroCortex tools ({}):", tools.len());
-    for t in &tools {
-        println!("  {}", t.name);
-    }
 }
 
 #[tokio::test]
 #[ignore]
 async fn cerebro_recall_tool_call() {
-    let mut child = Command::new(CEREBRO_MCP)
+    let bin = resolve_cerebro_mcp_bin()
+        .expect("cerebro-mcp not found (set CEREBRO_MCP_BIN or build ../CerebroCortex-RS)");
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+
+    let mut child = Command::new(&bin)
+        .env("CEREBRO_DATA_DIR", tmp.path())
+        .env("CEREBRO_EMBED_MODEL", "")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -132,5 +156,4 @@ async fn cerebro_recall_tool_call() {
         .unwrap();
 
     assert!(out.ok, "recall returned is_error=true: {:?}", out.content);
-    println!("recall result: {}", out.content);
 }

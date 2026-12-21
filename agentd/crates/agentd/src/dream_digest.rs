@@ -64,6 +64,16 @@ fn digest_excluded(tags: &[&str]) -> bool {
     })
 }
 
+fn created_after_since(created: &str, since: &str) -> bool {
+    match (
+        chrono::DateTime::parse_from_rfc3339(created),
+        chrono::DateTime::parse_from_rfc3339(since),
+    ) {
+        (Ok(c), Ok(s)) => c > s,
+        _ => created > since,
+    }
+}
+
 /// Select digest candidates from an `export_memories` result: memories CREATED
 /// after `since` (the dream window — doubles as night-over-night dedup), skipping
 /// federated imports (the echo-guard) and the node's own dream journal. Input
@@ -76,8 +86,7 @@ pub fn digest_candidates(exported: &Value, since: &str) -> Vec<String> {
         .filter_map(|m| {
             let id = m["id"].as_str()?;
             let created = m["created_at"].as_str()?;
-            // RFC3339 UTC strings compare lexically for a same-format window check.
-            if created <= since {
+            if !created_after_since(created, since) {
                 return None;
             }
             let tags: Vec<&str> = m["tags"]
@@ -110,7 +119,8 @@ pub async fn push_dream_digest(proxy: &ToolProxy, agent_id: &str, dream_started_
         }
         let args = serde_json::json!({
             "memory_type": mtype,
-            "limit":       50,
+            "since":       dream_started_at,
+            "limit":       200,
             "agent_id":    agent_id,
         });
         match proxy.call("export_memories", args).await {
@@ -219,6 +229,23 @@ mod tests {
     fn candidates_tolerate_junk_input() {
         assert!(digest_candidates(&json!("nope"), "2026-07-02T03:00:00+00:00").is_empty());
         assert!(digest_candidates(&json!([{ "no": "fields" }]), "t").is_empty());
+    }
+
+    #[test]
+    fn candidates_compare_rfc3339_instants_across_z_and_offset_formats() {
+        let since = "2026-07-02T03:00:00Z";
+        let exported = json!([
+            // '+00:00' sorts BEFORE 'Z' lexically ('+' < 'Z'), which used to falsely reject fresh items!
+            mem("mem_plus_utc", "2026-07-02T03:00:00.500+00:00", &["schema"]),
+            // 04:30+02:00 is 02:30Z (30m BEFORE since) even though "04:30" > "03:00" lexically!
+            mem("mem_older_offset", "2026-07-02T04:30:00+02:00", &["schema"]),
+            // 05:05+02:00 is 03:05Z (5m AFTER since).
+            mem("mem_newer_offset", "2026-07-02T05:05:00+02:00", &["schema"]),
+        ]);
+        assert_eq!(
+            digest_candidates(&exported, since),
+            vec!["mem_plus_utc".to_string(), "mem_newer_offset".to_string()]
+        );
     }
 
     #[test]

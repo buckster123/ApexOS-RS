@@ -52,7 +52,7 @@ Four rules you cannot violate:
 
 That's the whole contract. The two stock plugins —
 [`apexos-tools`](../../tools/crates/apexos-tools/src/main.rs) (sync) and
-[`cerebro-mcp`](../../cerebro/crates/cerebro-mcp/src/main.rs) (async) — are both just
+[`cerebro-mcp`](https://github.com/buckster123/CerebroCortex-RS/blob/main/crates/cerebro-mcp/src/main.rs) (async, standalone sibling `../CerebroCortex-RS`) — are both just
 this loop. We copy the sync shape.
 
 ---

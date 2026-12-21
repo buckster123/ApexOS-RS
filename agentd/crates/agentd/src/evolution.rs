@@ -266,7 +266,11 @@ pub fn fossil_heal_args(node: &serde_json::Value, agent_id: &str) -> Option<serd
         .unwrap_or_default();
     let has_tags = tags.iter().any(|t| t == "undo_snapshot");
     let is_private = node["visibility"].as_str() == Some("private");
-    let owned = !node["agent_id"].is_null();
+    let existing_owner = node["agent_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let owned = existing_owner.is_some();
     let salience = node["salience"].as_f64().unwrap_or(1.0);
 
     if has_tags && is_private && owned && salience <= 0.3 {
@@ -279,9 +283,10 @@ pub fn fossil_heal_args(node: &serde_json::Value, agent_id: &str) -> Option<serd
             new_tags.push(t.to_string());
         }
     }
+    let caller_scope = existing_owner.unwrap_or(agent_id);
     let mut args = serde_json::json!({
         "memory_id":  id,
-        "agent_id":   agent_id, // scope for the lookup
+        "agent_id":   caller_scope, // owner scope for owned guest fossils (CC-RS C-06); node scope for orphan claim
         "tags":       new_tags,
         "salience":   salience.min(0.25),
         "visibility": "private",
@@ -558,6 +563,10 @@ mod fossil_tests {
         assert!(
             args.get("set_agent_id").is_none(),
             "ownership is preserved, not overwritten"
+        );
+        assert_eq!(
+            args["agent_id"], "GUEST-1",
+            "update_memory must authenticate as the existing owner so CerebroCortex-RS C-06 accepts the heal"
         );
         assert_eq!(args["visibility"], "private");
     }

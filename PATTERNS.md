@@ -49,8 +49,7 @@ machine-regenerated each turn from the node's actual state) from *per-session bo
 Memory lives *outside* the model in a queryable store, not in the context window. Every session
 brackets with `session_recall` (start) and `session_save` (end); a nightly `dream_run` consolidates,
 abstracts, and prunes. Procedures, intentions, and episodes are first-class.
-· lives in [`cerebro/crates/`](cerebro/crates/) — its own MCP server, already proven separable (it
-has a standalone sibling project)
+· lives in standalone sibling repo [`../CerebroCortex-RS/`](https://github.com/buckster123/CerebroCortex-RS) (`crates/`) — its own MCP server & workspace, provisioned automatically by `install.sh` (`D4`)
 · explained in [`docs/symbiosis.md`](docs/symbiosis.md)
 · **Lift:** it's a self-contained subsystem with its own crate + MCP interface. Run it beside any agent.
 
@@ -60,7 +59,7 @@ tool call leaves one (action = the tool name, so the log reads as the agent's ow
 out so they can't bury the writes), best-effort so an audit failure never fails the call it records.
 Born from a write-dead log: the read tools shipped for months while `log_audit_event` had zero call sites.
 · pure `audit_action()` (the mutating whitelist) + `audit_memory_id()` in
-  [`cerebro/crates/cerebro-mcp/src/dispatch.rs`](cerebro/crates/cerebro-mcp/src/dispatch.rs) (unit-tested);
+  `../CerebroCortex-RS/crates/cerebro-mcp/src/dispatch/` (unit-tested);
   the write sits in `dispatch_tool`
 · explained in [`docs/model-welfare.md`](docs/model-welfare.md) (C3)
 · **Lift:** the seam placement is the idea — one chokepoint, a pure whitelist, a best-effort write.
@@ -226,7 +225,7 @@ queries under a *shared-only* visibility scope enforced at every recall touch po
 memory doesn't even influence the ranking.
 · pure `federated_remember_args()` + `federated_recall_hits()` in
   [`agentd/crates/gateway/src/mesh.rs`](agentd/crates/gateway/src/mesh.rs) (unit-tested);
-  `VisibilityScope::shared_only()` in `cerebro/crates/cerebro/src/types.rs`
+  `VisibilityScope::shared_only()` in `../CerebroCortex-RS/crates/cerebro/src/types.rs`
 · explained in [`docs/colony-federation.md`](docs/colony-federation.md) (slices 1–2)
 · **Lift:** the pure arg-builders copy as-is; the trust model (receiver-always-stamps,
 Shared-gates-the-wire) is the portable contract.
@@ -369,9 +368,9 @@ One Cargo workspace, one build, one installer:
 apexos-protocol/      # wire types (the shared seam)
 apexos-confine/       # path-confinement primitives (std-only, liftable)
 agentd/crates/        # the agent daemon — core · gateway · plugins · agent · store · agentd
-cerebro/crates/       # externalized cognitive memory — lib · mcp · api · cli
-tools/crates/         # system tool plugins — apexos-tools · apex-sensor-bridge
-ui-slint/             # native Slint UI (KMS/DRM)
+../CerebroCortex-RS/  # externalized cognitive memory sibling — lib · mcp · api · cli (provisioned by install.sh)
+tools/crates/         # system tool plugins — apexos-tools · apex-sensor-bridge · apexos-mesh-bridge
+ui-slint/             # optional native Slint UI (KMS/DRM + winit; `-p ui-slint`)
 config/  deploy/  install.sh
 ```
 

@@ -2762,6 +2762,21 @@ async fn boot_priming_for(
     (!block.is_empty()).then_some(block)
 }
 
+/// Extract `assembled_block` from a `cognitive_bootstrap` JSON response,
+/// skipping empty-brain / zero-section boilerplate (`sections_loaded == []`, `L-03`).
+fn extract_boot_priming(v: &serde_json::Value) -> String {
+    if v.get("sections_loaded")
+        .and_then(|s| s.as_array())
+        .is_some_and(|arr| arr.is_empty())
+    {
+        return String::new();
+    }
+    v.get("assembled_block")
+        .and_then(|b| b.as_str())
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
 /// One `cognitive_bootstrap` call via the proxy, scoped to the session's bound
 /// agent identity. Bounded (15s) and graceful: any failure/timeout returns "" so
 /// the first turn is never delayed beyond the bound nor wedged by an unavailable
@@ -2784,11 +2799,7 @@ async fn fetch_boot_priming(proxy: &ToolProxy, agent_id: &str, query: String) ->
     {
         Ok(Ok(out)) if out.ok => mcp_text(&out)
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| {
-                v.get("assembled_block")
-                    .and_then(|b| b.as_str())
-                    .map(str::to_owned)
-            })
+            .map(|v| extract_boot_priming(&v))
             .unwrap_or_default(),
         Ok(Ok(out)) => {
             eprintln!("[ccbs] bootstrap not ok: {:?}", out.content);
@@ -2907,6 +2918,13 @@ fn compose_dream_journal(report: &serde_json::Value, started_at: &str) -> String
             ),
             ("procedures_mutated", "procedure variants tried"),
             ("procedures_merged", "procedure hybrids tried"),
+            ("niches_contested", "niches contested"),
+            ("champions_marked", "niche champions marked"),
+            ("procedures_demoted", "dominated procedures demoted"),
+            ("jepa_pairs_trained", "Micro-JEPA transition pairs trained"),
+            ("jepa_steps", "Micro-JEPA training steps"),
+            ("offline_rem_bridges", "offline REM latent bridges minted"),
+            ("spines_pruned", "untouched nascent REM spines pruned"),
         ];
         for (key, label) in phase_counts {
             let total: u64 = phases.iter().filter_map(|p| p[key].as_u64()).sum();
@@ -5512,6 +5530,56 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         let j = compose_dream_journal(&unknown, "2026-07-06T03:00:00Z");
         assert!(j.contains(r#"Report: {"#));
         assert!(j.contains("new shape"));
+    }
+
+    #[test]
+    fn dream_journal_includes_jepa_l5_and_niche_counters() {
+        let report = serde_json::json!({
+            "episodes_consolidated": 1,
+            "phases": [
+                {
+                    "phase": "sws_replay",
+                    "jepa_pairs_trained": 18,
+                    "jepa_steps": 6,
+                    "spines_pruned": 3,
+                },
+                {
+                    "phase": "skill_competition",
+                    "niches_contested": 2,
+                    "champions_marked": 2,
+                    "procedures_demoted": 1,
+                },
+                {
+                    "phase": "offline_rem",
+                    "offline_rem_bridges": 4,
+                },
+            ],
+        });
+        let j = compose_dream_journal(&report, "2026-12-21T03:00:00Z");
+        assert!(j.contains("- 18 Micro-JEPA transition pairs trained"));
+        assert!(j.contains("- 6 Micro-JEPA training steps"));
+        assert!(j.contains("- 3 untouched nascent REM spines pruned"));
+        assert!(j.contains("- 2 niches contested"));
+        assert!(j.contains("- 2 niche champions marked"));
+        assert!(j.contains("- 1 dominated procedures demoted"));
+        assert!(j.contains("- 4 offline REM latent bridges minted"));
+    }
+
+    #[test]
+    fn extract_boot_priming_skips_empty_sections_loaded() {
+        let empty = serde_json::json!({
+            "mode": "standard",
+            "sections_loaded": [],
+            "assembled_block": "# Cognitive Bootstrap — mode: standard | ~0/2000 tokens | sections: none\n\n(No dynamic priming yet)",
+        });
+        assert_eq!(extract_boot_priming(&empty), "");
+
+        let active = serde_json::json!({
+            "mode": "standard",
+            "sections_loaded": ["intentions", "procedures"],
+            "assembled_block": "# Cognitive Bootstrap\n\n## Open intentions\n- ship S1",
+        });
+        assert!(extract_boot_priming(&active).contains("## Open intentions"));
     }
 
     // ── vast.ai inference hot-swap ───────────────────────────────────────────

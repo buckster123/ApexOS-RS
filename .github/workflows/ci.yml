@@ -41,16 +41,11 @@ jobs:
         run: cargo check -p agentd --features enterprise --locked
 
       - name: Lint workspace (zero warnings)
-        run: |
-          cargo clippy --workspace \
-            --exclude cerebro --exclude cerebro-mcp --exclude cerebro-api --exclude cerebro-cli \
-            --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run workspace test suite
         run: |
-          cargo test --workspace \
-            --exclude cerebro --exclude cerebro-mcp --exclude cerebro-api --exclude cerebro-cli \
-            --exclude ui-slint --locked
+          cargo test --workspace --exclude ui-slint --locked
           cargo test -p ui-slint --locked
 
       - name: Validate shell scripts & run self-update + USB confinement drills

@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 /// Never inherited, never taken from `[plugin.env]`.
 const NEVER: &[&str] = &[
     "AGENTD_TOKEN",
+    "CEREBRO_API_TOKEN",
     "MESH_BRIDGE_TOKEN",
     "SENSOR_BRIDGE_TOKEN",
     "APEXNET_PSK",
@@ -72,7 +73,51 @@ const INHERIT: &[&str] = &[
 
 fn extra_inherit(plugin_id: &str) -> &'static [&'static str] {
     match plugin_id {
-        "cerebro" | "occipital" => &["ANTHROPIC_API_KEY"],
+        "cerebro" => &[
+            "CEREBRO_EMBED_MODEL",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "OLLAMA_HOST",
+            "CEREBRO_LLM_PROVIDER",
+            "CEREBRO_LLM_BASE_URL",
+            "CEREBRO_LLM_API_KEY",
+            "CEREBRO_LLM_MODEL",
+            "CEREBRO_GEMINI_MODEL",
+            "CEREBRO_GEMINI_BASE_URL",
+            "CEREBRO_GEMINI_VISION_MODEL",
+            "CEREBRO_ANTHROPIC_MODEL",
+            "CEREBRO_OLLAMA_URL",
+            "CEREBRO_OLLAMA_MODEL",
+            "CEREBRO_VISION_BACKEND",
+            "CEREBRO_VISION_URL",
+            "CEREBRO_VISION_MODEL",
+            "CEREBRO_JEPA_ENABLED",
+            "CEREBRO_JEPA_MIN_STEPS",
+            "CEREBRO_JEPA_RECALL_SEEDS",
+            "CEREBRO_JEPA_SURPRISE_GAIN",
+            "CEREBRO_JEPA_OFFLINE_REM",
+            "CEREBRO_L5_ENABLED",
+            "CEREBRO_L5_APICAL_GAIN",
+            "CEREBRO_L5_BASAL_FLOOR",
+            "CEREBRO_L5_NASCENT_TTL_DAYS",
+            "CEREBRO_L5_SPINE_LTP_DELTA",
+            "CEREBRO_L5_BTSP_SURPRISE_Z",
+            "CEREBRO_L5_BTSP_AROUSAL",
+            "CEREBRO_RETAIN_VERSIONS",
+            "CEREBRO_RETAIN_DREAM_REPORTS",
+            "CEREBRO_RETAIN_AUDIT_ROWS",
+        ],
+        "occipital" => &[
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "OPENAI_API_KEY",
+            "OPENAI_BASE_URL",
+            "OLLAMA_HOST",
+        ],
         "imaginarium" => &["IMAGINARIUM_URL", "IMAGINARIUM_TOKEN"],
         "apexos-tools" | "apexos-net" => &[
             "TELEGRAM_BOT_TOKEN",
@@ -266,5 +311,49 @@ mod tests {
             env.get("CEREBRO_DATA_DIR").map(String::as_str),
             Some("/var/lib/agentd/cerebro")
         );
+    }
+
+    #[test]
+    fn cerebro_inherits_gemini_jepa_l5_knobs_and_blocks_cerebro_api_token() {
+        let mut overlay = HashMap::new();
+        overlay.insert("CEREBRO_API_TOKEN".into(), "dashboard-token".into());
+        let env = plugin_child_env(
+            "cerebro",
+            Some(&overlay),
+            parent(&[
+                ("GEMINI_API_KEY", "g-key"),
+                ("CEREBRO_EMBED_MODEL", ""),
+                ("CEREBRO_JEPA_ENABLED", "1"),
+                ("CEREBRO_L5_APICAL_GAIN", "0.30"),
+                ("CEREBRO_VISION_BACKEND", "gemini"),
+                ("CEREBRO_API_TOKEN", "parent-dashboard-token"),
+                ("AGENTD_TOKEN", "node-secret"),
+            ]),
+        );
+        assert_eq!(env.get("GEMINI_API_KEY").map(String::as_str), Some("g-key"));
+        assert_eq!(env.get("CEREBRO_EMBED_MODEL").map(String::as_str), Some(""));
+        assert_eq!(
+            env.get("CEREBRO_JEPA_ENABLED").map(String::as_str),
+            Some("1")
+        );
+        assert_eq!(
+            env.get("CEREBRO_L5_APICAL_GAIN").map(String::as_str),
+            Some("0.30")
+        );
+        assert_eq!(
+            env.get("CEREBRO_VISION_BACKEND").map(String::as_str),
+            Some("gemini")
+        );
+        assert!(!env.contains_key("CEREBRO_API_TOKEN"));
+        assert!(!env.contains_key("AGENTD_TOKEN"));
+
+        // Verify apexos-tools never receives GEMINI_API_KEY or CEREBRO_JEPA_*
+        let tools_env = plugin_child_env(
+            "apexos-tools",
+            None,
+            parent(&[("GEMINI_API_KEY", "g-key"), ("CEREBRO_JEPA_ENABLED", "1")]),
+        );
+        assert!(!tools_env.contains_key("GEMINI_API_KEY"));
+        assert!(!tools_env.contains_key("CEREBRO_JEPA_ENABLED"));
     }
 }
