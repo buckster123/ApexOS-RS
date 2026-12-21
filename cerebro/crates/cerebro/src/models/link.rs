@@ -5,13 +5,13 @@ use crate::types::{LinkType, MemoryId};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssociativeLink {
-    pub source_id:       MemoryId,
-    pub target_id:       MemoryId,
-    pub link_type:       LinkType,
+    pub source_id: MemoryId,
+    pub target_id: MemoryId,
+    pub link_type: LinkType,
     /// Base weight [0, 1] — Hebbian strengthening writes here; decay is computed on-the-fly.
-    pub weight:          f32,
-    pub created_at:      DateTime<Utc>,
-    pub last_traversed:  Option<DateTime<Utc>>,
+    pub weight: f32,
+    pub created_at: DateTime<Utc>,
+    pub last_traversed: Option<DateTime<Utc>>,
     pub traversal_count: u32,
 }
 
@@ -93,9 +93,12 @@ mod tests {
     fn uses_last_traversed_not_created_at() {
         let now = Utc::now();
         let mut link = make_link();
-        link.created_at    = now - Duration::days(270); // very old
-        link.last_traversed = Some(now);                // but just traversed
+        link.created_at = now - Duration::days(270); // very old
+        link.last_traversed = Some(now); // but just traversed
         let eff = link.effective_weight(now, 30.0);
-        assert!((eff - 1.0).abs() < 1e-6, "just traversed should be ~1.0, got {eff}");
+        assert!(
+            (eff - 1.0).abs() < 1e-6,
+            "just traversed should be ~1.0, got {eff}"
+        );
     }
 }

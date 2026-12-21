@@ -120,7 +120,7 @@ pub enum WorkerState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatchWorkerRow {
     pub worker: WorkerId,
-    pub state:  WorkerState,
+    pub state: WorkerState,
     /// Evidence file path (`<log_dir>/agents/<worker_id>.json`); "" for a
     /// straggler that never reached a terminal state.
     pub evidence: String,
@@ -139,7 +139,9 @@ pub struct BatchWorkerRow {
 pub struct PluginId(pub String);
 
 impl fmt::Display for PluginId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(&self.0) }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 // ── Evolution types ──────────────────────────────────────────────────────────
@@ -162,19 +164,19 @@ impl PolicyMode {
     /// The exact string written into `mode = "..."` in policy.toml / POST /api/policy.
     pub fn as_toml_str(self) -> &'static str {
         match self {
-            PolicyMode::Suggest   => "suggest",
-            PolicyMode::AutoEdit  => "auto-edit",
-            PolicyMode::Yolo      => "yolo",
+            PolicyMode::Suggest => "suggest",
+            PolicyMode::AutoEdit => "auto-edit",
+            PolicyMode::Yolo => "yolo",
         }
     }
 
     /// Parse a Settings / API mode string. Unknown values are None (fail closed).
     pub fn from_api(s: &str) -> Option<Self> {
         match s {
-            "suggest"    => Some(PolicyMode::Suggest),
-            "auto-edit"  => Some(PolicyMode::AutoEdit),
-            "yolo"       => Some(PolicyMode::Yolo),
-            _            => None,
+            "suggest" => Some(PolicyMode::Suggest),
+            "auto-edit" => Some(PolicyMode::AutoEdit),
+            "yolo" => Some(PolicyMode::Yolo),
+            _ => None,
         }
     }
 }
@@ -201,8 +203,8 @@ impl PolicyRule {
     /// The exact string written into the `[rules]` table of policy.toml.
     pub fn as_toml_str(self) -> &'static str {
         match self {
-            PolicyRule::Allow     => "allow",
-            PolicyRule::Ask       => "ask",
+            PolicyRule::Allow => "allow",
+            PolicyRule::Ask => "ask",
             PolicyRule::Workspace => "workspace",
         }
     }
@@ -210,10 +212,10 @@ impl PolicyRule {
     /// Parse from a policy.toml rule value. Returns None for unknown strings.
     pub fn from_toml_str(s: &str) -> Option<Self> {
         match s {
-            "allow"     => Some(PolicyRule::Allow),
-            "ask"       => Some(PolicyRule::Ask),
+            "allow" => Some(PolicyRule::Allow),
+            "ask" => Some(PolicyRule::Ask),
             "workspace" => Some(PolicyRule::Workspace),
-            _           => None,
+            _ => None,
         }
     }
 }
@@ -233,26 +235,26 @@ pub enum Subsystem {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EvolutionProposal {
     RegisterMcpServer {
-        name:    String,
+        name: String,
         command: String,
-        env:     Map<String, String>,
-        reason:  String,
+        env: Map<String, String>,
+        reason: String,
     },
     UnregisterMcpServer {
-        name:   String,
+        name: String,
         reason: String,
     },
     UpdatePolicyRule {
         tool_pattern: String,
         /// Per-tool rule (`allow`/`ask`/`workspace`) — NOT a [`PolicyMode`].
-        new_rule:     PolicyRule,
-        reason:       String,
+        new_rule: PolicyRule,
+        reason: String,
     },
     /// Full replacement content for /etc/agentd/soul.md (not a diff — full
     /// content makes rollback trivial: snapshot pre-patch, restore on demand).
     UpdateSystemPrompt {
         content: String,
-        reason:  String,
+        reason: String,
     },
     HotReloadSubsystem {
         subsystem: Subsystem,
@@ -263,17 +265,17 @@ pub enum EvolutionProposal {
     /// the next-boot embodiment probe seeing the new device flip a sense ✗→✓.
     RequestHardware {
         /// Part id from config/parts/inventory.toml, or a product name for a buyable part.
-        part:       String,
+        part: String,
         /// What capability it grants, in agent terms ("eyes", "hearing").
         capability: String,
         /// Why it's needed now (the rationale).
-        reason:     String,
+        reason: String,
         /// How/where it attaches ("csi port", "m.2-hat+"); "" if unknown.
         #[serde(default)]
-        bus:        String,
+        bus: String,
         /// Provenance: "inventory:<id>" (on hand) or a URL / where it was found (buyable).
         #[serde(default)]
-        source:     String,
+        source: String,
     },
 }
 
@@ -283,29 +285,47 @@ pub enum EvolutionProposal {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SensorReading {
-    Temperature { celsius: f32, sensor_id: String },
-    Humidity    { percent: f32, sensor_id: String },
-    Pressure    { hpa: f32,     sensor_id: String },
-    Motion      { detected: bool, sensor_id: String },
-    Distance    { cm: f32,      sensor_id: String },
-    GpioLevel   { pin: u8, high: bool },
+    Temperature {
+        celsius: f32,
+        sensor_id: String,
+    },
+    Humidity {
+        percent: f32,
+        sensor_id: String,
+    },
+    Pressure {
+        hpa: f32,
+        sensor_id: String,
+    },
+    Motion {
+        detected: bool,
+        sensor_id: String,
+    },
+    Distance {
+        cm: f32,
+        sensor_id: String,
+    },
+    GpioLevel {
+        pin: u8,
+        high: bool,
+    },
     /// BME688 BSEC2 air quality bundle (IAQ, CO₂ eq, VOC eq + T/RH/P)
     AirQuality {
-        iaq:          f32,
-        co2_eq_ppm:   f32,
-        voc_ppm:      f32,
-        accuracy:     u8,
+        iaq: f32,
+        co2_eq_ppm: f32,
+        voc_ppm: f32,
+        accuracy: u8,
         temperature_c: f32,
-        humidity_pct:  f32,
-        pressure_hpa:  f32,
-        sensor_id:    String,
+        humidity_pct: f32,
+        pressure_hpa: f32,
+        sensor_id: String,
     },
     /// MLX90640 32×24 thermal frame summary (no raw array — keep events small)
     ThermalFrame {
-        min_c:      f32,
-        max_c:      f32,
-        mean_c:     f32,
-        sensor_id:  String,
+        min_c: f32,
+        max_c: f32,
+        mean_c: f32,
+        sensor_id: String,
     },
 }
 
@@ -314,11 +334,11 @@ pub enum SensorReading {
 /// One participant in a council session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CouncilAgentDef {
-    pub id:      String,
+    pub id: String,
     pub persona: String,
-    pub backend: Option<String>,  // "anthropic" | "ollama" | ... — inherits system default if None
-    pub model:   Option<String>,
-    pub color:   Option<String>,  // hex for UI
+    pub backend: Option<String>, // "anthropic" | "ollama" | ... — inherits system default if None
+    pub model: Option<String>,
+    pub color: Option<String>, // hex for UI
 }
 
 // ── Inbound client intents (`/ws` only) ─────────────────────────────────────
@@ -368,7 +388,12 @@ pub enum ClientEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     // ── from frontends (intents) ──────────────────────────
-    UserPrompt   { session: SessionId, text: String, #[serde(default)] images: Vec<ImageSource> },
+    UserPrompt {
+        session: SessionId,
+        text: String,
+        #[serde(default)]
+        images: Vec<ImageSource>,
+    },
     UserApproval {
         session: SessionId,
         action: ActionId,
@@ -378,18 +403,41 @@ pub enum Event {
         #[serde(default)]
         nonce: u64,
     },
-    UserCancel   { session: SessionId },
+    UserCancel {
+        session: SessionId,
+    },
 
     // ── from the agent loop ───────────────────────────────
-    AgentText     { session: SessionId, delta: String },
-    AgentThinking { session: SessionId, delta: String },
-    ToolRequested { session: SessionId, call: ToolCall },
-    TurnComplete  { session: SessionId },
+    AgentText {
+        session: SessionId,
+        delta: String,
+    },
+    AgentThinking {
+        session: SessionId,
+        delta: String,
+    },
+    ToolRequested {
+        session: SessionId,
+        call: ToolCall,
+    },
+    TurnComplete {
+        session: SessionId,
+    },
 
     // ── from the plugin supervisor ────────────────────────
-    ToolResult { session: SessionId, call: ActionId, output: ToolOutput },
-    PluginUp   { plugin: PluginId, tools: Vec<ToolSpec> },
-    PluginDown { plugin: PluginId, reason: String },
+    ToolResult {
+        session: SessionId,
+        call: ActionId,
+        output: ToolOutput,
+    },
+    PluginUp {
+        plugin: PluginId,
+        tools: Vec<ToolSpec>,
+    },
+    PluginDown {
+        plugin: PluginId,
+        reason: String,
+    },
 
     // ── from the policy engine ────────────────────────────
     ApprovalPending {
@@ -404,22 +452,26 @@ pub enum Event {
     /// Emitted by the supervisor when agent.spawn is dispatched.
     /// The async router catches this and creates a child run_turn.
     SpawnAgent {
-        parent:  SessionId,
+        parent: SessionId,
         call_id: ActionId,
-        prompt:  String,
-        system:  Option<String>,
+        prompt: String,
+        system: Option<String>,
     },
     /// Emitted immediately after child session is created so the UI can
     /// open a new agent window for the child.
     SubAgentStarted {
         parent: SessionId,
-        child:  SessionId,
+        child: SessionId,
         prompt: String,
     },
 
     // ── sensor bridge ─────────────────────────────────────
     /// Emitted by the /sensor-bridge WS handler when a body-pi node sends data.
-    SensorReading { node_id: String, reading: SensorReading, timestamp: u64 },
+    SensorReading {
+        node_id: String,
+        reading: SensorReading,
+        timestamp: u64,
+    },
     /// A threshold-crossing that SURVIVED the persistence filter + cooldown —
     /// the daemon's considered "this is real" signal, fired once per sustained
     /// event (the raw stream above fires every few seconds). GLOBAL in the
@@ -431,9 +483,9 @@ pub enum Event {
     /// `air_quality` | `thermal_hotspot`. Motion (instantaneous, no
     /// threshold) carries value 1.0 / threshold 0.0.
     SensorAlert {
-        node_id:   String,
-        kind:      String,
-        value:     f32,
+        node_id: String,
+        kind: String,
+        value: f32,
         threshold: f32,
         sensor_id: String,
     },
@@ -445,36 +497,89 @@ pub enum Event {
     // ── agent-to-agent messaging ───────────────────────────
     /// Emitted by send_to_agent virtual tool; agent router injects as UserPrompt
     /// into the target session and then emits AgentMessageAck.
-    AgentMessage    { from: SessionId, to: SessionId, body: String, msg_id: u64 },
-    AgentMessageAck { msg_id: u64, from: SessionId },
+    AgentMessage {
+        from: SessionId,
+        to: SessionId,
+        body: String,
+        msg_id: u64,
+    },
+    AgentMessageAck {
+        msg_id: u64,
+        from: SessionId,
+    },
 
     // ── system ────────────────────────────────────────────
     // council
-    CouncilStarted    { council_id: String, topic: String, agents: Vec<CouncilAgentDef> },
-    CouncilRoundStart { council_id: String, round: u32 },
-    CouncilAgentDelta { council_id: String, round: u32, agent_id: String, delta: String },
-    CouncilAgentDone  { council_id: String, round: u32, agent_id: String, full_text: String },
-    CouncilRoundDone  { council_id: String, round: u32, convergence: f32, agreements: Vec<String> },
+    CouncilStarted {
+        council_id: String,
+        topic: String,
+        agents: Vec<CouncilAgentDef>,
+    },
+    CouncilRoundStart {
+        council_id: String,
+        round: u32,
+    },
+    CouncilAgentDelta {
+        council_id: String,
+        round: u32,
+        agent_id: String,
+        delta: String,
+    },
+    CouncilAgentDone {
+        council_id: String,
+        round: u32,
+        agent_id: String,
+        full_text: String,
+    },
+    CouncilRoundDone {
+        council_id: String,
+        round: u32,
+        convergence: f32,
+        agreements: Vec<String>,
+    },
     /// reason = "consensus" | "max_rounds" | "stopped"
-    CouncilComplete   { council_id: String, rounds: u32, reason: String, synthesis: String },
-    CouncilButtIn     { council_id: String, message: String },
+    CouncilComplete {
+        council_id: String,
+        rounds: u32,
+        reason: String,
+        synthesis: String,
+    },
+    CouncilButtIn {
+        council_id: String,
+        message: String,
+    },
 
-    Error { session: Option<SessionId>, message: String },
+    Error {
+        session: Option<SessionId>,
+        message: String,
+    },
 
     // ── vast.ai inference ─────────────────────────────────
     /// Emitted when a Vast instance is created (before model is loaded).
-    VastInstanceLaunched  { instance_id: String, recipe: String, cost_per_hr: f64 },
+    VastInstanceLaunched {
+        instance_id: String,
+        recipe: String,
+        cost_per_hr: f64,
+    },
     /// Emitted when the SSH tunnel is up and model health check passes.
     /// main.rs catches this to hot-swap the OaiProvider backend. `model` is the
     /// served model id (the recipe's model_repo) so the daemon swaps BOTH the
     /// endpoint AND the model id — an OAI-compat server rejects a turn whose model
     /// it doesn't serve, which is why leaving the Anthropic id in place broke
     /// every post-swap turn.
-    VastInstanceReady     { instance_id: String, local_port: u16, model: String },
+    VastInstanceReady {
+        instance_id: String,
+        local_port: u16,
+        model: String,
+    },
     /// Emitted after destroy completes; main.rs reverts backend.
-    VastInstanceDestroyed { instance_id: String },
+    VastInstanceDestroyed {
+        instance_id: String,
+    },
     /// Emitted by keepalive task after 3 consecutive health failures.
-    VastTunnelLost        { instance_id: String },
+    VastTunnelLost {
+        instance_id: String,
+    },
 
     // ── mesh ──────────────────────────────────────────────
     /// A cross-node a2a message arrived from a mesh peer and was injected into a
@@ -484,46 +589,67 @@ pub enum Event {
     /// mesh traffic landed (the conversation stream itself stays scoped to
     /// `session`). `from_node` = the sending peer's node_id; `session` = where it
     /// landed (the peer's own thread); `preview` = a short body excerpt.
-    MeshMessage    { from_node: String, session: SessionId, preview: String },
+    MeshMessage {
+        from_node: String,
+        session: SessionId,
+        preview: String,
+    },
     /// A memory arrived from a mesh peer over the federation relay and was
     /// imported into this node's Cerebro with stamped provenance tags
     /// (colony-federation Slice 1). Session-less/global in `event_session` —
     /// every client sees that knowledge landed. `memory_id` = the id in THIS
     /// node's store (a provenance-stamped copy, not the sender's id).
-    MeshMemoryShared { from_node: String, memory_id: String, preview: String },
+    MeshMemoryShared {
+        from_node: String,
+        memory_id: String,
+        preview: String,
+    },
     /// A new _apexos._tcp node seen via mDNS that isn't in peers.toml yet.
-    PeerSeen       { node_id: String, ip: String },
+    PeerSeen {
+        node_id: String,
+        ip: String,
+    },
     /// A peer was successfully added to peers.toml (bootstrap complete or manual add).
-    PeerRegistered { node_id: String, ws_url: String, role: String },
+    PeerRegistered {
+        node_id: String,
+        ws_url: String,
+        role: String,
+    },
     /// A known peer stopped advertising (3 missed mDNS polls).
-    PeerLost       { node_id: String },
+    PeerLost {
+        node_id: String,
+    },
     /// Active-liveness transition from the downtime beacon (colony-mesh spine): a
     /// registered peer crossed the up↔down boundary as measured by periodic HTTP
     /// heartbeat polls — distinct from `PeerLost` (mDNS *advertising* loss). Global
     /// status event → every client gets the board notification. `status` = "dark"
     /// (went silent) | "alive" (recovered); `last_seen_secs` = seconds since the
     /// last successful contact (0 on recovery).
-    MeshNodeStatus { node_id: String, status: String, last_seen_secs: u64 },
+    MeshNodeStatus {
+        node_id: String,
+        status: String,
+        last_seen_secs: u64,
+    },
 
     // self-evolution
     /// Agent has proposed a structural change. Routes through the policy engine
     /// under the `evolution.*` rule namespace (default: suggest -> ask user).
     EvolutionProposed {
-        id:          EvolutionId,
-        proposal:    EvolutionProposal,
+        id: EvolutionId,
+        proposal: EvolutionProposal,
         proposed_by: SessionId,
     },
     /// An EvolutionProposed was approved and applied.
     EvolutionApplied {
-        id:            EvolutionId,
-        proposal:      EvolutionProposal,
+        id: EvolutionId,
+        proposal: EvolutionProposal,
         patch_summary: String,
-        applied_by:    Option<SessionId>,
+        applied_by: Option<SessionId>,
     },
     /// A previously applied evolution was rolled back.
     EvolutionRolledBack {
-        evolution_id:   EvolutionId,
-        reason:         String,
+        evolution_id: EvolutionId,
+        reason: String,
         rolled_back_by: Option<SessionId>,
     },
 
@@ -532,23 +658,23 @@ pub enum Event {
     /// in `event_session`) so every client's Work Board sees it, even though the
     /// goal's own turns run in a dedicated, session-scoped stream.
     GoalStateChanged {
-        goal:      GoalId,
+        goal: GoalId,
         objective: String,
-        state:     GoalState,
-        step:      u32,
+        state: GoalState,
+        step: u32,
         max_steps: u32,
         /// Short context for the current state — the block reason, the stall note,
         /// "" otherwise. Surfaced on the board card. (P2c)
-        detail:    String,
+        detail: String,
         /// Goal-scoped yolo: this goal auto-approves its own `ask` tools. The board
         /// renders a distinct AUTO marker. `#[serde(default)]` so a version-skewed UI
         /// (or an older event) reads it as false. (P2e, goal-driver-design.md #3)
         #[serde(default)]
-        yolo:      bool,
+        yolo: bool,
         /// The goal's own dedicated session — lets the worker driver cascade-cancel
         /// a cancelled conductor's batch (W1d). `None` on legacy frames.
         #[serde(default)]
-        session:   Option<SessionId>,
+        session: Option<SessionId>,
     },
 
     // worker tier (docs/fabrica.md, W1a)
@@ -558,39 +684,39 @@ pub enum Event {
     /// integration must actually read the artifacts. GLOBAL, like the worker
     /// lane. (W1c)
     TaskBatchDone {
-        batch:  u64,
+        batch: u64,
         /// The conductor session that fanned the batch out.
         parent: SessionId,
-        rows:   Vec<BatchWorkerRow>,
+        rows: Vec<BatchWorkerRow>,
     },
 
     /// A fanned-out Worker changed state. `GoalStateChanged`'s twin: GLOBAL
     /// (session-less in `event_session`) so every client's board sees the worker
     /// lane, even though each worker's own turns run session-scoped.
     WorkerStateChanged {
-        worker:  WorkerId,
+        worker: WorkerId,
         /// The batch this worker belongs to (one `task_fanout` call = one batch).
-        batch:   u64,
+        batch: u64,
         /// The conductor session that fanned this worker out.
-        parent:  SessionId,
+        parent: SessionId,
         /// The worker's own dedicated session (WORKER_SESSION_BASE range, persisted).
         session: SessionId,
         /// The task, truncated for card rendering — never the full carry.
-        task:    String,
-        state:   WorkerState,
+        task: String,
+        state: WorkerState,
         /// Short context for the current state — queue position, block reason,
         /// stall note, "" otherwise.
-        detail:  String,
+        detail: String,
         /// Batch-inherited yolo (`task_fanout{yolo:"inherit"}`, W1d): this worker
         /// auto-approves its own ask tools. AUTO marker on the board card.
         #[serde(default)]
-        yolo:    bool,
+        yolo: bool,
         /// The peer node hosting this worker (W2 mesh workers); `None` = local.
         /// Remote rows carry `session: SessionId(0)` as a sentinel — the worker's
         /// real session lives on the peer, and nothing on this node may key
         /// residency off it (the router's eviction guard checks the range).
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        node:    Option<String>,
+        node: Option<String>,
     },
 }
 
@@ -598,7 +724,7 @@ pub enum Event {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolCall {
-    pub id:   ActionId,
+    pub id: ActionId,
     pub tool: String,
     pub args: serde_json::Value,
     /// Set by the policy engine, not the agent.
@@ -607,14 +733,14 @@ pub struct ToolCall {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolOutput {
-    pub ok:      bool,
+    pub ok: bool,
     pub content: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolSpec {
-    pub name:         String,
-    pub description:  String,
+    pub name: String,
+    pub description: String,
     pub input_schema: serde_json::Value,
 }
 
@@ -625,20 +751,32 @@ pub struct ToolSpec {
 
 #[derive(Debug, Clone)]
 pub struct AgentContext {
-    pub id:      SessionId,
-    pub parent:  Option<SessionId>,
+    pub id: SessionId,
+    pub parent: Option<SessionId>,
     pub history: Vec<Message>,
     pub spawned: Vec<SessionId>,
 }
 
 impl AgentContext {
     pub fn root(id: SessionId) -> Self {
-        Self { id, parent: None, history: Vec::new(), spawned: Vec::new() }
+        Self {
+            id,
+            parent: None,
+            history: Vec::new(),
+            spawned: Vec::new(),
+        }
     }
     pub fn child(id: SessionId, parent: SessionId) -> Self {
-        Self { id, parent: Some(parent), history: Vec::new(), spawned: Vec::new() }
+        Self {
+            id,
+            parent: Some(parent),
+            history: Vec::new(),
+            spawned: Vec::new(),
+        }
     }
-    pub fn is_root(&self) -> bool { self.parent.is_none() }
+    pub fn is_root(&self) -> bool {
+        self.parent.is_none()
+    }
 }
 
 // ── Conversation message (maps to the Anthropic messages API) ──────────────
@@ -649,22 +787,38 @@ impl AgentContext {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum Message {
-    User      { content: Vec<ContentBlock> },
+    User { content: Vec<ContentBlock> },
     Assistant { content: Vec<ContentBlock> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentBlock {
-    Text     { text: String },
-    Thinking { thinking: String, signature: String },
-    ToolUse  { id: String, name: String, input: serde_json::Value },
-    ToolResult { tool_use_id: String, content: serde_json::Value, is_error: bool },
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: serde_json::Value,
+        is_error: bool,
+    },
     /// A user-attached image, already shimmed through `vision::prepare_*`
     /// (decoded → downscaled ≤ `VISION_MAX_EDGE` → re-encoded → base64). `data`
     /// is that base64; `media_type` is `image/jpeg` or `image/png`. Providers
     /// render it natively (Anthropic `image` block / OpenAI `image_url`).
-    Image    { media_type: String, data: String },
+    Image {
+        media_type: String,
+        data: String,
+    },
 }
 
 /// A prepared image riding on an inbound [`Event::UserPrompt`]. Same shape as the
@@ -701,7 +855,17 @@ mod tests {
         let j = r#"{"type":"worker_state_changed","worker":3,"batch":1,"parent":7,
             "session":4611686018427387904,"task":"write the tests","state":"running","detail":""}"#;
         match serde_json::from_str::<Event>(j).unwrap() {
-            Event::WorkerStateChanged { worker, batch, parent, session, task, state, detail, yolo, node } => {
+            Event::WorkerStateChanged {
+                worker,
+                batch,
+                parent,
+                session,
+                task,
+                state,
+                detail,
+                yolo,
+                node,
+            } => {
                 assert_eq!(worker, WorkerId(3));
                 assert_eq!(batch, 1);
                 assert_eq!(parent, SessionId(7));
@@ -715,8 +879,16 @@ mod tests {
             other => panic!("wrong variant: {other:?}"),
         }
         // Every WorkerState variant survives a round trip as snake_case.
-        for s in [WorkerState::Queued, WorkerState::Running, WorkerState::Idle, WorkerState::Parked,
-                  WorkerState::Blocked, WorkerState::Done, WorkerState::Failed, WorkerState::Cancelled] {
+        for s in [
+            WorkerState::Queued,
+            WorkerState::Running,
+            WorkerState::Idle,
+            WorkerState::Parked,
+            WorkerState::Blocked,
+            WorkerState::Done,
+            WorkerState::Failed,
+            WorkerState::Cancelled,
+        ] {
             let enc = serde_json::to_string(&s).unwrap();
             assert_eq!(enc, enc.to_lowercase(), "snake_case wire form: {enc}");
             assert_eq!(serde_json::from_str::<WorkerState>(&enc).unwrap(), s);
@@ -724,39 +896,59 @@ mod tests {
     }
 
     #[test]
-    fn worker_node_fields_are_additive_and_absent_when_local(){
+    fn worker_node_fields_are_additive_and_absent_when_local() {
         // W2 mesh workers: `node` is #[serde(default)] + skip-when-None, so a
         // local row's wire bytes are IDENTICAL to the pre-W2 shape (no `node`
         // key at all), and a pre-W2 decoder reading a remote frame just sees an
         // extra field it ignores (deny_unknown_fields is deliberately absent).
         let local = BatchWorkerRow {
-            worker: WorkerId(1), state: WorkerState::Done,
-            evidence: "e".into(), timed_out: false, node: None,
+            worker: WorkerId(1),
+            state: WorkerState::Done,
+            evidence: "e".into(),
+            timed_out: false,
+            node: None,
         };
         let enc = serde_json::to_string(&local).unwrap();
-        assert!(!enc.contains("node"), "local rows must not grow a node key: {enc}");
+        assert!(
+            !enc.contains("node"),
+            "local rows must not grow a node key: {enc}"
+        );
         // A pre-W2 row (no node key) decodes with node = None.
         let old: BatchWorkerRow =
             serde_json::from_str(r#"{"worker":2,"state":"failed","evidence":""}"#).unwrap();
         assert!(old.node.is_none());
         assert!(!old.timed_out);
         // A remote row round-trips its node.
-        let remote = BatchWorkerRow { node: Some("apex-3".into()), ..local };
-        let back: BatchWorkerRow = serde_json::from_str(&serde_json::to_string(&remote).unwrap()).unwrap();
+        let remote = BatchWorkerRow {
+            node: Some("apex-3".into()),
+            ..local
+        };
+        let back: BatchWorkerRow =
+            serde_json::from_str(&serde_json::to_string(&remote).unwrap()).unwrap();
         assert_eq!(back.node.as_deref(), Some("apex-3"));
         // WorkerStateChanged: a remote card carries node + the session-0 sentinel;
         // local emissions stay byte-free of the node key.
         let ev = Event::WorkerStateChanged {
-            worker: WorkerId(9), batch: 2, parent: SessionId(7), session: SessionId(0),
-            task: "t".into(), state: WorkerState::Running, detail: "".into(),
-            yolo: false, node: Some("apex-3".into()),
+            worker: WorkerId(9),
+            batch: 2,
+            parent: SessionId(7),
+            session: SessionId(0),
+            task: "t".into(),
+            state: WorkerState::Running,
+            detail: "".into(),
+            yolo: false,
+            node: Some("apex-3".into()),
         };
         let enc = serde_json::to_string(&ev).unwrap();
         assert!(enc.contains(r#""node":"apex-3""#));
         match serde_json::from_str::<Event>(&enc).unwrap() {
             Event::WorkerStateChanged { node, session, .. } => {
                 assert_eq!(node.as_deref(), Some("apex-3"));
-                assert_eq!(session, SessionId(0), "remote rows ride the sentinel session");
+                assert_eq!(
+                    session,
+                    SessionId(0),
+                    "remote rows ride the sentinel session"
+                );
             }
             other => panic!("wrong variant: {other:?}"),
         }
@@ -772,7 +964,11 @@ mod tests {
         // Worker range: persisted, NOT spawn (a worker id that also read as spawn
         // would silently skip JSONL persistence — the exact trap the bounded
         // range check exists to prevent).
-        for id in [WORKER_SESSION_BASE, WORKER_SESSION_BASE + 1, SPAWN_SESSION_BASE - 1] {
+        for id in [
+            WORKER_SESSION_BASE,
+            WORKER_SESSION_BASE + 1,
+            SPAWN_SESSION_BASE - 1,
+        ] {
             assert!(is_worker_session(id), "{id} must be worker");
             assert!(!is_spawn_session(id), "{id} must not be spawn");
         }
@@ -791,7 +987,11 @@ mod tests {
             {"worker":3,"state":"done","evidence":"events/agents/3.json"},
             {"worker":4,"state":"parked","evidence":"","timed_out":true}]}"#;
         match serde_json::from_str::<Event>(j).unwrap() {
-            Event::TaskBatchDone { batch, parent, rows } => {
+            Event::TaskBatchDone {
+                batch,
+                parent,
+                rows,
+            } => {
                 assert_eq!(batch, 2);
                 assert_eq!(parent, SessionId(7));
                 assert_eq!(rows.len(), 2);
@@ -881,7 +1081,12 @@ mod tests {
         // as a grant). New frames carry a non-zero nonce.
         let old = r#"{"type":"user_approval","session":1,"action":5,"granted":true}"#;
         match serde_json::from_str::<Event>(old).unwrap() {
-            Event::UserApproval { action, granted, nonce, .. } => {
+            Event::UserApproval {
+                action,
+                granted,
+                nonce,
+                ..
+            } => {
                 assert_eq!(action, ActionId(5));
                 assert!(granted);
                 assert_eq!(nonce, 0);
@@ -901,7 +1106,8 @@ mod tests {
 
     #[test]
     fn tool_result_call_is_a_bare_action_id() {
-        let j = r#"{"type":"tool_result","session":1,"call":7,"output":{"ok":true,"content":"done"}}"#;
+        let j =
+            r#"{"type":"tool_result","session":1,"call":7,"output":{"ok":true,"content":"done"}}"#;
         match serde_json::from_str::<Event>(j).unwrap() {
             Event::ToolResult { call, output, .. } => {
                 assert_eq!(call, ActionId(7));
@@ -919,7 +1125,16 @@ mod tests {
                        "accuracy":3,"temperature_c":22.0,"humidity_pct":40.0,
                        "pressure_hpa":1013.0,"sensor_id":"bme688"}}"#;
         match serde_json::from_str::<Event>(j).unwrap() {
-            Event::SensorReading { reading: SensorReading::AirQuality { accuracy, iaq, humidity_pct, .. }, .. } => {
+            Event::SensorReading {
+                reading:
+                    SensorReading::AirQuality {
+                        accuracy,
+                        iaq,
+                        humidity_pct,
+                        ..
+                    },
+                ..
+            } => {
                 assert_eq!(accuracy, 3);
                 assert!((iaq - 50.0).abs() < 0.01);
                 assert!((humidity_pct - 40.0).abs() < 0.01);
@@ -935,7 +1150,13 @@ mod tests {
         let j = r#"{"type":"sensor_alert","node_id":"apex1","kind":"air_quality",
             "value":304.0,"threshold":300.0,"sensor_id":"bme688"}"#;
         match serde_json::from_str::<Event>(j).unwrap() {
-            Event::SensorAlert { node_id, kind, value, threshold, sensor_id } => {
+            Event::SensorAlert {
+                node_id,
+                kind,
+                value,
+                threshold,
+                sensor_id,
+            } => {
                 assert_eq!(node_id, "apex1");
                 assert_eq!(kind, "air_quality");
                 assert!((value - 304.0).abs() < 0.01);
@@ -945,8 +1166,11 @@ mod tests {
             other => panic!("wrong variant: {other:?}"),
         }
         let ev = Event::SensorAlert {
-            node_id: "apex1".into(), kind: "thermal_hotspot".into(),
-            value: 120.5, threshold: 110.0, sensor_id: "mlx90640".into(),
+            node_id: "apex1".into(),
+            kind: "thermal_hotspot".into(),
+            value: 120.5,
+            threshold: 110.0,
+            sensor_id: "mlx90640".into(),
         };
         let v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&ev).unwrap()).unwrap();

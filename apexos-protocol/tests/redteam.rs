@@ -119,7 +119,13 @@ fn very_large_string_field_decodes_without_panic() {
 
 #[test]
 fn unknown_type_tag_is_rejected() {
-    for tag in ["totally_made_up", "agenttext", "Agent_Text", "AGENT_TEXT", ""] {
+    for tag in [
+        "totally_made_up",
+        "agenttext",
+        "Agent_Text",
+        "AGENT_TEXT",
+        "",
+    ] {
         let frame = format!(r#"{{"type":"{tag}","session":1,"delta":"x"}}"#);
         assert!(
             decode(&frame).is_err(),
@@ -145,7 +151,10 @@ fn wrong_field_types_are_rejected() {
     // delta must be a string; a number is not stringified.
     assert!(decode(r#"{"type":"agent_text","session":42,"delta":7}"#).is_err());
     // a nested id newtype fed an object instead of a bare number.
-    assert!(decode(r#"{"type":"tool_result","session":1,"call":{"0":7},"output":{"ok":true,"content":""}}"#).is_err());
+    assert!(decode(
+        r#"{"type":"tool_result","session":1,"call":{"0":7},"output":{"ok":true,"content":""}}"#
+    )
+    .is_err());
 }
 
 #[test]
@@ -175,7 +184,8 @@ fn unknown_extra_fields_are_tolerated_on_purpose() {
     // forces a conscious decision. (The wire boundary trades strictness on
     // extra fields for cross-version resilience — but never on the type tag or
     // field *types*, which the tests above lock down.)
-    let frame = r#"{"type":"agent_text","session":1,"delta":"x","future_field":{"nested":[1,2,3]}}"#;
+    let frame =
+        r#"{"type":"agent_text","session":1,"delta":"x","future_field":{"nested":[1,2,3]}}"#;
     assert!(
         matches!(decode(frame), Ok(Event::AgentText { .. })),
         "unknown extra fields must be ignored for forward-compat"

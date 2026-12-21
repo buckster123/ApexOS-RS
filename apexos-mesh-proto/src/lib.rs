@@ -66,13 +66,13 @@ pub use crypto::{
     reserve_from_stored, seal, seal_blob, Psk, ReplayAdmit, ReplayTable, ReplayWindow,
     MAX_REPLAY_SENDERS, REPLAY_SLOT_BYTES,
 };
-pub use inbox::{
-    decide_radio_inbound, decode_inbox_slot, encode_inbox_slot, InboxRefuse, InboxSlot,
-    InboxTable, RadioInbound, INBOX_PACKET_MAX, INBOX_SLOT_BYTES, MAX_INBOX,
-};
 pub use frame::{
     decode_datagram, decode_frame, encode_datagram, encode_frame, Deframer, DeframerStats,
     MAX_DATAGRAM_FRAME,
+};
+pub use inbox::{
+    decide_radio_inbound, decode_inbox_slot, encode_inbox_slot, InboxRefuse, InboxSlot, InboxTable,
+    RadioInbound, INBOX_PACKET_MAX, INBOX_SLOT_BYTES, MAX_INBOX,
 };
 pub use types::{
     CourierManifest, CourierReceipt, Digest, MeshClass, MeshFrame, Payload, PlainPacket,

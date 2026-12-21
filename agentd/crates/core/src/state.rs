@@ -279,10 +279,14 @@ mod tests {
             call: call(2),
             nonce: 2,
         });
-        s.apply(&Event::UserCancel { session: SessionId(1) });
+        s.apply(&Event::UserCancel {
+            session: SessionId(1),
+        });
         assert!(!s.pending_approvals.contains_key(&ActionId(1)));
         assert!(s.pending_approvals.contains_key(&ActionId(2)));
-        s.apply(&Event::TurnComplete { session: SessionId(2) });
+        s.apply(&Event::TurnComplete {
+            session: SessionId(2),
+        });
         assert!(s.pending_approvals.is_empty());
     }
 

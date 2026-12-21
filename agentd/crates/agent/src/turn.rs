@@ -1,38 +1,37 @@
+use crate::provider::{Chunk, Provider};
+use apexos_core::{
+    ActionId, BusHandle, ContentBlock, Event, Message, SessionId, ToolCall, ToolOutput, ToolSpec,
+};
+use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock, Semaphore};
-use apexos_core::{
-    ActionId, ContentBlock, Event, BusHandle, Message, SessionId,
-    ToolCall, ToolOutput, ToolSpec,
-};
-use futures_util::StreamExt;
-use crate::provider::{Chunk, Provider};
 
 pub struct TurnEngine {
     pub provider: Arc<dyn Provider>,
-    pub sem:      Arc<Semaphore>,
+    pub sem: Arc<Semaphore>,
     // Arc<RwLock<>> so soul.md hot-reloads (Phase 2) without restarting the daemon.
-    system:       Arc<RwLock<String>>,
+    system: Arc<RwLock<String>>,
     // Live "## Current embodiment" block (node tier, senses, live tool list, mesh,
     // uptime) — agentd-generated, appended to `system` at request time. Kept SEPARATE
     // from `system` so read_soul_md / update_system_prompt manage only the identity.
-    embodiment:   Arc<RwLock<String>>,
+    embodiment: Arc<RwLock<String>>,
     // Optional per-session CCBS boot-priming block (where-you-left-off / skills /
     // intentions / relevant memories), assembled by cognitive_bootstrap and appended
     // after soul+embodiment. Empty on the base engine; set per-session via
     // `with_priming`. See docs/agent-identity.md (slice 2).
-    priming:      Arc<RwLock<String>>,
+    priming: Arc<RwLock<String>>,
     // Optional per-session persona/skin response-style fragment (ui-glowup G5
     // tier-2) — "warm + plain" for mom, "terse + telemetry" for the tech kid — so
     // the agent's voice matches the face the human picked. Empty on the base engine
     // (and for sub-agents); set per session via `with_style`. Composed after priming.
-    style:        Arc<RwLock<String>>,
+    style: Arc<RwLock<String>>,
     // Live wall-clock + uptime line, agentd-refreshed. Injected into the OUTBOUND
     // messages each turn — deliberately NOT in `system`, because it changes every
     // minute and would bust the prompt-cache prefix (soul+embodiment+tools) on every
     // turn. Riding in messages (after the cached prefix) keeps that prefix byte-stable
     // and costs no cache breakpoint. See docs/self-update.md / prompt-caching notes.
-    ambient:      Arc<RwLock<String>>,
+    ambient: Arc<RwLock<String>>,
     // Per-session "last time the ambient clock was injected". The clock rides along
     // only on a session's FIRST turn and then after a real idle gap — quiet during
     // active conversation (per-message timestamps read as noise + pull focus; the
@@ -60,13 +59,13 @@ impl TurnEngine {
         system: Option<String>,
     ) -> Self {
         Self {
-            provider:   Arc::new(provider),
-            sem:        Arc::new(Semaphore::new(max_concurrent)),
-            system:     Arc::new(RwLock::new(system.unwrap_or_default())),
+            provider: Arc::new(provider),
+            sem: Arc::new(Semaphore::new(max_concurrent)),
+            system: Arc::new(RwLock::new(system.unwrap_or_default())),
             embodiment: Arc::new(RwLock::new(String::new())),
-            priming:    Arc::new(RwLock::new(String::new())),
-            style:      Arc::new(RwLock::new(String::new())),
-            ambient:    Arc::new(RwLock::new(String::new())),
+            priming: Arc::new(RwLock::new(String::new())),
+            style: Arc::new(RwLock::new(String::new())),
+            ambient: Arc::new(RwLock::new(String::new())),
             ambient_seen: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
@@ -78,26 +77,36 @@ impl TurnEngine {
     /// when it returns true. Pure-ish (takes `now`) for testing.
     fn should_inject_ambient_at(&self, session: SessionId, now: std::time::Instant) -> bool {
         let gap = std::time::Duration::from_secs(
-            std::env::var("AGENTD_AMBIENT_GAP_SECS").ok()
-                .and_then(|s| s.parse().ok()).unwrap_or(600),
+            std::env::var("AGENTD_AMBIENT_GAP_SECS")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(600),
         );
         let mut seen = self.ambient_seen.lock().unwrap_or_else(|e| e.into_inner());
         let inject = match seen.get(&session) {
-            None       => true,                          // first turn → ground
-            Some(last) => now.duration_since(*last) >= gap,  // re-ground after a gap
+            None => true,                                   // first turn → ground
+            Some(last) => now.duration_since(*last) >= gap, // re-ground after a gap
         };
-        if inject { seen.insert(session, now); }
+        if inject {
+            seen.insert(session, now);
+        }
         inject
     }
 
     /// Returns the Arc so callers can hot-swap the system prompt (Phase 2).
-    pub fn system_arc(&self) -> Arc<RwLock<String>> { Arc::clone(&self.system) }
+    pub fn system_arc(&self) -> Arc<RwLock<String>> {
+        Arc::clone(&self.system)
+    }
 
     /// Returns the embodiment Arc so agentd can refresh the live node block.
-    pub fn embodiment_arc(&self) -> Arc<RwLock<String>> { Arc::clone(&self.embodiment) }
+    pub fn embodiment_arc(&self) -> Arc<RwLock<String>> {
+        Arc::clone(&self.embodiment)
+    }
 
     /// Returns the ambient-clock Arc so agentd can refresh the live wall-clock line.
-    pub fn ambient_arc(&self) -> Arc<RwLock<String>> { Arc::clone(&self.ambient) }
+    pub fn ambient_arc(&self) -> Arc<RwLock<String>> {
+        Arc::clone(&self.ambient)
+    }
 
     /// Derive an engine variant with a different system prompt.
     ///
@@ -108,20 +117,20 @@ impl TurnEngine {
     pub fn with_system(&self, system: Option<String>) -> Self {
         let system = match system {
             Some(s) => Arc::new(RwLock::new(s)),
-            None    => Arc::clone(&self.system),
+            None => Arc::clone(&self.system),
         };
         // Children share the parent's embodiment Arc — they inhabit the same node body.
         // Sub-agents get NO boot-priming (they're spawned mid-task with their own context).
         Self {
-            provider:   self.provider.clone(),
-            sem:        self.sem.clone(),
+            provider: self.provider.clone(),
+            sem: self.sem.clone(),
             system,
             embodiment: Arc::clone(&self.embodiment),
-            priming:    Arc::new(RwLock::new(String::new())),
+            priming: Arc::new(RwLock::new(String::new())),
             // Sub-agents get NO persona style either — they're task-scoped, not a
             // human-facing persona surface.
-            style:      Arc::new(RwLock::new(String::new())),
-            ambient:    Arc::clone(&self.ambient),
+            style: Arc::new(RwLock::new(String::new())),
+            ambient: Arc::clone(&self.ambient),
             ambient_seen: Arc::clone(&self.ambient_seen),
         }
     }
@@ -131,13 +140,13 @@ impl TurnEngine {
     /// (same provider, semaphore, live soul + embodiment + any persona style already set).
     pub fn with_priming(&self, priming: String) -> Self {
         Self {
-            provider:   self.provider.clone(),
-            sem:        self.sem.clone(),
-            system:     Arc::clone(&self.system),
+            provider: self.provider.clone(),
+            sem: self.sem.clone(),
+            system: Arc::clone(&self.system),
             embodiment: Arc::clone(&self.embodiment),
-            priming:    Arc::new(RwLock::new(priming)),
-            style:      Arc::clone(&self.style),
-            ambient:    Arc::clone(&self.ambient),
+            priming: Arc::new(RwLock::new(priming)),
+            style: Arc::clone(&self.style),
+            ambient: Arc::clone(&self.ambient),
             ambient_seen: Arc::clone(&self.ambient_seen),
         }
     }
@@ -149,13 +158,13 @@ impl TurnEngine {
     /// and every prompt Arc, so it chains after the other `with_*` variants.
     pub fn with_provider(&self, provider: impl Provider + 'static) -> Self {
         Self {
-            provider:   Arc::new(provider),
-            sem:        self.sem.clone(),
-            system:     Arc::clone(&self.system),
+            provider: Arc::new(provider),
+            sem: self.sem.clone(),
+            system: Arc::clone(&self.system),
             embodiment: Arc::clone(&self.embodiment),
-            priming:    Arc::clone(&self.priming),
-            style:      Arc::clone(&self.style),
-            ambient:    Arc::clone(&self.ambient),
+            priming: Arc::clone(&self.priming),
+            style: Arc::clone(&self.style),
+            ambient: Arc::clone(&self.ambient),
             ambient_seen: Arc::clone(&self.ambient_seen),
         }
     }
@@ -165,13 +174,13 @@ impl TurnEngine {
     /// chains cleanly after `with_system`/`with_priming` in `root_turn`.
     pub fn with_style(&self, style: String) -> Self {
         Self {
-            provider:   self.provider.clone(),
-            sem:        self.sem.clone(),
-            system:     Arc::clone(&self.system),
+            provider: self.provider.clone(),
+            sem: self.sem.clone(),
+            system: Arc::clone(&self.system),
             embodiment: Arc::clone(&self.embodiment),
-            priming:    Arc::clone(&self.priming),
-            style:      Arc::new(RwLock::new(style)),
-            ambient:    Arc::clone(&self.ambient),
+            priming: Arc::clone(&self.priming),
+            style: Arc::new(RwLock::new(style)),
+            ambient: Arc::clone(&self.ambient),
             ambient_seen: Arc::clone(&self.ambient_seen),
         }
     }
@@ -188,7 +197,9 @@ fn inject_ambient(history: &[Message], ambient: &str) -> Vec<Message> {
     if !ambient.is_empty() {
         if let Some(Message::User { content }) = out.last_mut() {
             // Appended last so any tool_result blocks stay at the front of the turn.
-            content.push(ContentBlock::Text { text: ambient.to_string() });
+            content.push(ContentBlock::Text {
+                text: ambient.to_string(),
+            });
         }
     }
     out
@@ -228,7 +239,9 @@ pub async fn run_turn(
     // also leak the semaphore permit). Override via AGENTD_TOOL_RESULT_TIMEOUT_SECS.
     let tool_timeout = std::time::Duration::from_secs(
         std::env::var("AGENTD_TOOL_RESULT_TIMEOUT_SECS")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(1800),
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1800),
     );
 
     // Decide ONCE per turn whether the live clock rides along (and only on the first
@@ -238,7 +251,7 @@ pub async fn run_turn(
 
     loop {
         let mut assistant_blocks: Vec<ContentBlock> = Vec::new();
-        let mut pending_tools:    Vec<ToolCall>     = Vec::new();
+        let mut pending_tools: Vec<ToolCall> = Vec::new();
 
         // Hold the concurrency permit ONLY across the provider API call/stream —
         // not across tool execution or approval waits. A turn parked waiting for
@@ -250,22 +263,27 @@ pub async fn run_turn(
             // boot-priming, composed fresh each turn so the model always sees this
             // node's current tools/senses/mesh (and, when set, its orientation).
             let soul = engine.system.read().await.clone();
-            let emb  = engine.embodiment.read().await.clone();
+            let emb = engine.embodiment.read().await.clone();
             let prime = engine.priming.read().await.clone();
             let style = engine.style.read().await.clone();
             let system_str = compose_system(&soul, &emb, &prime, &style);
-            let system_opt = if system_str.is_empty() { None } else { Some(system_str.as_str()) };
+            let system_opt = if system_str.is_empty() {
+                None
+            } else {
+                Some(system_str.as_str())
+            };
             // The live clock rides in the messages (not `system`) so the cacheable
             // soul+embodiment+tools prefix stays byte-stable across turns. Ephemeral —
             // built from `history`, never written back, so it can't bloat the JSONL.
             let ambient = if clock_pending {
-                clock_pending = false;           // inject at most once, on this first call
+                clock_pending = false; // inject at most once, on this first call
                 engine.ambient.read().await.clone()
             } else {
-                String::new()                    // tool rounds + gated-off turns stay quiet
+                String::new() // tool rounds + gated-off turns stay quiet
             };
             let outbound = inject_ambient(&history, &ambient);
-            let mut stream = engine.provider
+            let mut stream = engine
+                .provider
                 .messages_stream(&outbound, &tools, system_opt)
                 .await?;
 
@@ -282,22 +300,32 @@ pub async fn run_turn(
                     }
                     // CRITICAL: thinking blocks MUST be retained with their signature
                     // or the API rejects the next turn in a tool-use loop.
-                    Chunk::ThinkingBlock { thinking, signature } => {
-                        assistant_blocks.push(ContentBlock::Thinking { thinking, signature });
+                    Chunk::ThinkingBlock {
+                        thinking,
+                        signature,
+                    } => {
+                        assistant_blocks.push(ContentBlock::Thinking {
+                            thinking,
+                            signature,
+                        });
                     }
-                    Chunk::ToolUse { id: api_id, name, input } => {
+                    Chunk::ToolUse {
+                        id: api_id,
+                        name,
+                        input,
+                    } => {
                         let action_id = ActionId(next_action_id());
                         id_map.insert(action_id, api_id.clone());
                         assistant_blocks.push(ContentBlock::ToolUse {
-                            id:    api_id,
-                            name:  name.clone(),
+                            id: api_id,
+                            name: name.clone(),
                             input: input.clone(),
                         });
                         pending_tools.push(ToolCall {
-                            id:              action_id,
-                            tool:            name,
-                            args:            input,
-                            needs_approval:  false,
+                            id: action_id,
+                            tool: name,
+                            args: input,
+                            needs_approval: false,
                         });
                     }
                     Chunk::Done => break,
@@ -313,12 +341,16 @@ pub async fn run_turn(
         // (Tool rounds can't be empty: a pending tool implies a tool_use block.)
         if assistant_blocks.is_empty() && pending_tools.is_empty() {
             history.push(Message::Assistant {
-                content: vec![ContentBlock::Text { text: "⊘ (empty reply)".into() }],
+                content: vec![ContentBlock::Text {
+                    text: "⊘ (empty reply)".into(),
+                }],
             });
             bus.emit(Event::TurnComplete { session }).await;
             return Ok(history);
         }
-        history.push(Message::Assistant { content: assistant_blocks });
+        history.push(Message::Assistant {
+            content: assistant_blocks,
+        });
 
         if pending_tools.is_empty() {
             bus.emit(Event::TurnComplete { session }).await;
@@ -329,12 +361,18 @@ pub async fn run_turn(
         let mut rx = bcast.subscribe();
 
         for call in &pending_tools {
-            bus.emit(Event::ToolRequested { session, call: call.clone() }).await;
+            bus.emit(Event::ToolRequested {
+                session,
+                call: call.clone(),
+            })
+            .await;
         }
 
         let tool_results =
             collect_tool_results(&mut rx, session, &pending_tools, &id_map, tool_timeout).await?;
-        history.push(Message::User { content: tool_results });
+        history.push(Message::User {
+            content: tool_results,
+        });
     }
 }
 
@@ -394,14 +432,14 @@ fn missing_result_message(
 }
 
 async fn collect_tool_results(
-    rx:      &mut broadcast::Receiver<Event>,
+    rx: &mut broadcast::Receiver<Event>,
     session: SessionId,
     pending: &[ToolCall],
-    id_map:  &HashMap<ActionId, String>,
+    id_map: &HashMap<ActionId, String>,
     timeout: std::time::Duration,
 ) -> anyhow::Result<Vec<ContentBlock>> {
     let mut remaining: HashMap<ActionId, ()> = pending.iter().map(|c| (c.id, ())).collect();
-    let mut results:   HashMap<ActionId, ToolOutput> = HashMap::new();
+    let mut results: HashMap<ActionId, ToolOutput> = HashMap::new();
     // Approval-gate phase per call, updated from the same bus stream. Matched by
     // ActionId alone (globally unique via next_action_id) — a UserApproval frame
     // for a child-session call can arrive stamped with the parent socket's
@@ -419,17 +457,28 @@ async fn collect_tool_results(
     let collect = async {
         while !remaining.is_empty() {
             match rx.recv().await {
-                Ok(Event::ToolResult { session: s, call: action_id, output }) if s == session => {
+                Ok(Event::ToolResult {
+                    session: s,
+                    call: action_id,
+                    output,
+                }) if s == session => {
                     if remaining.remove(&action_id).is_some() {
                         results.insert(action_id, output);
                     }
                 }
                 Ok(Event::ApprovalPending { call, .. }) => {
                     if remaining.contains_key(&call.id) {
-                        phases.insert(call.id, (WaitPhase::AwaitingApproval, std::time::Instant::now()));
+                        phases.insert(
+                            call.id,
+                            (WaitPhase::AwaitingApproval, std::time::Instant::now()),
+                        );
                     }
                 }
-                Ok(Event::UserApproval { action, granted: true, .. }) => {
+                Ok(Event::UserApproval {
+                    action,
+                    granted: true,
+                    ..
+                }) => {
                     // A decline needs no tracking — the supervisor answers it with
                     // an explicit "declined by the operator" ToolResult.
                     if remaining.contains_key(&action) {
@@ -442,7 +491,7 @@ async fn collect_tool_results(
                         "[agent:{session:?}] broadcast lagged by {n} — {} tool result(s) may have been dropped; synthesizing",
                         remaining.len()
                     );
-                    return Ok(false);  // signal: lagged, need synthesis
+                    return Ok(false); // signal: lagged, need synthesis
                 }
                 Err(_) => return Err(anyhow::anyhow!("bus closed while awaiting tool results")),
             }
@@ -468,9 +517,13 @@ async fn collect_tool_results(
                 .copied()
                 .unwrap_or((WaitPhase::Dispatched, std::time::Instant::now()));
             ToolOutput {
-                ok:      false,
+                ok: false,
                 content: serde_json::json!(missing_result_message(
-                    &call.tool, phase, since.elapsed().as_secs(), lagged, timeout.as_secs(),
+                    &call.tool,
+                    phase,
+                    since.elapsed().as_secs(),
+                    lagged,
+                    timeout.as_secs(),
                 )),
             }
         });
@@ -485,7 +538,7 @@ async fn collect_tool_results(
         out.push(ContentBlock::ToolResult {
             tool_use_id: api_id,
             content,
-            is_error:    !output.ok,
+            is_error: !output.ok,
         });
     }
     Ok(out)
@@ -500,9 +553,14 @@ async fn collect_tool_results(
 async fn vision_rewrite(content: serde_json::Value) -> serde_json::Value {
     use apexos_core::vision;
 
-    let Some(sentinel) = find_vision_sentinel(&content) else { return content };
+    let Some(sentinel) = find_vision_sentinel(&content) else {
+        return content;
+    };
     let v = &sentinel["vision"];
-    let caption = sentinel.get("text").and_then(|t| t.as_str()).map(str::to_owned);
+    let caption = sentinel
+        .get("text")
+        .and_then(|t| t.as_str())
+        .map(str::to_owned);
 
     let prepared = if let Some(path) = v.get("path").and_then(|p| p.as_str()) {
         let path = path.to_owned();
@@ -526,7 +584,7 @@ async fn vision_rewrite(content: serde_json::Value) -> serde_json::Value {
             vision::anthropic_tool_result_content(&img, caption.as_deref())
         }
         Ok(Err(e)) => serde_json::Value::String(format!("[vision] could not load image: {e}")),
-        Err(e)     => serde_json::Value::String(format!("[vision] image task panicked: {e}")),
+        Err(e) => serde_json::Value::String(format!("[vision] image task panicked: {e}")),
     }
 }
 
@@ -578,7 +636,10 @@ mod tests {
     #[test]
     fn compose_system_joins_nonempty_parts_in_order() {
         // All four present → soul, embodiment, priming, style joined by blank lines.
-        assert_eq!(compose_system("soul", "emb", "prime", "style"), "soul\n\nemb\n\nprime\n\nstyle");
+        assert_eq!(
+            compose_system("soul", "emb", "prime", "style"),
+            "soul\n\nemb\n\nprime\n\nstyle"
+        );
         // No priming + no style (the common case) → soul + embodiment, unchanged.
         assert_eq!(compose_system("soul", "emb", "", ""), "soul\n\nemb");
         // Only priming (no soul/embodiment/style) → just priming.
@@ -586,9 +647,15 @@ mod tests {
         // All empty → empty (no system prompt).
         assert_eq!(compose_system("", "  ", "", ""), "");
         // Whitespace-only parts are trimmed out, surviving parts are trimmed.
-        assert_eq!(compose_system(" soul ", "", " prime ", "  "), "soul\n\nprime");
+        assert_eq!(
+            compose_system(" soul ", "", " prime ", "  "),
+            "soul\n\nprime"
+        );
         // Persona style rides last (most-recent), after soul/embodiment with no priming.
-        assert_eq!(compose_system("soul", "emb", "", "be warm"), "soul\n\nemb\n\nbe warm");
+        assert_eq!(
+            compose_system("soul", "emb", "", "be warm"),
+            "soul\n\nemb\n\nbe warm"
+        );
     }
 
     #[test]
@@ -600,7 +667,9 @@ mod tests {
         match &out[0] {
             Message::User { content } => {
                 assert_eq!(content.len(), 2, "clock appended after the prompt");
-                assert!(matches!(&content[1], ContentBlock::Text { text } if text.contains("Now:")));
+                assert!(
+                    matches!(&content[1], ContentBlock::Text { text } if text.contains("Now:"))
+                );
             }
             _ => panic!("expected user turn"),
         }
@@ -613,10 +682,14 @@ mod tests {
 
     #[test]
     fn inject_ambient_empty_clock_is_noop() {
-        let history = vec![Message::User { content: vec![ContentBlock::Text { text: "hi".into() }] }];
+        let history = vec![Message::User {
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        }];
         let out = inject_ambient(&history, "");
         match &out[0] {
-            Message::User { content } => assert_eq!(content.len(), 1, "empty clock appends nothing"),
+            Message::User { content } => {
+                assert_eq!(content.len(), 1, "empty clock appends nothing")
+            }
             _ => panic!("expected user turn"),
         }
     }
@@ -626,14 +699,22 @@ mod tests {
         // A tool-result user turn: the clock must append LAST so tool_results stay first.
         let history = vec![Message::User {
             content: vec![ContentBlock::ToolResult {
-                tool_use_id: "t1".into(), content: serde_json::json!("ok"), is_error: false,
+                tool_use_id: "t1".into(),
+                content: serde_json::json!("ok"),
+                is_error: false,
             }],
         }];
         let out = inject_ambient(&history, "Now: x");
         match &out[0] {
             Message::User { content } => {
-                assert!(matches!(&content[0], ContentBlock::ToolResult { .. }), "tool_result stays first");
-                assert!(matches!(&content[1], ContentBlock::Text { .. }), "clock appended last");
+                assert!(
+                    matches!(&content[0], ContentBlock::ToolResult { .. }),
+                    "tool_result stays first"
+                );
+                assert!(
+                    matches!(&content[1], ContentBlock::Text { .. }),
+                    "clock appended last"
+                );
             }
             _ => panic!(),
         }
@@ -645,7 +726,9 @@ mod tests {
 
     impl MockProvider {
         fn with_responses(resps: Vec<Vec<Chunk>>) -> Self {
-            Self { responses: Arc::new(Mutex::new(VecDeque::from(resps))) }
+            Self {
+                responses: Arc::new(Mutex::new(VecDeque::from(resps))),
+            }
         }
     }
 
@@ -657,9 +740,7 @@ mod tests {
             _tools: &[ToolSpec],
             _system: Option<&str>,
         ) -> anyhow::Result<ChunkStream> {
-            let chunks = self.responses.lock().await
-                .pop_front()
-                .unwrap_or_default();
+            let chunks = self.responses.lock().await.pop_front().unwrap_or_default();
             let stream = futures_util::stream::iter(chunks.into_iter().map(Ok));
             Ok(Box::pin(stream))
         }
@@ -671,13 +752,22 @@ mod tests {
         let engine = TurnEngine::new(MockProvider::with_responses(vec![]), 1, None);
         let s = SessionId(7);
         let t0 = std::time::Instant::now();
-        assert!(engine.should_inject_ambient_at(s, t0), "first turn → inject (session-open grounding)");
-        assert!(!engine.should_inject_ambient_at(s, t0 + std::time::Duration::from_secs(60)),
-            "a reply 1 min later → quiet (active conversation, no per-message noise)");
-        assert!(engine.should_inject_ambient_at(s, t0 + std::time::Duration::from_secs(660)),
-            "11 min later → re-ground after the idle gap");
-        assert!(engine.should_inject_ambient_at(SessionId(8), t0 + std::time::Duration::from_secs(60)),
-            "a different session is independent → its own first-turn inject");
+        assert!(
+            engine.should_inject_ambient_at(s, t0),
+            "first turn → inject (session-open grounding)"
+        );
+        assert!(
+            !engine.should_inject_ambient_at(s, t0 + std::time::Duration::from_secs(60)),
+            "a reply 1 min later → quiet (active conversation, no per-message noise)"
+        );
+        assert!(
+            engine.should_inject_ambient_at(s, t0 + std::time::Duration::from_secs(660)),
+            "11 min later → re-ground after the idle gap"
+        );
+        assert!(
+            engine.should_inject_ambient_at(SessionId(8), t0 + std::time::Duration::from_secs(60)),
+            "a different session is independent → its own first-turn inject"
+        );
     }
 
     #[tokio::test]
@@ -704,7 +794,9 @@ mod tests {
         assert_eq!(updated.len(), 2, "user + assistant");
         match &updated[1] {
             Message::Assistant { content } => {
-                assert!(content.iter().any(|b| matches!(b, ContentBlock::Text { text } if text == "hello")));
+                assert!(content
+                    .iter()
+                    .any(|b| matches!(b, ContentBlock::Text { text } if text == "hello")));
             }
             _ => panic!("expected assistant turn"),
         }
@@ -717,7 +809,10 @@ mod tests {
 
         let provider = MockProvider::with_responses(vec![vec![
             Chunk::ThinkingDelta("reasoning...".into()),
-            Chunk::ThinkingBlock { thinking: "reasoning...".into(), signature: "SIG".into() },
+            Chunk::ThinkingBlock {
+                thinking: "reasoning...".into(),
+                signature: "SIG".into(),
+            },
             Chunk::TextBlock("answer".into()),
             Chunk::Done,
         ]]);
@@ -725,7 +820,9 @@ mod tests {
         let engine = Arc::new(TurnEngine::new(provider, 1, None));
         let session = SessionId(1);
         let history = vec![Message::User {
-            content: vec![ContentBlock::Text { text: "think".into() }],
+            content: vec![ContentBlock::Text {
+                text: "think".into(),
+            }],
         }];
 
         let updated = run_turn(session, history, handle, bcast, vec![], engine)
@@ -734,9 +831,12 @@ mod tests {
 
         match &updated[1] {
             Message::Assistant { content } => {
-                assert!(content.iter().any(|b| {
-                    matches!(b, ContentBlock::Thinking { signature, .. } if signature == "SIG")
-                }), "thinking block with signature must be in assistant history");
+                assert!(
+                    content.iter().any(|b| {
+                        matches!(b, ContentBlock::Thinking { signature, .. } if signature == "SIG")
+                    }),
+                    "thinking block with signature must be in assistant history"
+                );
             }
             _ => panic!("expected assistant turn"),
         }
@@ -752,22 +852,21 @@ mod tests {
         let provider = MockProvider::with_responses(vec![
             vec![
                 Chunk::ToolUse {
-                    id:    "tid1".into(),
-                    name:  "test.tool".into(),
+                    id: "tid1".into(),
+                    name: "test.tool".into(),
                     input: serde_json::json!({"x": 1}),
                 },
                 Chunk::Done,
             ],
-            vec![
-                Chunk::TextBlock("done".into()),
-                Chunk::Done,
-            ],
+            vec![Chunk::TextBlock("done".into()), Chunk::Done],
         ]);
 
         let engine = Arc::new(TurnEngine::new(provider, 1, None));
         let session = SessionId(1);
         let history = vec![Message::User {
-            content: vec![ContentBlock::Text { text: "use tool".into() }],
+            content: vec![ContentBlock::Text {
+                text: "use tool".into(),
+            }],
         }];
 
         // Simulate a tool executor: listen for ToolRequested, emit ToolResult.
@@ -776,14 +875,16 @@ mod tests {
         tokio::spawn(async move {
             while let Ok(event) = rx_sim.recv().await {
                 if let Event::ToolRequested { session, call } = event {
-                    bus_sim.emit(Event::ToolResult {
-                        session,
-                        call: call.id,
-                        output: ToolOutput {
-                            ok:      true,
-                            content: serde_json::json!("result"),
-                        },
-                    }).await;
+                    bus_sim
+                        .emit(Event::ToolResult {
+                            session,
+                            call: call.id,
+                            output: ToolOutput {
+                                ok: true,
+                                content: serde_json::json!("result"),
+                            },
+                        })
+                        .await;
                 }
             }
         });
@@ -809,10 +910,14 @@ mod tests {
 
         let provider = MockProvider::with_responses(vec![
             vec![
-                Chunk::ToolUse { id: "tid1".into(), name: "stuck.tool".into(), input: serde_json::json!({}) },
+                Chunk::ToolUse {
+                    id: "tid1".into(),
+                    name: "stuck.tool".into(),
+                    input: serde_json::json!({}),
+                },
                 Chunk::Done,
             ],
-            vec![ Chunk::TextBlock("recovered".into()), Chunk::Done ],
+            vec![Chunk::TextBlock("recovered".into()), Chunk::Done],
         ]);
 
         // Simulated supervisor: every ToolRequested parks at the approval gate.
@@ -821,31 +926,51 @@ mod tests {
         tokio::spawn(async move {
             while let Ok(event) = rx_sim.recv().await {
                 if let Event::ToolRequested { session, call } = event {
-                    bus_sim.emit(Event::ApprovalPending { session, call, nonce: 1 }).await;
+                    bus_sim
+                        .emit(Event::ApprovalPending {
+                            session,
+                            call,
+                            nonce: 1,
+                        })
+                        .await;
                 }
             }
         });
 
         let engine = Arc::new(TurnEngine::new(provider, 1, None));
-        let history = vec![Message::User { content: vec![ContentBlock::Text { text: "go".into() }] }];
+        let history = vec![Message::User {
+            content: vec![ContentBlock::Text { text: "go".into() }],
+        }];
 
         let updated = tokio::time::timeout(
             std::time::Duration::from_secs(10),
             run_turn(SessionId(1), history, handle, bcast, vec![], engine),
-        ).await.expect("run_turn must not hang").unwrap();
+        )
+        .await
+        .expect("run_turn must not hang")
+        .unwrap();
 
         std::env::remove_var("AGENTD_TOOL_RESULT_TIMEOUT_SECS");
         // user → assistant(tool_use) → user(synthesized error result) → assistant(text)
         assert_eq!(updated.len(), 4);
         match &updated[2] {
             Message::User { content } => {
-                let block = content.iter().find_map(|b| match b {
-                    ContentBlock::ToolResult { is_error: true, content, .. } => Some(content),
-                    _ => None,
-                }).expect("expected synthesized error tool_result");
+                let block = content
+                    .iter()
+                    .find_map(|b| match b {
+                        ContentBlock::ToolResult {
+                            is_error: true,
+                            content,
+                            ..
+                        } => Some(content),
+                        _ => None,
+                    })
+                    .expect("expected synthesized error tool_result");
                 let text = block.as_str().unwrap_or_default();
-                assert!(text.contains("awaiting operator approval"),
-                    "synthesized error must name the approval hold, got: {text}");
+                assert!(
+                    text.contains("awaiting operator approval"),
+                    "synthesized error must name the approval hold, got: {text}"
+                );
             }
             _ => panic!("expected synthesized tool_result"),
         }
@@ -854,7 +979,8 @@ mod tests {
     #[test]
     fn missing_result_message_names_the_true_blocker() {
         // Pending: not a decline, not a tool failure — with age.
-        let m = missing_result_message("run_command", WaitPhase::AwaitingApproval, 120, false, 1800);
+        let m =
+            missing_result_message("run_command", WaitPhase::AwaitingApproval, 120, false, 1800);
         assert!(m.contains("awaiting operator approval"));
         assert!(m.contains("120s"));
         assert!(m.contains("NOT a decline"));
@@ -885,14 +1011,18 @@ mod tests {
         });
         let img = image::DynamicImage::ImageRgba8(buf);
         let mut bytes = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
-            .unwrap();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
         base64::engine::general_purpose::STANDARD.encode(bytes)
     }
 
     #[tokio::test]
     async fn vision_rewrite_b64_sentinel_becomes_image_block() {
-        let content = serde_json::json!({ "vision": { "b64": sketch_like_png_b64() }, "text": "a sketch" });
+        let content =
+            serde_json::json!({ "vision": { "b64": sketch_like_png_b64() }, "text": "a sketch" });
         let out = vision_rewrite(content).await;
         let arr = out.as_array().expect("multimodal array");
         assert_eq!(arr[0]["type"], "image");
@@ -919,7 +1049,10 @@ mod tests {
     async fn vision_rewrite_bad_image_falls_back_to_text() {
         let content = serde_json::json!({ "vision": { "path": "/nope/missing.png" } });
         let out = vision_rewrite(content).await;
-        assert!(out.is_string(), "load failure becomes an explanatory text result");
+        assert!(
+            out.is_string(),
+            "load failure becomes an explanatory text result"
+        );
         assert!(out.as_str().unwrap().contains("[vision]"));
     }
 }

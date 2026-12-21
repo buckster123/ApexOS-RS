@@ -68,8 +68,12 @@ impl Word {
     pub fn bits(&self) -> String {
         let b = |v: bool| if v { '1' } else { '0' };
         [
-            b(self.progress), b(self.budget), b(self.verified),
-            b(self.demand), b(self.capacity), b(self.horizon),
+            b(self.progress),
+            b(self.budget),
+            b(self.verified),
+            b(self.demand),
+            b(self.capacity),
+            b(self.horizon),
         ]
         .iter()
         .collect()
@@ -195,7 +199,12 @@ mod tests {
         // The whole input space: 4 postures × 64 words. Every combination
         // answers (totality is the charter's stability argument), and the
         // anti-zombie rule holds unconditionally.
-        for posture in [Posture::Live, Posture::Waiting, Posture::BarrierWait, Posture::Terminal] {
+        for posture in [
+            Posture::Live,
+            Posture::Waiting,
+            Posture::BarrierWait,
+            Posture::Terminal,
+        ] {
             for w in all_words() {
                 let r = review(posture, &w);
                 if posture == Posture::Terminal {
@@ -205,7 +214,10 @@ mod tests {
                 // such arm; this asserts the healthy default is reachable
                 // only via full-true-ish words.
                 if r == Remediation::Healthy {
-                    assert!(w.progress && w.demand, "healthy requires progress+demand: {w:?}");
+                    assert!(
+                        w.progress && w.demand,
+                        "healthy requires progress+demand: {w:?}"
+                    );
                 }
             }
         }
@@ -213,30 +225,62 @@ mod tests {
 
     #[test]
     fn precedence_existence_before_centers_before_correctness() {
-        let base = Word { progress: true, budget: true, verified: true, demand: true, capacity: true, horizon: true };
+        let base = Word {
+            progress: true,
+            budget: true,
+            verified: true,
+            demand: true,
+            capacity: true,
+            horizon: true,
+        };
         // A dead live turn fails regardless of every other bit.
         for w in all_words().into_iter().filter(|w| !w.progress) {
             assert_eq!(review(Posture::Live, &w), Remediation::Fail, "{w:?}");
         }
         // Demand loss cancels a waiting/barrier worker before any TTL park.
-        let no_demand = Word { demand: false, progress: false, ..base };
+        let no_demand = Word {
+            demand: false,
+            progress: false,
+            ..base
+        };
         assert_eq!(review(Posture::Waiting, &no_demand), Remediation::Cancel);
-        assert_eq!(review(Posture::BarrierWait, &no_demand), Remediation::Cancel);
+        assert_eq!(
+            review(Posture::BarrierWait, &no_demand),
+            Remediation::Cancel
+        );
         // TTL overdue parks; barrier overdue opens — same word, different
         // posture: the axis the word deliberately does not encode.
-        let overdue = Word { progress: false, ..base };
+        let overdue = Word {
+            progress: false,
+            ..base
+        };
         assert_eq!(review(Posture::Waiting, &overdue), Remediation::Park);
-        assert_eq!(review(Posture::BarrierWait, &overdue), Remediation::OpenBarrier);
+        assert_eq!(
+            review(Posture::BarrierWait, &overdue),
+            Remediation::OpenBarrier
+        );
         // Correctness bits alone (verified/horizon low) never kill at M1b —
         // censused, not executed. The batch deadline is a report bound.
-        let unverified = Word { verified: false, horizon: false, budget: false, ..base };
+        let unverified = Word {
+            verified: false,
+            horizon: false,
+            budget: false,
+            ..base
+        };
         assert_eq!(review(Posture::Live, &unverified), Remediation::Healthy);
         assert_eq!(review(Posture::Waiting, &unverified), Remediation::Healthy);
     }
 
     #[test]
     fn census_keys_are_posture_tagged_bitstrings() {
-        let w = Word { progress: true, budget: true, verified: false, demand: true, capacity: true, horizon: true };
+        let w = Word {
+            progress: true,
+            budget: true,
+            verified: false,
+            demand: true,
+            capacity: true,
+            horizon: true,
+        };
         assert_eq!(w.bits(), "110111");
         assert_eq!(census_key(Posture::Live, &w), "L:110111");
         assert_eq!(census_key(Posture::BarrierWait, &w), "B:110111");

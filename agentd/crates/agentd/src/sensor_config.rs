@@ -29,13 +29,16 @@ pub fn is_valid_profile(p: &str) -> bool {
 /// "smoker". agentd only READS this at startup to seed the live profile; the gateway
 /// owns the write, so there's a single toggle path.
 pub fn load_profile(path: &Path) -> String {
-    let Some(v) = std::fs::read_to_string(path).ok()
+    let Some(v) = std::fs::read_to_string(path)
+        .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
     else {
         return "standard".into();
     };
     if let Some(p) = v.get("profile").and_then(|p| p.as_str()) {
-        if is_valid_profile(p) { return p.to_string(); }
+        if is_valid_profile(p) {
+            return p.to_string();
+        }
     }
     // Legacy migration: the boolean first cut.
     if v.get("smoker_mode").and_then(|b| b.as_bool()) == Some(true) {
@@ -50,12 +53,16 @@ mod tests {
 
     #[test]
     fn missing_file_defaults_standard() {
-        assert_eq!(load_profile(Path::new("/nonexistent/apexos-sensor-xyz.json")), "standard");
+        assert_eq!(
+            load_profile(Path::new("/nonexistent/apexos-sensor-xyz.json")),
+            "standard"
+        );
     }
 
     #[test]
     fn reads_profile_and_validates() {
-        let path = std::env::temp_dir().join(format!("apexos-prof-test-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("apexos-prof-test-{}.json", std::process::id()));
         for p in SENSOR_PROFILES {
             std::fs::write(&path, format!(r#"{{"profile":"{p}"}}"#)).unwrap();
             assert_eq!(load_profile(&path), p);
@@ -70,7 +77,8 @@ mod tests {
 
     #[test]
     fn migrates_legacy_smoker_mode_bool() {
-        let path = std::env::temp_dir().join(format!("apexos-prof-legacy-{}.json", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("apexos-prof-legacy-{}.json", std::process::id()));
         std::fs::write(&path, r#"{"smoker_mode":true}"#).unwrap();
         assert_eq!(load_profile(&path), "smoker");
         std::fs::write(&path, r#"{"smoker_mode":false}"#).unwrap();

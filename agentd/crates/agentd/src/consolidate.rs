@@ -32,11 +32,11 @@ const MAX_TRANSCRIPT_CHARS: usize = 48_000;
 /// Consolidate session `id` into Cerebro. Returns the JSON the HTTP handler relays:
 /// `{ok:true, session_id, agent_id, summary, discoveries}` or `{ok:false, error}`.
 pub async fn run(
-    provider:     Arc<dyn Provider>,
-    proxy:        &ToolProxy,
+    provider: Arc<dyn Provider>,
+    proxy: &ToolProxy,
     sessions_dir: &Path,
-    bindings:     &SessionBindings,
-    id:           u64,
+    bindings: &SessionBindings,
+    id: u64,
 ) -> Value {
     let jsonl = match tokio::fs::read_to_string(sessions_dir.join(format!("{id}.jsonl"))).await {
         Ok(t) if !t.trim().is_empty() => t,
@@ -44,7 +44,10 @@ pub async fn run(
     };
 
     // Reuse the gateway's transcript renderer, then bound its size.
-    let transcript = truncate_middle(&apexos_gateway::render_session_markdown(id, &jsonl), MAX_TRANSCRIPT_CHARS);
+    let transcript = truncate_middle(
+        &apexos_gateway::render_session_markdown(id, &jsonl),
+        MAX_TRANSCRIPT_CHARS,
+    );
 
     let history = [Message::User {
         content: vec![ContentBlock::Text {
@@ -52,7 +55,7 @@ pub async fn run(
         }],
     }];
     let raw = match collect(&provider, &history, SYSTEM).await {
-        Ok(t)  => t,
+        Ok(t) => t,
         Err(e) => return json!({ "ok": false, "error": format!("summarization failed: {e}") }),
     };
 
@@ -86,8 +89,10 @@ pub async fn run(
             "summary":     summary,
             "discoveries": discoveries,
         }),
-        Ok(out) => json!({ "ok": false, "error": format!("session_save rejected: {}", out.content) }),
-        Err(e)  => json!({ "ok": false, "error": format!("session_save failed: {e}") }),
+        Ok(out) => {
+            json!({ "ok": false, "error": format!("session_save rejected: {}", out.content) })
+        }
+        Err(e) => json!({ "ok": false, "error": format!("session_save failed: {e}") }),
     }
 }
 
@@ -96,18 +101,24 @@ pub async fn run(
 /// LLM work owned by this worker seam, so the system prompt is a parameter.
 pub(crate) async fn collect(
     provider: &Arc<dyn Provider>,
-    history:  &[Message],
-    system:   &str,
+    history: &[Message],
+    system: &str,
 ) -> Result<String, String> {
-    let mut stream = provider.messages_stream(history, &[], Some(system)).await.map_err(|e| e.to_string())?;
+    let mut stream = provider
+        .messages_stream(history, &[], Some(system))
+        .await
+        .map_err(|e| e.to_string())?;
     let mut text = String::new();
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(Chunk::TextDelta(t)) => text.push_str(&t),
-            Ok(Chunk::TextBlock(t)) => { text = t; break; }
-            Ok(Chunk::Done)         => break,
-            Err(e)                  => return Err(e.to_string()),
-            _                       => {}
+            Ok(Chunk::TextBlock(t)) => {
+                text = t;
+                break;
+            }
+            Ok(Chunk::Done) => break,
+            Err(e) => return Err(e.to_string()),
+            _ => {}
         }
     }
     Ok(text)
@@ -134,11 +145,14 @@ fn parse_summary(raw: &str) -> (String, Vec<String>) {
     if let Some(slice) = extract_json_object(raw) {
         if let Ok(v) = serde_json::from_str::<Value>(&slice) {
             let summary = v["summary"].as_str().unwrap_or("").trim().to_string();
-            let discoveries = v["key_discoveries"].as_array()
-                .map(|a| a.iter()
-                    .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
-                    .filter(|s| !s.is_empty())
-                    .collect())
+            let discoveries = v["key_discoveries"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
                 .unwrap_or_default();
             return (summary, discoveries);
         }
@@ -159,7 +173,8 @@ mod tests {
 
     #[test]
     fn parse_summary_extracts_fenced_json() {
-        let raw = "```json\n{\"summary\": \"built X\", \"key_discoveries\": [\"a\", \" \", \"b\"]}\n```";
+        let raw =
+            "```json\n{\"summary\": \"built X\", \"key_discoveries\": [\"a\", \" \", \"b\"]}\n```";
         let (s, d) = parse_summary(raw);
         assert_eq!(s, "built X");
         assert_eq!(d, vec!["a".to_string(), "b".to_string()], "blanks dropped");

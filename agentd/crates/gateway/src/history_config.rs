@@ -29,7 +29,10 @@ pub fn persist(cfg: &HistoryConfig) -> bool {
         Ok(s) => match std::fs::write(config_path(), s) {
             Ok(()) => true,
             Err(e) => {
-                eprintln!("[gateway] persist history config to {} failed: {e}", config_path());
+                eprintln!(
+                    "[gateway] persist history config to {} failed: {e}",
+                    config_path()
+                );
                 false
             }
         },
@@ -41,7 +44,11 @@ pub fn persist(cfg: &HistoryConfig) -> bool {
 /// else floors at 10k — a fat-fingered tiny budget would shred every session's
 /// window to the one-turn minimum on the next prompt.
 pub fn sanitize_budget(raw: u64) -> usize {
-    if raw == 0 { 0 } else { (raw as usize).max(10_000) }
+    if raw == 0 {
+        0
+    } else {
+        (raw as usize).max(10_000)
+    }
 }
 
 /// Pure boot resolution: the persisted choice wins over the env seed.
@@ -66,7 +73,10 @@ mod tests {
     #[test]
     fn boot_resolution_file_wins_else_env() {
         assert_eq!(resolve_boot(120_000, None), 120_000);
-        assert_eq!(resolve_boot(120_000, Some(&HistoryConfig { budget: 400_000 })), 400_000);
+        assert_eq!(
+            resolve_boot(120_000, Some(&HistoryConfig { budget: 400_000 })),
+            400_000
+        );
         assert_eq!(resolve_boot(120_000, Some(&HistoryConfig { budget: 0 })), 0);
     }
 }

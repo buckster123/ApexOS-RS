@@ -16,14 +16,14 @@ use crate::{storage::SqliteStore, types::MemoryId};
 /// fastembed is initialized lazily; if the model cannot be loaded (no net on first
 /// run, ONNX runtime error), embedder stays None and FTS5 is the sole search path.
 pub struct VectorStore {
-    conn:              Arc<Mutex<rusqlite::Connection>>,
-    embedder:          Option<Arc<fastembed::TextEmbedding>>,
+    conn: Arc<Mutex<rusqlite::Connection>>,
+    embedder: Option<Arc<fastembed::TextEmbedding>>,
     pub vec_available: bool,
 }
 
 impl VectorStore {
     pub async fn new(sqlite: &SqliteStore, embed_model: &str) -> Result<Self> {
-        let conn         = sqlite.shared_conn();
+        let conn = sqlite.shared_conn();
         let vec_available = sqlite.vec_available;
 
         // Initialize fastembed unless embed_model is empty (skipped in tests).
@@ -31,9 +31,7 @@ impl VectorStore {
             None
         } else {
             let model_str = embed_model.to_string();
-            match tokio::task::spawn_blocking(move || {
-                init_fastembed(&model_str)
-            }).await {
+            match tokio::task::spawn_blocking(move || init_fastembed(&model_str)).await {
                 Ok(Ok(model)) => {
                     tracing::info!("fastembed model loaded: {embed_model}");
                     Some(Arc::new(model))
@@ -49,7 +47,11 @@ impl VectorStore {
             }
         };
 
-        Ok(Self { conn, embedder, vec_available })
+        Ok(Self {
+            conn,
+            embedder,
+            vec_available,
+        })
     }
 
     /// Embed content and persist the vector.
@@ -63,11 +65,13 @@ impl VectorStore {
         };
 
         let content_owned = content.to_string();
-        let embedder_arc  = embedder.clone();
+        let embedder_arc = embedder.clone();
         let embedding: Vec<f32> = tokio::task::spawn_blocking(move || {
-            embedder_arc.embed(vec![content_owned], None)
+            embedder_arc
+                .embed(vec![content_owned], None)
                 .map(|mut v| v.remove(0))
-        }).await??;
+        })
+        .await??;
 
         let blob = vec_to_blob(&embedding);
         let conn = self.conn.lock().await;
@@ -111,12 +115,12 @@ impl VectorStore {
     /// Persist (or replace) a memory's CLIP image embedding + source path.
     pub async fn store_vision_embedding(
         &self,
-        memory_id:  &MemoryId,
-        embedding:  &[f32],
+        memory_id: &MemoryId,
+        embedding: &[f32],
         image_path: Option<&str>,
     ) -> Result<()> {
         let blob = vec_to_blob(embedding);
-        let now  = chrono::Utc::now().to_rfc3339();
+        let now = chrono::Utc::now().to_rfc3339();
         let path = image_path.map(|s| s.to_string());
         let conn = self.conn.lock().await;
         conn.execute(
@@ -137,10 +141,11 @@ impl VectorStore {
         k: usize,
     ) -> Result<Vec<(MemoryId, f32, Option<String>)>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare("SELECT memory_id, embedding, image_path FROM vision_embeddings")?;
+        let mut stmt =
+            conn.prepare("SELECT memory_id, embedding, image_path FROM vision_embeddings")?;
         let rows = stmt.query_map([], |row| {
-            let id:   String      = row.get(0)?;
-            let blob: Vec<u8>     = row.get(1)?;
+            let id: String = row.get(0)?;
+            let blob: Vec<u8> = row.get(1)?;
             let path: Option<String> = row.get(2)?;
             Ok((id, blob, path))
         })?;
@@ -164,12 +169,14 @@ impl VectorStore {
         &self,
         query: &str,
         k: usize,
-        scope_sql:    &str,
+        scope_sql: &str,
         scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32)>> {
         if self.vec_available {
             if let Some(ref embedder) = self.embedder {
-                let results = self.vec_search(query, k, scope_sql, scope_params, embedder.clone()).await?;
+                let results = self
+                    .vec_search(query, k, scope_sql, scope_params, embedder.clone())
+                    .await?;
                 if !results.is_empty() {
                     return Ok(results);
                 }
@@ -188,9 +195,9 @@ impl VectorStore {
         &self,
         query: &str,
         k: usize,
-        scope_sql:    &str,
+        scope_sql: &str,
         scope_params: &[String],
-        query_vec:    Option<&[f32]>,
+        query_vec: Option<&[f32]>,
     ) -> Result<Vec<(MemoryId, f32)>> {
         if self.vec_available {
             if let Some(qv) = query_vec {
@@ -210,8 +217,12 @@ impl VectorStore {
         self.embedder.clone()
     }
 
-    pub fn is_vec_available(&self) -> bool { self.vec_available }
-    pub fn is_embedder_loaded(&self) -> bool { self.embedder.is_some() }
+    pub fn is_vec_available(&self) -> bool {
+        self.vec_available
+    }
+    pub fn is_embedder_loaded(&self) -> bool {
+        self.embedder.is_some()
+    }
 
     // -----------------------------------------------------------------------
     // Private helpers
@@ -219,17 +230,19 @@ impl VectorStore {
 
     async fn vec_search(
         &self,
-        query:        &str,
-        k:            usize,
-        scope_sql:    &str,
+        query: &str,
+        k: usize,
+        scope_sql: &str,
         scope_params: &[String],
-        embedder:     Arc<fastembed::TextEmbedding>,
+        embedder: Arc<fastembed::TextEmbedding>,
     ) -> Result<Vec<(MemoryId, f32)>> {
         let q = query.to_string();
         let query_vec: Vec<f32> = tokio::task::spawn_blocking(move || {
             embedder.embed(vec![q], None).map(|mut v| v.remove(0))
-        }).await??;
-        self.vec_search_blob(&query_vec, k, scope_sql, scope_params).await
+        })
+        .await??;
+        self.vec_search_blob(&query_vec, k, scope_sql, scope_params)
+            .await
     }
 
     /// The vec0 KNN body, given an already-computed query vector — shared by
@@ -237,14 +250,14 @@ impl VectorStore {
     /// lock-free, CB-019).
     async fn vec_search_blob(
         &self,
-        query_vec:    &[f32],
-        k:            usize,
-        scope_sql:    &str,
+        query_vec: &[f32],
+        k: usize,
+        scope_sql: &str,
         scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32)>> {
-        let query_blob  = vec_to_blob(query_vec);
-        let candidates  = (k * 5) as i64;
-        let k_i64       = k as i64;
+        let query_blob = vec_to_blob(query_vec);
+        let candidates = (k * 5) as i64;
+        let k_i64 = k as i64;
 
         // Over-fetch from vec0, then apply scope + deleted filter in outer query.
         // vec0 distance is cosine distance [0, 1]; similarity = 1 - distance.
@@ -259,7 +272,9 @@ impl VectorStore {
 
         let conn = self.conn.lock().await;
         let mut dyn_params: Vec<&dyn rusqlite::ToSql> = vec![&query_blob, &candidates];
-        for s in scope_params { dyn_params.push(s); }
+        for s in scope_params {
+            dyn_params.push(s);
+        }
         dyn_params.push(&k_i64);
 
         let mut stmt = conn.prepare(&sql)?;
@@ -277,9 +292,9 @@ impl VectorStore {
 
     async fn fts5_search(
         &self,
-        query:        &str,
-        k:            usize,
-        scope_sql:    &str,
+        query: &str,
+        k: usize,
+        scope_sql: &str,
         scope_params: &[String],
     ) -> Result<Vec<(MemoryId, f32)>> {
         // Quote each token individually — FTS5 treats "word1" "word2" as implicit
@@ -290,7 +305,11 @@ impl VectorStore {
             .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
             .collect::<Vec<_>>()
             .join(" ");
-        let safe_query = if safe_query.is_empty() { return Ok(Vec::new()); } else { safe_query };
+        let safe_query = if safe_query.is_empty() {
+            return Ok(Vec::new());
+        } else {
+            safe_query
+        };
         let k_i64 = k as i64;
 
         // CB-014: surface FTS5's bm25() rank instead of a flat 0.5, so keyword
@@ -307,7 +326,9 @@ impl VectorStore {
 
         let conn = self.conn.lock().await;
         let mut all_params: Vec<&dyn rusqlite::ToSql> = vec![&safe_query];
-        for s in scope_params { all_params.push(s); }
+        for s in scope_params {
+            all_params.push(s);
+        }
         all_params.push(&k_i64);
 
         let mut stmt = conn.prepare(&sql)?;
@@ -350,8 +371,8 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let (mut dot, mut na, mut nb) = (0.0f32, 0.0f32, 0.0f32);
     for i in 0..a.len() {
         dot += a[i] * b[i];
-        na  += a[i] * a[i];
-        nb  += b[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
     }
     if na == 0.0 || nb == 0.0 {
         return 0.0;
@@ -369,9 +390,9 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 /// SELECT yields no rowid). Caller holds the connection lock, so the pair is
 /// effectively atomic against other writers.
 fn upsert_memory_vector(
-    conn:      &rusqlite::Connection,
+    conn: &rusqlite::Connection,
     memory_id: &MemoryId,
-    blob:      &[u8],
+    blob: &[u8],
 ) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM memory_vectors WHERE rowid IN \
@@ -427,22 +448,35 @@ mod tests {
     #[tokio::test]
     async fn reembedding_an_existing_memory_succeeds() {
         let (sqlite, vector, _dir) = fresh_store().await;
-        assert!(vector.vec_available, "vec0 must be available for this regression test");
+        assert!(
+            vector.vec_available,
+            "vec0 must be available for this regression test"
+        );
 
         let node = MemoryNode::new("a thermal frame caption", MemoryType::Episodic);
         sqlite.insert_memory(&node).await.unwrap();
 
-        vector.store_raw_embedding(&node.id, &vec![0.1f32; 384]).await
+        vector
+            .store_raw_embedding(&node.id, &vec![0.1f32; 384])
+            .await
             .expect("first embed");
         // The bug: this second write hit `UNIQUE constraint failed on memory_vectors`.
-        vector.store_raw_embedding(&node.id, &vec![0.9f32; 384]).await
+        vector
+            .store_raw_embedding(&node.id, &vec![0.9f32; 384])
+            .await
             .expect("re-embed of the same memory must succeed");
     }
 
     #[test]
     fn cosine_basics() {
-        assert!((cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6, "identical → 1");
-        assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6, "orthogonal → 0");
+        assert!(
+            (cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6,
+            "identical → 1"
+        );
+        assert!(
+            cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6,
+            "orthogonal → 0"
+        );
         assert_eq!(cosine(&[1.0], &[1.0, 2.0]), 0.0, "length mismatch → 0");
         assert_eq!(cosine(&[], &[]), 0.0, "empty → 0");
         assert_eq!(cosine(&[0.0, 0.0], &[1.0, 1.0]), 0.0, "zero vector → 0");
@@ -459,20 +493,43 @@ mod tests {
         sqlite.insert_memory(&a).await.unwrap();
         sqlite.insert_memory(&b).await.unwrap();
 
-        vector.store_vision_embedding(&a.id, &[1.0, 0.0, 0.0, 0.0], Some("imgs/a.png")).await.unwrap();
-        vector.store_vision_embedding(&b.id, &[0.0, 1.0, 0.0, 0.0], None).await.unwrap();
+        vector
+            .store_vision_embedding(&a.id, &[1.0, 0.0, 0.0, 0.0], Some("imgs/a.png"))
+            .await
+            .unwrap();
+        vector
+            .store_vision_embedding(&b.id, &[0.0, 1.0, 0.0, 0.0], None)
+            .await
+            .unwrap();
 
         // A query closest to `a`.
-        let hits = vector.vision_search(&[0.9, 0.1, 0.0, 0.0], 5).await.unwrap();
+        let hits = vector
+            .vision_search(&[0.9, 0.1, 0.0, 0.0], 5)
+            .await
+            .unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].0, a.id, "nearest vector ranks first");
-        assert_eq!(hits[0].2.as_deref(), Some("imgs/a.png"), "image_path returned");
+        assert_eq!(
+            hits[0].2.as_deref(),
+            Some("imgs/a.png"),
+            "image_path returned"
+        );
         assert!(hits[0].1 > hits[1].1, "cosine descending");
 
         // ON CONFLICT replaces the vector + path in place (no error).
-        vector.store_vision_embedding(&a.id, &[0.0, 0.0, 1.0, 0.0], Some("imgs/a2.png")).await.unwrap();
-        let hits2 = vector.vision_search(&[0.0, 0.0, 1.0, 0.0], 1).await.unwrap();
+        vector
+            .store_vision_embedding(&a.id, &[0.0, 0.0, 1.0, 0.0], Some("imgs/a2.png"))
+            .await
+            .unwrap();
+        let hits2 = vector
+            .vision_search(&[0.0, 0.0, 1.0, 0.0], 1)
+            .await
+            .unwrap();
         assert_eq!(hits2[0].0, a.id);
-        assert_eq!(hits2[0].2.as_deref(), Some("imgs/a2.png"), "path updated on conflict");
+        assert_eq!(
+            hits2[0].2.as_deref(),
+            Some("imgs/a2.png"),
+            "path updated on conflict"
+        );
     }
 }

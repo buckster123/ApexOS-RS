@@ -1,13 +1,22 @@
 /target
 *.swp
+*.log
 .DS_Store
+
+# Local runtime event logs & scratch notes (never commit)
+/events/
+/notes/
+
+# Local AI assistant permissions & state (never commit)
+.claude/*.local.json
 
 # Very-future side projects parked in-tree (not part of the RS distro build)
 /docs/rust-ai-3d-hud-skill/
 /world/
 
 # Local Cargo overrides (e.g. enterprise paths → private EE)
-.cargo/config.toml
+.cargo/config.toml*
+!.cargo/config.enterprise.toml.example
 
-# local embedding model cache (never commit)
+# Local embedding model cache (never commit)
 .fastembed_cache/

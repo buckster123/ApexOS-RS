@@ -36,14 +36,18 @@ const DEFAULT_DIGEST_MAX: usize = 5;
 /// Whether the digest push is enabled (`COLONY_DREAM_DIGEST`, default on).
 pub fn digest_enabled() -> bool {
     match std::env::var("COLONY_DREAM_DIGEST") {
-        Ok(v) => !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off" | "no"),
+        Ok(v) => !matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
         Err(_) => true,
     }
 }
 
 /// Items per nightly digest (`COLONY_DREAM_DIGEST_MAX`, default 5, 0 = disabled).
 pub fn digest_max() -> usize {
-    std::env::var("COLONY_DREAM_DIGEST_MAX").ok()
+    std::env::var("COLONY_DREAM_DIGEST_MAX")
+        .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(DEFAULT_DIGEST_MAX)
 }
@@ -65,7 +69,9 @@ fn digest_excluded(tags: &[&str]) -> bool {
 /// federated imports (the echo-guard) and the node's own dream journal. Input
 /// order (salience DESC) is preserved; the caller caps the combined list. Pure.
 pub fn digest_candidates(exported: &Value, since: &str) -> Vec<String> {
-    let Some(arr) = exported.as_array() else { return Vec::new() };
+    let Some(arr) = exported.as_array() else {
+        return Vec::new();
+    };
     arr.iter()
         .filter_map(|m| {
             let id = m["id"].as_str()?;
@@ -74,7 +80,8 @@ pub fn digest_candidates(exported: &Value, since: &str) -> Vec<String> {
             if created <= since {
                 return None;
             }
-            let tags: Vec<&str> = m["tags"].as_array()
+            let tags: Vec<&str> = m["tags"]
+                .as_array()
                 .map(|a| a.iter().filter_map(|t| t.as_str()).collect())
                 .unwrap_or_default();
             if digest_excluded(&tags) {
@@ -119,8 +126,11 @@ pub async fn push_dream_digest(proxy: &ToolProxy, agent_id: &str, dream_started_
                     }
                 }
             }
-            Ok(out) => eprintln!("[dream-digest] export_memories({mtype}) not ok: {:?}", out.content),
-            Err(e)  => eprintln!("[dream-digest] export_memories({mtype}) error: {e}"),
+            Ok(out) => eprintln!(
+                "[dream-digest] export_memories({mtype}) not ok: {:?}",
+                out.content
+            ),
+            Err(e) => eprintln!("[dream-digest] export_memories({mtype}) error: {e}"),
         }
     }
     if ids.is_empty() {
@@ -130,25 +140,39 @@ pub async fn push_dream_digest(proxy: &ToolProxy, agent_id: &str, dream_started_
 
     let peers = apexos_plugins::list_peer_ids().await;
     if peers.is_empty() {
-        eprintln!("[dream-digest] {} item(s) but no registered peers", ids.len());
+        eprintln!(
+            "[dream-digest] {} item(s) but no registered peers",
+            ids.len()
+        );
         return;
     }
 
     let date = &dream_started_at[..dream_started_at.len().min(10)];
     let note = format!("from this node's nightly consolidation ({date})");
-    let tag  = vec!["dream-digest".to_string()];
+    let tag = vec!["dream-digest".to_string()];
     let (mut sent, mut failed) = (0usize, 0usize);
     for peer in &peers {
         for id in &ids {
             let out = apexos_plugins::mesh_memory_send(
-                proxy, Some(peer), agent_id, id, Some(&note), &tag,
-            ).await;
-            if out.ok { sent += 1 } else { failed += 1 }
+                proxy,
+                Some(peer),
+                agent_id,
+                id,
+                Some(&note),
+                &tag,
+            )
+            .await;
+            if out.ok {
+                sent += 1
+            } else {
+                failed += 1
+            }
         }
     }
     eprintln!(
         "[dream-digest] shared {} item(s) with {} peer(s) ({sent} sent, {failed} failed)",
-        ids.len(), peers.len(),
+        ids.len(),
+        peers.len(),
     );
 }
 
@@ -166,11 +190,23 @@ mod tests {
         let since = "2026-07-02T03:00:00+00:00";
         let exported = json!([
             mem("mem_new_schema", "2026-07-02T03:05:00+00:00", &["schema"]),
-            mem("mem_old",        "2026-07-01T22:00:00+00:00", &["schema"]),        // before window
-            mem("mem_import",     "2026-07-02T03:06:00+00:00", &["colony", "from:apex1"]), // echo-guard
-            mem("mem_redigest",   "2026-07-02T03:07:00+00:00", &["dream-digest"]),  // echo-guard
-            mem("mem_journal",    "2026-07-02T03:09:00+00:00", &["dream-journal"]), // personal, never broadcast
-            mem("mem_fresh",      "2026-07-02T03:08:00+00:00", &["sensors"]),
+            mem("mem_old", "2026-07-01T22:00:00+00:00", &["schema"]), // before window
+            mem(
+                "mem_import",
+                "2026-07-02T03:06:00+00:00",
+                &["colony", "from:apex1"]
+            ), // echo-guard
+            mem(
+                "mem_redigest",
+                "2026-07-02T03:07:00+00:00",
+                &["dream-digest"]
+            ), // echo-guard
+            mem(
+                "mem_journal",
+                "2026-07-02T03:09:00+00:00",
+                &["dream-journal"]
+            ), // personal, never broadcast
+            mem("mem_fresh", "2026-07-02T03:08:00+00:00", &["sensors"]),
         ]);
         assert_eq!(
             digest_candidates(&exported, since),

@@ -118,7 +118,9 @@ impl AgentdToolGate {
         let mode = match url {
             Some(url) if !url.is_empty() => GateMode::Http {
                 url,
-                token: std::env::var("EE_AGENTD_TOKEN").ok().filter(|s| !s.is_empty()),
+                token: std::env::var("EE_AGENTD_TOKEN")
+                    .ok()
+                    .filter(|s| !s.is_empty()),
             },
             _ => GateMode::Local,
         };
@@ -268,9 +270,7 @@ fn evaluate_http(
         builder = builder.bearer_auth(t);
     }
 
-    let resp = builder
-        .send()
-        .map_err(|e| GateError::Http(e.to_string()))?;
+    let resp = builder.send().map_err(|e| GateError::Http(e.to_string()))?;
 
     if !resp.status().is_success() {
         return Err(GateError::Http(format!(
@@ -311,12 +311,14 @@ fn evaluate_http(
                     }),
                 },
                 "workspace" => DispatchVerdict::Workspace {
-                    confined_path: confined.or_else(|| {
-                        inner
-                            .get("confined_path")
-                            .and_then(|v| v.as_str())
-                            .map(PathBuf::from)
-                    }).unwrap_or_else(|| PathBuf::from(".")),
+                    confined_path: confined
+                        .or_else(|| {
+                            inner
+                                .get("confined_path")
+                                .and_then(|v| v.as_str())
+                                .map(PathBuf::from)
+                        })
+                        .unwrap_or_else(|| PathBuf::from(".")),
                 },
                 "ask" => DispatchVerdict::Ask {
                     reason: inner

@@ -9,8 +9,12 @@ use crate::config::{FSRS_INITIAL_DIFFICULTY, FSRS_MAX_STABILITY, FSRS_MIN_STABIL
 /// Matches Python `retrievability(elapsed_days, stability)` exactly.
 /// `elapsed_days` = 0 → returns 1.0. `stability` ≤ 0 → returns 0.0.
 pub fn retrievability(elapsed_days: f32, stability: f32) -> f32 {
-    if stability <= 0.0 { return 0.0; }
-    if elapsed_days <= 0.0 { return 1.0; }
+    if stability <= 0.0 {
+        return 0.0;
+    }
+    if elapsed_days <= 0.0 {
+        return 1.0;
+    }
     (1.0 + elapsed_days / (9.0 * stability)).powi(-1)
 }
 
@@ -26,9 +30,8 @@ pub fn retrievability(elapsed_days: f32, stability: f32) -> f32 {
 ///
 /// Matches Python `update_stability_on_recall(stability, difficulty, current_retrievability)`.
 pub fn update_stability_on_recall(stability: f32, difficulty: f32, current_r: f32) -> f32 {
-    let s_inc = (11.0 - difficulty).exp()
-        * stability.powf(-0.2)
-        * ((1.0 - current_r) * 9.0).exp_m1(); // exp(x) - 1, avoids cancellation near 0
+    let s_inc =
+        (11.0 - difficulty).exp() * stability.powf(-0.2) * ((1.0 - current_r) * 9.0).exp_m1(); // exp(x) - 1, avoids cancellation near 0
     let new_s = stability * (1.0 + s_inc);
     new_s.clamp(FSRS_MIN_STABILITY, FSRS_MAX_STABILITY)
 }

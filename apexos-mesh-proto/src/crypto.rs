@@ -269,7 +269,11 @@ impl ReplayTable {
         let Some((id, w)) = decode_replay_slot(bytes) else {
             return false;
         };
-        if self.slots.iter().any(|s| matches!(s, Some((n, _)) if *n == id)) {
+        if self
+            .slots
+            .iter()
+            .any(|s| matches!(s, Some((n, _)) if *n == id))
+        {
             return true;
         }
         if let Some(free) = self.slots.iter_mut().find(|s| s.is_none()) {
@@ -304,10 +308,8 @@ pub fn decode_replay_slot(bytes: &[u8]) -> Option<(u16, ReplayWindow)> {
 ///
 /// `Ok(None)` is first boot (no record). `Err` is a torn/unreadable store
 /// and **must not** be treated as zero (SA-1).
-pub fn reserve_from_stored(
-    stored: Result<Option<u64>, ()>,
-    step: u64,
-) -> Result<(u64, u64), ()> {
+#[allow(clippy::result_unit_err)]
+pub fn reserve_from_stored(stored: Result<Option<u64>, ()>, step: u64) -> Result<(u64, u64), ()> {
     match stored {
         Err(()) => Err(()),
         Ok(None) => Ok((0, step)),

@@ -1,12 +1,12 @@
 //! Finding 2: owner-claim login + role-split REST.
 use apexos_core::{Bus, Event, SessionId, SystemState};
-static IDENTITIES_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static IDENTITIES_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 use apexos_gateway::{router, GatewayState};
 use apexos_plugins::VastState;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, atomic::AtomicU64};
+use std::sync::{atomic::AtomicU64, Arc};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -19,62 +19,73 @@ fn make_state(
 ) -> GatewayState {
     use apexos_plugins::{PolicyConfig, PolicyEngine};
     GatewayState {
-        bus:                  handle,
+        bus: handle,
         bcast,
-        api_key:              Arc::new(tokio::sync::RwLock::new(String::new())),
-        oai_keys:             Arc::new(tokio::sync::RwLock::new(apexos_agent::OaiKeyRing::default())),
-        model:                Arc::new(tokio::sync::RwLock::new("claude-opus-4-8".into())),
-        cache:                Arc::new(tokio::sync::RwLock::new(apexos_agent::CacheConfig::default())),
-        backend:              Arc::new(tokio::sync::RwLock::new("anthropic".into())),
-        oai_base_url:         Arc::new(tokio::sync::RwLock::new("http://localhost:11434/v1".into())),
-        policy_mode:          Arc::new(tokio::sync::RwLock::new("suggest".into())),
-        policy_set_tx:        tokio::sync::mpsc::channel(1).0,
-        ui_dir:               PathBuf::from("."),
-        events_dir:           PathBuf::from("."),
+        api_key: Arc::new(tokio::sync::RwLock::new(String::new())),
+        oai_keys: Arc::new(tokio::sync::RwLock::new(apexos_agent::OaiKeyRing::default())),
+        model: Arc::new(tokio::sync::RwLock::new("claude-opus-4-8".into())),
+        cache: Arc::new(tokio::sync::RwLock::new(
+            apexos_agent::CacheConfig::default(),
+        )),
+        backend: Arc::new(tokio::sync::RwLock::new("anthropic".into())),
+        oai_base_url: Arc::new(tokio::sync::RwLock::new("http://localhost:11434/v1".into())),
+        policy_mode: Arc::new(tokio::sync::RwLock::new("suggest".into())),
+        policy_set_tx: tokio::sync::mpsc::channel(1).0,
+        ui_dir: PathBuf::from("."),
+        events_dir: PathBuf::from("."),
         sessions_dir,
-        histories:            Arc::new(Mutex::new(HashMap::new())),
-        next_session_id:      Arc::new(AtomicU64::new(1)),
-        history_budget:       Arc::new(std::sync::atomic::AtomicUsize::new(120_000)),
+        histories: Arc::new(Mutex::new(HashMap::new())),
+        next_session_id: Arc::new(AtomicU64::new(1)),
+        history_budget: Arc::new(std::sync::atomic::AtomicUsize::new(120_000)),
         session_idle_gzip_days: Arc::new(std::sync::atomic::AtomicU32::new(0)),
-        session_never_delete:   Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        session_never_delete: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         mesh_bridge_token: std::sync::Arc::new(String::new()),
         mesh_link: apexos_gateway::mesh_link::MeshLink::new(),
-        sensor_bridge_token:  Arc::new(String::new()),
-        api_token:            Arc::new(api_token.to_string()),
-        soul_path:            PathBuf::from("."),
-        policy_arc:           Arc::new(tokio::sync::RwLock::new(PolicyEngine::new(PolicyConfig::default()))),
-        council_start_tx:     tokio::sync::mpsc::channel::<(SessionId, apexos_core::ActionId, serde_json::Value)>(1).0,
-        council_butt_in:      Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-        council_sessions:     Arc::new(tokio::sync::Mutex::new(Vec::new())),
-        council_next_id:      Arc::new(AtomicU64::new(1)),
-        peer_registry:        Arc::new(tokio::sync::RwLock::new(
-            apexos_gateway::PeerRegistry::load(std::path::Path::new("/dev/null"))
+        sensor_bridge_token: Arc::new(String::new()),
+        api_token: Arc::new(api_token.to_string()),
+        soul_path: PathBuf::from("."),
+        policy_arc: Arc::new(tokio::sync::RwLock::new(PolicyEngine::new(
+            PolicyConfig::default(),
+        ))),
+        council_start_tx: tokio::sync::mpsc::channel::<(
+            SessionId,
+            apexos_core::ActionId,
+            serde_json::Value,
+        )>(1)
+        .0,
+        council_butt_in: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+        council_sessions: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+        council_next_id: Arc::new(AtomicU64::new(1)),
+        peer_registry: Arc::new(tokio::sync::RwLock::new(
+            apexos_gateway::PeerRegistry::load(std::path::Path::new("/dev/null")),
         )),
-        liveness:             apexos_gateway::new_liveness_map(),
-        sensor_profile:       Arc::new(std::sync::RwLock::new("standard".into())),
-        sensor_config_path:   std::path::PathBuf::from("/dev/null"),
-        pairing:              Arc::new(std::sync::Mutex::new(None)),
-        redeem_flight:        Arc::new(std::sync::Mutex::new(None)),
-        node_id:              Arc::new("test-node".into()),
-        mesh_sessions:        Arc::new(std::sync::Mutex::new(HashMap::new())),
-        mesh_sessions_path:   PathBuf::from("."),
-        mesh_unread:          Arc::new(std::sync::Mutex::new(HashMap::new())),
-        mesh_unread_path:     PathBuf::from("."),
-        fed_stats:            Arc::new(std::sync::Mutex::new(HashMap::new())),
-        fed_stats_path:       PathBuf::from("."),
-        consolidate_tx:       tokio::sync::mpsc::channel(1).0,
-        session_retire_tx:    tokio::sync::mpsc::channel(1).0,
-        spawn_tx:             tokio::sync::mpsc::channel(1).0,
-        worker_mesh_tx:       tokio::sync::mpsc::channel(1).0,
+        liveness: apexos_gateway::new_liveness_map(),
+        sensor_profile: Arc::new(std::sync::RwLock::new("standard".into())),
+        sensor_config_path: std::path::PathBuf::from("/dev/null"),
+        pairing: Arc::new(std::sync::Mutex::new(None)),
+        redeem_flight: Arc::new(std::sync::Mutex::new(None)),
+        node_id: Arc::new("test-node".into()),
+        mesh_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        mesh_sessions_path: PathBuf::from("."),
+        mesh_unread: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        mesh_unread_path: PathBuf::from("."),
+        fed_stats: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        fed_stats_path: PathBuf::from("."),
+        consolidate_tx: tokio::sync::mpsc::channel(1).0,
+        session_retire_tx: tokio::sync::mpsc::channel(1).0,
+        spawn_tx: tokio::sync::mpsc::channel(1).0,
+        worker_mesh_tx: tokio::sync::mpsc::channel(1).0,
         mesh_workers_enabled: true,
-        mesh_memory_tx:       tokio::sync::mpsc::channel(1).0,
-        capabilities:         Arc::new(tokio::sync::RwLock::new(serde_json::Value::Null)),
-        vast_state:           VastState::new(),
-        session_bindings:     Arc::new(std::sync::Mutex::new(HashMap::new())),
-        persona_sessions:     Arc::new(std::sync::Mutex::new(HashMap::new())),
-        identities:           Arc::new(tokio::sync::RwLock::new(identities)),
-        pin_lockouts:         Arc::new(std::sync::Mutex::new(HashMap::new())),
-        sessions:             Arc::new(std::sync::Mutex::new(apexos_gateway::SessionStore::default())),
+        mesh_memory_tx: tokio::sync::mpsc::channel(1).0,
+        capabilities: Arc::new(tokio::sync::RwLock::new(serde_json::Value::Null)),
+        vast_state: VastState::new(),
+        session_bindings: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        persona_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        identities: Arc::new(tokio::sync::RwLock::new(identities)),
+        pin_lockouts: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        sessions: Arc::new(std::sync::Mutex::new(
+            apexos_gateway::SessionStore::default(),
+        )),
     }
 }
 
@@ -104,14 +115,21 @@ async fn boot(api_token: &str, identities: apexos_core::Identities) -> (String, 
     (format!("http://{addr}"), tmp)
 }
 
-async fn json_post(url: &str, token: Option<&str>, body: serde_json::Value) -> (u16, serde_json::Value) {
+async fn json_post(
+    url: &str,
+    token: Option<&str>,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
     let mut req = reqwest::Client::new().post(url).json(&body);
     if let Some(t) = token {
         req = req.bearer_auth(t);
     }
     let r = req.send().await.unwrap();
     let status = r.status().as_u16();
-    let v = r.json::<serde_json::Value>().await.unwrap_or(serde_json::Value::Null);
+    let v = r
+        .json::<serde_json::Value>()
+        .await
+        .unwrap_or(serde_json::Value::Null);
     (status, v)
 }
 
@@ -132,7 +150,7 @@ async fn unclaimed_login_is_refused_even_on_loopback() {
 
 #[tokio::test]
 async fn setup_then_owner_login_gets_privileged_run() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp_ids = std::env::temp_dir().join(format!("apex-ids-{}", std::process::id()));
     let id_path = tmp_ids.join("identities.toml");
     let _ = std::fs::create_dir_all(&tmp_ids);
@@ -184,7 +202,7 @@ async fn setup_then_owner_login_gets_privileged_run() {
 
 #[tokio::test]
 async fn guest_session_cannot_hit_run() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp_ids = std::env::temp_dir().join(format!("apex-ids-g-{}", std::process::id()));
     let id_path = tmp_ids.join("identities.toml");
     let _ = std::fs::create_dir_all(&tmp_ids);
@@ -243,7 +261,7 @@ async fn guest_session_cannot_hit_run() {
 
 #[tokio::test]
 async fn create_user_refuses_when_persist_blocked() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp_ids = std::env::temp_dir().join(format!("apex-ids-blk-{}", std::process::id()));
     let id_path = tmp_ids.join("identities.toml");
     let _ = std::fs::create_dir_all(&tmp_ids);
@@ -269,7 +287,7 @@ async fn create_user_refuses_when_persist_blocked() {
 
 #[tokio::test]
 async fn policy_mode_persists_before_ok() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp = std::env::temp_dir().join(format!(
         "apex-pol-{}-{}",
         std::process::id(),
@@ -280,7 +298,11 @@ async fn policy_mode_persists_before_ok() {
     ));
     let _ = std::fs::create_dir_all(&tmp);
     let pol = tmp.join("policy.toml");
-    std::fs::write(&pol, "mode = \"suggest\"\n\n[rules]\n\"read_file\" = \"allow\"\n").unwrap();
+    std::fs::write(
+        &pol,
+        "mode = \"suggest\"\n\n[rules]\n\"read_file\" = \"allow\"\n",
+    )
+    .unwrap();
     std::env::set_var("AGENTD_POLICY_TOML", pol.to_str().unwrap());
 
     let mut ids = apexos_core::Identities::default();
@@ -297,7 +319,10 @@ async fn policy_mode_persists_before_ok() {
     assert!(v["ok"].as_bool().unwrap(), "body: {v}");
     let on_disk = std::fs::read_to_string(&pol).unwrap();
     assert!(on_disk.contains("yolo"), "mode must hit disk: {on_disk}");
-    assert!(on_disk.contains("read_file"), "rules must survive: {on_disk}");
+    assert!(
+        on_disk.contains("read_file"),
+        "rules must survive: {on_disk}"
+    );
 
     std::fs::write(&pol, "not valid toml [[[").unwrap();
     let before = std::fs::read_to_string(&pol).unwrap();
@@ -308,7 +333,10 @@ async fn policy_mode_persists_before_ok() {
     )
     .await;
     assert_eq!(st, 200, "handler still 200 with ok:false: {v}");
-    assert!(!v["ok"].as_bool().unwrap(), "torn policy must not report success: {v}");
+    assert!(
+        !v["ok"].as_bool().unwrap(),
+        "torn policy must not report success: {v}"
+    );
     assert_eq!(std::fs::read_to_string(&pol).unwrap(), before);
 
     std::env::remove_var("AGENTD_POLICY_TOML");

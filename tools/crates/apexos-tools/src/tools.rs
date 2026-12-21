@@ -1,8 +1,8 @@
+use apexos_confine::{confine_beneath, Access, Beneath, Denied};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use apexos_confine::{confine_beneath, Access, Beneath, Denied};
 use std::process::Command;
 use std::time::Duration;
 
@@ -594,12 +594,7 @@ pub enum ToolClass {
 }
 
 /// Tools that need a real network (or loopback HTTP to the UI).
-pub const NET_TOOLS: &[&str] = &[
-    "http_fetch",
-    "screenshot_mirror",
-    "ui_query",
-    "notify",
-];
+pub const NET_TOOLS: &[&str] = &["http_fetch", "screenshot_mirror", "ui_query", "notify"];
 
 /// Tools that need camera / GPIO device nodes.
 pub const DEV_TOOLS: &[&str] = &[
@@ -660,7 +655,9 @@ pub fn call(name: &str, args: &Value) -> Value {
     // process-global AGENTD_WORKSPACE. The model can't widen this: the supervisor
     // overwrites any model-supplied `__workspace` before the call reaches here.
     let _ws = WorkspaceGuard::enter(
-        args.get("__workspace").and_then(Value::as_str).map(str::to_owned),
+        args.get("__workspace")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     );
     match name {
         "run_command" => run_command(args),
@@ -918,7 +915,11 @@ impl Drop for WorkspaceGuard {
 fn workspace_base() -> String {
     CALL_WORKSPACE
         .with(|c| c.borrow().clone())
-        .or_else(|| std::env::var("AGENTD_WORKSPACE").ok().filter(|s| !s.is_empty()))
+        .or_else(|| {
+            std::env::var("AGENTD_WORKSPACE")
+                .ok()
+                .filter(|s| !s.is_empty())
+        })
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string())
 }
 
@@ -976,11 +977,18 @@ fn read_roots() -> Vec<PathBuf> {
     // canonical log_dir (plugins inherit agentd's env); the literal fallback
     // matches the shipped systemd unit.
     roots.push(
-        PathBuf::from(std::env::var("AGENTD_LOG").unwrap_or_else(|_| "/var/lib/agentd/events".into()))
-            .join("agents"),
+        PathBuf::from(
+            std::env::var("AGENTD_LOG").unwrap_or_else(|_| "/var/lib/agentd/events".into()),
+        )
+        .join("agents"),
     );
     if let Ok(extra) = std::env::var("AGENTD_READ_ROOTS") {
-        roots.extend(extra.split(':').filter(|s| !s.is_empty()).map(PathBuf::from));
+        roots.extend(
+            extra
+                .split(':')
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+        );
     }
     roots
 }
@@ -1029,8 +1037,14 @@ fn denied_msg(d: Denied) -> String {
 fn confine(path: &str, write: bool) -> Result<PathBuf, String> {
     let resolved = resolve_path(path);
     let access = if write { Access::Write } else { Access::Read };
-    apexos_confine::confine_fs(&resolved, access, &workspace_root(), &read_roots(), is_secret_path)
-        .map_err(denied_msg)
+    apexos_confine::confine_fs(
+        &resolved,
+        access,
+        &workspace_root(),
+        &read_roots(),
+        is_secret_path,
+    )
+    .map_err(denied_msg)
 }
 
 /// Confine then return a root fd + relative path. The caller MUST use the
@@ -1077,7 +1091,10 @@ fn confine_git_repo(path: Option<&str>) -> Result<PathBuf, String> {
         Denied::Traversal => "path traversal (..) is not allowed".to_string(),
         Denied::Unresolvable(p) => format!("cannot resolve path {}", p.display()),
         Denied::OutsideRoots(p) => {
-            format!("{} is outside the git roots (workspace + AGENTD_GIT_ROOTS)", p.display())
+            format!(
+                "{} is outside the git roots (workspace + AGENTD_GIT_ROOTS)",
+                p.display()
+            )
         }
         _ => unreachable!("confine_to_roots only yields Traversal/Unresolvable/OutsideRoots"),
     })
@@ -1205,12 +1222,21 @@ fn git_repo_arg(args: &Value) -> Result<PathBuf, Value> {
 }
 
 fn git_status(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
-    run_git(&repo, vec!["status".into(), "--short".into(), "--branch".into()])
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    run_git(
+        &repo,
+        vec!["status".into(), "--short".into(), "--branch".into()],
+    )
 }
 
 fn git_diff(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let mut a = vec!["diff".into(), "--stat".into(), "--patch".into()];
     if args["staged"].as_bool().unwrap_or(false) {
         a.push("--staged".into());
@@ -1219,16 +1245,33 @@ fn git_diff(args: &Value) -> Value {
 }
 
 fn git_log(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let n = args["n"].as_u64().unwrap_or(10).clamp(1, 200).to_string();
-    run_git(&repo, vec!["log".into(), "--oneline".into(), "--decorate".into(), "-n".into(), n])
+    run_git(
+        &repo,
+        vec![
+            "log".into(),
+            "--oneline".into(),
+            "--decorate".into(),
+            "-n".into(),
+            n,
+        ],
+    )
 }
 
 fn git_branch(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     match args["name"].as_str().filter(|s| !s.is_empty()) {
         Some(name) => {
-            if let Err(e) = git_safe_arg("branch name", name) { return tool_error(e); }
+            if let Err(e) = git_safe_arg("branch name", name) {
+                return tool_error(e);
+            }
             run_git(&repo, vec!["branch".into(), name.to_string()])
         }
         None => run_git(&repo, vec!["branch".into(), "--all".into()]),
@@ -1236,22 +1279,34 @@ fn git_branch(args: &Value) -> Value {
 }
 
 fn git_init(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     run_git(&repo, vec!["init".into()])
 }
 
 fn git_commit(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let message = match args["message"].as_str() {
         Some(m) if !m.trim().is_empty() => m.to_string(),
         _ => return tool_error("message is required"),
     };
     let paths: Vec<String> = args["paths"]
         .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
         .unwrap_or_default();
     for p in &paths {
-        if let Err(e) = git_safe_arg("path", p) { return tool_error(e); }
+        if let Err(e) = git_safe_arg("path", p) {
+            return tool_error(e);
+        }
     }
     // Stage: explicit paths (after `--`), else everything.
     let mut add: Vec<String> = vec!["add".into()];
@@ -1271,39 +1326,63 @@ fn git_commit(args: &Value) -> Value {
     run_git(
         &repo,
         vec![
-            "-c".into(), format!("user.name={name}"),
-            "-c".into(), format!("user.email={email}"),
-            "commit".into(), "-m".into(), message,
+            "-c".into(),
+            format!("user.name={name}"),
+            "-c".into(),
+            format!("user.email={email}"),
+            "commit".into(),
+            "-m".into(),
+            message,
         ],
     )
 }
 
 fn git_push(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let remote = args["remote"].as_str().unwrap_or("origin").to_string();
-    if let Err(e) = git_safe_arg("remote", &remote) { return tool_error(e); }
+    if let Err(e) = git_safe_arg("remote", &remote) {
+        return tool_error(e);
+    }
     let mut a = vec!["push".into(), remote];
     if let Some(b) = args["branch"].as_str().filter(|s| !s.is_empty()) {
-        if let Err(e) = git_safe_arg("branch", b) { return tool_error(e); }
+        if let Err(e) = git_safe_arg("branch", b) {
+            return tool_error(e);
+        }
         a.push(b.to_string());
     }
     run_git(&repo, a)
 }
 
 fn git_checkout(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let r = match args["ref"].as_str().filter(|s| !s.is_empty()) {
         Some(r) => r,
         None => return tool_error("ref is required"),
     };
-    if let Err(e) = git_safe_arg("ref", r) { return tool_error(e); }
+    if let Err(e) = git_safe_arg("ref", r) {
+        return tool_error(e);
+    }
     run_git(&repo, vec!["checkout".into(), r.to_string()])
 }
 
 fn git_reset(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
-    let r = args["ref"].as_str().filter(|s| !s.is_empty()).unwrap_or("HEAD");
-    if let Err(e) = git_safe_arg("ref", r) { return tool_error(e); }
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let r = args["ref"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .unwrap_or("HEAD");
+    if let Err(e) = git_safe_arg("ref", r) {
+        return tool_error(e);
+    }
     let mut a = vec!["reset".into()];
     if args["hard"].as_bool().unwrap_or(false) {
         a.push("--hard".into());
@@ -1313,13 +1392,21 @@ fn git_reset(args: &Value) -> Value {
 }
 
 fn git_merge(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     let b = match args["branch"].as_str().filter(|s| !s.is_empty()) {
         Some(b) => b,
         None => return tool_error("branch is required"),
     };
-    if let Err(e) = git_safe_arg("branch", b) { return tool_error(e); }
-    run_git(&repo, vec!["merge".into(), "--no-edit".into(), b.to_string()])
+    if let Err(e) = git_safe_arg("branch", b) {
+        return tool_error(e);
+    }
+    run_git(
+        &repo,
+        vec!["merge".into(), "--no-edit".into(), b.to_string()],
+    )
 }
 
 /// A branch name as a single path segment for the default worktree dir
@@ -1329,7 +1416,13 @@ fn git_merge(args: &Value) -> Value {
 fn worktree_dir_name(branch: &str) -> String {
     branch
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect()
 }
 
@@ -1340,22 +1433,33 @@ fn worktree_dir_name(branch: &str) -> String {
 /// which is the honest failure — commits and branches survive in the repo
 /// either way.
 fn git_worktree(args: &Value) -> Value {
-    let repo = match git_repo_arg(args) { Ok(r) => r, Err(e) => return e };
+    let repo = match git_repo_arg(args) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
     match args["action"].as_str().unwrap_or("list") {
-        "list" => run_git(&repo, vec!["worktree".into(), "list".into(), "--porcelain".into()]),
+        "list" => run_git(
+            &repo,
+            vec!["worktree".into(), "list".into(), "--porcelain".into()],
+        ),
         "prune" => run_git(&repo, vec!["worktree".into(), "prune".into()]),
         "add" => {
             let branch = match args["branch"].as_str().filter(|s| !s.is_empty()) {
                 Some(b) => b,
                 None => return tool_error("branch is required for add"),
             };
-            if let Err(e) = git_safe_arg("branch", branch) { return tool_error(e); }
+            if let Err(e) = git_safe_arg("branch", branch) {
+                return tool_error(e);
+            }
             let target = args["worktree"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("code/.worktrees/{}", worktree_dir_name(branch)));
-            let dir = match confine(&target, true) { Ok(d) => d, Err(e) => return tool_error(e) };
+            let dir = match confine(&target, true) {
+                Ok(d) => d,
+                Err(e) => return tool_error(e),
+            };
             // Existing branch → check it out into the worktree; missing → fork
             // it from HEAD. -B (reset an existing branch) is deliberately not
             // reachable from here.
@@ -1363,7 +1467,12 @@ fn git_worktree(args: &Value) -> Value {
             let refq = format!("refs/heads/{branch}");
             let (_, _, exists) = git_capture(
                 &repo,
-                &["rev-parse".into(), "--verify".into(), "--quiet".into(), refq],
+                &[
+                    "rev-parse".into(),
+                    "--verify".into(),
+                    "--quiet".into(),
+                    refq,
+                ],
             );
             let dir_s = dir.to_string_lossy().into_owned();
             let mut a: Vec<String> = vec!["worktree".into(), "add".into()];
@@ -1385,12 +1494,26 @@ fn git_worktree(args: &Value) -> Value {
         "remove" => {
             let target = match args["worktree"].as_str().filter(|s| !s.is_empty()) {
                 Some(w) => w,
-                None => return tool_error("worktree (the directory to detach) is required for remove"),
+                None => {
+                    return tool_error("worktree (the directory to detach) is required for remove")
+                }
             };
-            let dir = match confine(target, true) { Ok(d) => d, Err(e) => return tool_error(e) };
-            run_git(&repo, vec!["worktree".into(), "remove".into(), dir.to_string_lossy().into_owned()])
+            let dir = match confine(target, true) {
+                Ok(d) => d,
+                Err(e) => return tool_error(e),
+            };
+            run_git(
+                &repo,
+                vec![
+                    "worktree".into(),
+                    "remove".into(),
+                    dir.to_string_lossy().into_owned(),
+                ],
+            )
         }
-        other => tool_error(format!("unknown action {other:?} — add, list, remove or prune")),
+        other => tool_error(format!(
+            "unknown action {other:?} — add, list, remove or prune"
+        )),
     }
 }
 
@@ -1465,12 +1588,17 @@ fn notes_dir() -> std::path::PathBuf {
 /// Reduce an arbitrary name to a safe `.md` filename: strip path components
 /// (defeats `../`), force a `.md` extension. None if nothing usable remains.
 fn sanitize_note_name(name: &str) -> Option<String> {
-    let stem = Path::new(name.trim()).file_name().and_then(|s| s.to_str())?.trim();
+    let stem = Path::new(name.trim())
+        .file_name()
+        .and_then(|s| s.to_str())?
+        .trim();
     if stem.is_empty() || stem == "." || stem == ".." {
         return None;
     }
     let stem = stem.strip_suffix(".md").unwrap_or(stem);
-    if stem.is_empty() { return None; }
+    if stem.is_empty() {
+        return None;
+    }
     Some(format!("{stem}.md"))
 }
 
@@ -1481,7 +1609,9 @@ fn notes_list() -> Value {
         for entry in rd.flatten() {
             let p = entry.path();
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "md" | "markdown" | "txt") { continue; }
+            if !matches!(ext, "md" | "markdown" | "txt") {
+                continue;
+            }
             if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
                 names.push(n.to_string());
             }
@@ -1518,13 +1648,17 @@ fn notes_append(args: &Value) -> Value {
     }
     let path = dir.join(&name);
 
-    use std::io::Write as IoWrite;
     use std::fs::OpenOptions;
+    use std::io::Write as IoWrite;
     let mut file = match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(f) => f,
         Err(e) => return tool_error(format!("cannot open {}: {}", name, e)),
     };
-    let line = if text.ends_with('\n') { text.to_string() } else { format!("{text}\n") };
+    let line = if text.ends_with('\n') {
+        text.to_string()
+    } else {
+        format!("{text}\n")
+    };
     match file.write_all(line.as_bytes()) {
         Ok(_) => tool_ok(json!({ "name": name, "appended_bytes": line.len() })),
         Err(e) => tool_error(format!("write error: {}", e)),
@@ -1543,7 +1677,9 @@ fn sketch_snapshot() -> Value {
             "text": "Here is the current sketch from the Sketchpad canvas.",
         }))
     } else {
-        tool_ok(json!({ "path": null, "message": "No sketch yet — the user hasn't sent one from the Sketchpad." }))
+        tool_ok(
+            json!({ "path": null, "message": "No sketch yet — the user hasn't sent one from the Sketchpad." }),
+        )
     }
 }
 
@@ -1579,7 +1715,10 @@ fn screenshot_mirror() -> Value {
         }
     };
     if !resp.status().is_success() {
-        return tool_error(format!("snapshot endpoint returned HTTP {}", resp.status().as_u16()));
+        return tool_error(format!(
+            "snapshot endpoint returned HTTP {}",
+            resp.status().as_u16()
+        ));
     }
     let bytes = match resp.bytes() {
         Ok(b) => b,
@@ -1616,7 +1755,10 @@ fn camera_capture(args: &Value) -> Value {
 
     // 1) Operator override — a full custom capture command with a {out} placeholder.
     //    Lets any exotic backend (gphoto2, a network cam grab, …) feed the same flow.
-    if let Some(cmd) = std::env::var("APEXOS_CAMERA_CMD").ok().filter(|s| !s.is_empty()) {
+    if let Some(cmd) = std::env::var("APEXOS_CAMERA_CMD")
+        .ok()
+        .filter(|s| !s.is_empty())
+    {
         let cmd = cmd.replace("{out}", &out_s);
         let (_o, err, ok) = cmd_capture("/bin/sh", &["-c", &cmd]);
         if ok && jpeg_ok(&out) {
@@ -1626,9 +1768,11 @@ fn camera_capture(args: &Value) -> Value {
     }
 
     // 2) Explicit device → V4L2 (USB / laptop webcam) via ffmpeg.
-    let forced = args["device"].as_str()
-        .map(|s| s.to_string())
-        .or_else(|| std::env::var("APEXOS_CAMERA_DEVICE").ok().filter(|s| !s.is_empty()));
+    let forced = args["device"].as_str().map(|s| s.to_string()).or_else(|| {
+        std::env::var("APEXOS_CAMERA_DEVICE")
+            .ok()
+            .filter(|s| !s.is_empty())
+    });
     if let Some(dev) = forced {
         if try_v4l2_ffmpeg(&dev, &out) && jpeg_ok(&out) {
             return camera_ok(&out, "v4l2-ffmpeg", Some(&dev));
@@ -1682,7 +1826,8 @@ fn eject_media(args: &Value) -> Value {
     if !media_mount_present(&label) {
         return tool_error(format!("{label} is not mounted — nothing to eject."));
     }
-    let dir = std::env::var("AGENTD_USB_EJECT_DIR").unwrap_or_else(|_| "/var/lib/agentd/usb-eject".to_string());
+    let dir = std::env::var("AGENTD_USB_EJECT_DIR")
+        .unwrap_or_else(|_| "/var/lib/agentd/usb-eject".to_string());
     if let Err(e) = fs::create_dir_all(&dir) {
         return tool_error(format!("eject dir {dir}: {e}"));
     }
@@ -1709,13 +1854,20 @@ fn eject_media(args: &Value) -> Value {
 /// Uses the NODE workspace (AGENTD_WORKSPACE env), where the sticks own-mount — not the
 /// per-agent stamped workspace.
 fn media_mount_present(label: &str) -> bool {
-    let ws = std::env::var("AGENTD_WORKSPACE").ok().filter(|s| !s.is_empty())
+    let ws = std::env::var("AGENTD_WORKSPACE")
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
-    let ws = std::fs::canonicalize(&ws).map(|p| p.to_string_lossy().into_owned()).unwrap_or(ws);
+    let ws = std::fs::canonicalize(&ws)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(ws);
     let target = format!("{}/media/{}", ws.trim_end_matches('/'), label);
-    std::fs::read_to_string("/proc/mounts").map(|m| {
-        m.lines().any(|l| l.split_whitespace().nth(1) == Some(target.as_str()))
-    }).unwrap_or(false)
+    std::fs::read_to_string("/proc/mounts")
+        .map(|m| {
+            m.lines()
+                .any(|l| l.split_whitespace().nth(1) == Some(target.as_str()))
+        })
+        .unwrap_or(false)
 }
 
 /// A valid exo-workspace filesystem label (mirrors the gateway's `valid_exo_label`):
@@ -1766,10 +1918,20 @@ fn list_video_nodes() -> Vec<String> {
 /// auto-exposure/white-balance warmup before the still — a black frame otherwise.
 fn try_rpicam(prog: &str, out: &Path) -> bool {
     let out_s = out.to_string_lossy();
-    let (_o, _e, ok) = cmd_capture(prog, &[
-        "--nopreview", "--camera", "0", "-t", "1200", "-q", "85",
-        "-o", &out_s,
-    ]);
+    let (_o, _e, ok) = cmd_capture(
+        prog,
+        &[
+            "--nopreview",
+            "--camera",
+            "0",
+            "-t",
+            "1200",
+            "-q",
+            "85",
+            "-o",
+            &out_s,
+        ],
+    );
     ok
 }
 
@@ -1779,21 +1941,34 @@ fn try_rpicam(prog: &str, out: &Path) -> bool {
 /// shim downscales to VISION_MAX_EDGE regardless.
 fn try_v4l2_ffmpeg(dev: &str, out: &Path) -> bool {
     let out_s = out.to_string_lossy();
-    let (_o, _e, ok) = cmd_capture("ffmpeg", &[
-        "-hide_banner", "-loglevel", "error", "-y",
-        "-f", "v4l2", "-i", dev,
-        "-frames:v", "5", "-update", "1",
-        &out_s,
-    ]);
+    let (_o, _e, ok) = cmd_capture(
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "v4l2",
+            "-i",
+            dev,
+            "-frames:v",
+            "5",
+            "-update",
+            "1",
+            &out_s,
+        ],
+    );
     ok
 }
 
 /// Last-resort webcam grab via fswebcam (`-S 8` skips warmup frames).
 fn try_fswebcam(dev: &str, out: &Path) -> bool {
     let out_s = out.to_string_lossy();
-    let (_o, _e, ok) = cmd_capture("fswebcam", &[
-        "-d", dev, "-S", "8", "--no-banner", "-q", &out_s,
-    ]);
+    let (_o, _e, ok) = cmd_capture(
+        "fswebcam",
+        &["-d", dev, "-S", "8", "--no-banner", "-q", &out_s],
+    );
     ok
 }
 
@@ -2193,7 +2368,9 @@ fn http_fetch(args: &Value) -> Value {
     };
 
     let status = resp.status().as_u16();
-    let resp_headers: serde_json::Map<String, Value> = resp.headers().iter()
+    let resp_headers: serde_json::Map<String, Value> = resp
+        .headers()
+        .iter()
         .map(|(k, v)| (k.as_str().to_string(), json!(v.to_str().unwrap_or(""))))
         .collect();
 
@@ -2372,7 +2549,9 @@ fn memory_info() -> Value {
     for line in raw.lines() {
         let mut parts = line.splitn(2, ':');
         if let (Some(key), Some(val)) = (parts.next(), parts.next()) {
-            let kb: u64 = val.split_whitespace().next()
+            let kb: u64 = val
+                .split_whitespace()
+                .next()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
             map.insert(key.trim().to_string(), kb);
@@ -2397,7 +2576,9 @@ fn uptime() -> Value {
         Ok(s) => s,
         Err(e) => return tool_error(format!("cannot read /proc/uptime: {}", e)),
     };
-    let uptime_secs: f64 = raw.split_whitespace().next()
+    let uptime_secs: f64 = raw
+        .split_whitespace()
+        .next()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0.0);
 
@@ -2438,11 +2619,17 @@ fn notify(args: &Value) -> Value {
             .as_secs();
         let entry = json!({"ts": ts, "title": title, "message": message});
         match std::fs::OpenOptions::new()
-            .create(true).append(true)
+            .create(true)
+            .append(true)
             .open("/var/lib/agentd/notifications.jsonl")
         {
-            Ok(mut f) => { let _ = writeln!(f, "{}", entry); fired.push("jsonl".into()); }
-            Err(e) => { failed.push(json!({"surface": "jsonl", "error": e.to_string()})); }
+            Ok(mut f) => {
+                let _ = writeln!(f, "{}", entry);
+                fired.push("jsonl".into());
+            }
+            Err(e) => {
+                failed.push(json!({"surface": "jsonl", "error": e.to_string()}));
+            }
         }
     }
 
@@ -2467,7 +2654,8 @@ fn notify(args: &Value) -> Value {
                 .unwrap_or(false)
         } else {
             Command::new("espeak-ng")
-                .arg("-s").arg("145")
+                .arg("-s")
+                .arg("145")
                 .arg(&message)
                 .status()
                 .map(|s| s.success())
@@ -2477,7 +2665,9 @@ fn notify(args: &Value) -> Value {
         if tts_ok {
             fired.push("tts".into());
         } else {
-            failed.push(json!({"surface": "tts", "error": "espeak-ng/piper unavailable or audio error"}));
+            failed.push(
+                json!({"surface": "tts", "error": "espeak-ng/piper unavailable or audio error"}),
+            );
         }
     }
 
@@ -2488,13 +2678,16 @@ fn notify(args: &Value) -> Value {
             .timeout(Duration::from_secs(10))
             .build()
         {
-            match client.post(&ntfy_url)
+            match client
+                .post(&ntfy_url)
                 .header("Title", title.as_str())
                 .body(message.clone())
                 .send()
             {
                 Ok(r) if r.status().is_success() => fired.push("ntfy".into()),
-                Ok(r) => failed.push(json!({"surface": "ntfy", "error": format!("HTTP {}", r.status())})),
+                Ok(r) => {
+                    failed.push(json!({"surface": "ntfy", "error": format!("HTTP {}", r.status())}))
+                }
                 Err(e) => failed.push(json!({"surface": "ntfy", "error": e.to_string()})),
             }
         }
@@ -2510,7 +2703,8 @@ fn notify(args: &Value) -> Value {
             .timeout(Duration::from_secs(10))
             .build()
         {
-            match client.post(&tg_url)
+            match client
+                .post(&tg_url)
                 .json(&json!({
                     "chat_id": chat_id,
                     "text": format!("*{}*\n{}", title, message),
@@ -2519,7 +2713,8 @@ fn notify(args: &Value) -> Value {
                 .send()
             {
                 Ok(r) if r.status().is_success() => fired.push("telegram".into()),
-                Ok(r) => failed.push(json!({"surface": "telegram", "error": format!("HTTP {}", r.status())})),
+                Ok(r) => failed
+                    .push(json!({"surface": "telegram", "error": format!("HTTP {}", r.status())})),
                 Err(e) => failed.push(json!({"surface": "telegram", "error": e.to_string()})),
             }
         }
@@ -2563,64 +2758,102 @@ fn extract_json_from_text(text: &str) -> Option<Value> {
             _ => {}
         }
     }
-    if depth != 0 { return None; }
+    if depth != 0 {
+        return None;
+    }
     serde_json::from_str(&text[start..end]).ok()
 }
 
 /// Core analysis — returns a plain JSON object or an error string.
 fn audio_analyze_inner(path: &str) -> Result<Value, String> {
     // 1. ffprobe: streams + format
-    let (probe_out, _, probe_ok) = cmd_capture("ffprobe", &[
-        "-v", "quiet", "-print_format", "json",
-        "-show_streams", "-show_format", path,
-    ]);
+    let (probe_out, _, probe_ok) = cmd_capture(
+        "ffprobe",
+        &[
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_format",
+            path,
+        ],
+    );
     if !probe_ok {
         return Err(format!("ffprobe failed on {path}"));
     }
-    let probe: Value = serde_json::from_str(&probe_out)
-        .map_err(|e| format!("ffprobe parse: {e}"))?;
+    let probe: Value =
+        serde_json::from_str(&probe_out).map_err(|e| format!("ffprobe parse: {e}"))?;
 
-    let format = probe["format"]["format_name"].as_str().unwrap_or("").split(',').next().unwrap_or("").to_string();
-    let duration_s: f64 = probe["format"]["duration"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(0.0);
-    let bit_rate: u64 = probe["format"]["bit_rate"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(0);
+    let format = probe["format"]["format_name"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let duration_s: f64 = probe["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+    let bit_rate: u64 = probe["format"]["bit_rate"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
 
     let stream0 = &probe["streams"][0];
-    let sample_rate: u32 = stream0["sample_rate"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(0);
+    let sample_rate: u32 = stream0["sample_rate"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let channels: u32 = stream0["channels"].as_u64().unwrap_or(0) as u32;
 
     // 2. loudnorm measurement (stderr JSON)
-    let (_, ln_stderr, _) = cmd_capture("ffmpeg", &[
-        "-i", path,
-        "-af", "loudnorm=print_format=json",
-        "-f", "null", "-",
-    ]);
+    let (_, ln_stderr, _) = cmd_capture(
+        "ffmpeg",
+        &[
+            "-i",
+            path,
+            "-af",
+            "loudnorm=print_format=json",
+            "-f",
+            "null",
+            "-",
+        ],
+    );
 
     let ln = extract_json_from_text(&ln_stderr).unwrap_or_default();
-    let lufs_integrated: f64 = ln["input_i"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(-99.0);
+    let lufs_integrated: f64 = ln["input_i"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(-99.0);
 
     // 3. volumedetect for peak + RMS
-    let (_, vd_stderr, _) = cmd_capture("ffmpeg", &[
-        "-i", path,
-        "-af", "volumedetect",
-        "-f", "null", "-",
-    ]);
+    let (_, vd_stderr, _) = cmd_capture(
+        "ffmpeg",
+        &["-i", path, "-af", "volumedetect", "-f", "null", "-"],
+    );
     let peak_db = parse_af_value(&vd_stderr, "max_volume").unwrap_or(-99.0);
-    let rms_db  = parse_af_value(&vd_stderr, "mean_volume").unwrap_or(-99.0);
+    let rms_db = parse_af_value(&vd_stderr, "mean_volume").unwrap_or(-99.0);
 
     // 4. silencedetect for tail/head silence
-    let (_, sd_stderr, _) = cmd_capture("ffmpeg", &[
-        "-i", path,
-        "-af", "silencedetect=noise=-50dB:d=0.5",
-        "-f", "null", "-",
-    ]);
+    let (_, sd_stderr, _) = cmd_capture(
+        "ffmpeg",
+        &[
+            "-i",
+            path,
+            "-af",
+            "silencedetect=noise=-50dB:d=0.5",
+            "-f",
+            "null",
+            "-",
+        ],
+    );
     let (silence_start_s, silence_end_s) = parse_silence(&sd_stderr, duration_s);
 
     let has_clipping = peak_db > -0.1;
-    let dc_offset = ln["input_offset"].as_str()
+    let dc_offset = ln["input_offset"]
+        .as_str()
         .and_then(|s| s.parse::<f64>().ok())
         .map(|v| v.abs())
         .unwrap_or(0.0);
@@ -2662,7 +2895,9 @@ fn parse_silence(text: &str, duration_s: f64) -> (f64, f64) {
 
     for line in text.lines() {
         if line.contains("silence_start:") {
-            if let Some(v) = line.split("silence_start:").nth(1)
+            if let Some(v) = line
+                .split("silence_start:")
+                .nth(1)
                 .and_then(|s| s.split_whitespace().next())
                 .and_then(|s| s.parse::<f64>().ok())
             {
@@ -2670,11 +2905,15 @@ fn parse_silence(text: &str, duration_s: f64) -> (f64, f64) {
             }
         }
         if line.contains("silence_end:") {
-            if let Some(v) = line.split("silence_end:").nth(1)
+            if let Some(v) = line
+                .split("silence_end:")
+                .nth(1)
                 .and_then(|s| s.split_whitespace().next())
                 .and_then(|s| s.parse::<f64>().ok())
             {
-                if first_end.is_none() { first_end = Some(v); }
+                if first_end.is_none() {
+                    first_end = Some(v);
+                }
             }
         }
     }
@@ -2695,7 +2934,10 @@ fn parse_silence(text: &str, duration_s: f64) -> (f64, f64) {
 fn confine_audio_io(in_path: &str, out_path: &str) -> Result<(String, String), Value> {
     let i = confine(in_path, false).map_err(tool_error)?;
     let o = confine(out_path, true).map_err(tool_error)?;
-    Ok((i.to_string_lossy().into_owned(), o.to_string_lossy().into_owned()))
+    Ok((
+        i.to_string_lossy().into_owned(),
+        o.to_string_lossy().into_owned(),
+    ))
 }
 
 fn audio_analyze(args: &Value) -> Value {
@@ -2704,7 +2946,10 @@ fn audio_analyze(args: &Value) -> Value {
         None => return tool_error("path is required"),
     };
     // Confine the read to the workspace (+ read allowlist); roots a relative path.
-    let path = match confine(path, false) { Ok(p) => p, Err(e) => return tool_error(e) };
+    let path = match confine(path, false) {
+        Ok(p) => p,
+        Err(e) => return tool_error(e),
+    };
     match audio_analyze_inner(&path.to_string_lossy()) {
         Ok(stats) => tool_ok(stats),
         Err(e) => tool_error(e),
@@ -2712,15 +2957,24 @@ fn audio_analyze(args: &Value) -> Value {
 }
 
 fn audio_trim_silence(args: &Value) -> Value {
-    let path = match args["path"].as_str() { Some(p) => p, None => return tool_error("path required") };
-    let out  = match args["output_path"].as_str() { Some(p) => p, None => return tool_error("output_path required") };
-    let (path, out) = match confine_audio_io(path, out) { Ok(v) => v, Err(e) => return e };
+    let path = match args["path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("path required"),
+    };
+    let out = match args["output_path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("output_path required"),
+    };
+    let (path, out) = match confine_audio_io(path, out) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
 
     let trim_start = args["start"].as_bool().unwrap_or(true);
-    let trim_end   = args["end"].as_bool().unwrap_or(true);
-    let thresh_db  = args["threshold_db"].as_f64().unwrap_or(-50.0);
-    let min_ms     = args["min_silence_ms"].as_f64().unwrap_or(500.0);
-    let min_dur    = min_ms / 1000.0;
+    let trim_end = args["end"].as_bool().unwrap_or(true);
+    let thresh_db = args["threshold_db"].as_f64().unwrap_or(-50.0);
+    let min_ms = args["min_silence_ms"].as_f64().unwrap_or(500.0);
+    let min_dur = min_ms / 1000.0;
 
     let mut parts: Vec<String> = Vec::new();
     if trim_start {
@@ -2742,27 +2996,39 @@ fn audio_trim_silence(args: &Value) -> Value {
     if ok {
         tool_ok(json!({ "output_path": out }))
     } else {
-        tool_error(format!("ffmpeg error: {}", stderr.lines().last().unwrap_or("")))
+        tool_error(format!(
+            "ffmpeg error: {}",
+            stderr.lines().last().unwrap_or("")
+        ))
     }
 }
 
 fn audio_normalize(args: &Value) -> Value {
-    let path        = match args["path"].as_str() { Some(p) => p, None => return tool_error("path required") };
-    let out         = match args["output_path"].as_str() { Some(p) => p, None => return tool_error("output_path required") };
-    let (path, out) = match confine_audio_io(path, out) { Ok(v) => v, Err(e) => return e };
+    let path = match args["path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("path required"),
+    };
+    let out = match args["output_path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("output_path required"),
+    };
+    let (path, out) = match confine_audio_io(path, out) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
     let target_lufs = args["target_lufs"].as_f64().unwrap_or(-14.0);
-    let true_peak   = args["true_peak"].as_f64().unwrap_or(-2.0);
+    let true_peak = args["true_peak"].as_f64().unwrap_or(-2.0);
 
     // Pass 1: measure
     let filter1 = format!("loudnorm=I={target_lufs}:TP={true_peak}:LRA=11:print_format=json");
     let (_, stderr1, _) = cmd_capture("ffmpeg", &["-i", &path, "-af", &filter1, "-f", "null", "-"]);
 
     let measured = extract_json_from_text(&stderr1).unwrap_or_default();
-    let mi    = measured["input_i"].as_str().unwrap_or("-70");
-    let mtp   = measured["input_tp"].as_str().unwrap_or("-99");
-    let mlra  = measured["input_lra"].as_str().unwrap_or("7");
-    let mth   = measured["input_thresh"].as_str().unwrap_or("-80");
-    let off   = measured["target_offset"].as_str().unwrap_or("0");
+    let mi = measured["input_i"].as_str().unwrap_or("-70");
+    let mtp = measured["input_tp"].as_str().unwrap_or("-99");
+    let mlra = measured["input_lra"].as_str().unwrap_or("7");
+    let mth = measured["input_thresh"].as_str().unwrap_or("-80");
+    let off = measured["target_offset"].as_str().unwrap_or("0");
 
     // Pass 2: apply
     let filter2 = format!(
@@ -2773,55 +3039,96 @@ fn audio_normalize(args: &Value) -> Value {
     if ok {
         tool_ok(json!({ "output_path": out, "measured_lufs": mi, "measured_peak": mtp }))
     } else {
-        tool_error(format!("ffmpeg error: {}", stderr2.lines().last().unwrap_or("")))
+        tool_error(format!(
+            "ffmpeg error: {}",
+            stderr2.lines().last().unwrap_or("")
+        ))
     }
 }
 
 fn audio_peak_limit(args: &Value) -> Value {
-    let path     = match args["path"].as_str() { Some(p) => p, None => return tool_error("path required") };
-    let out      = match args["output_path"].as_str() { Some(p) => p, None => return tool_error("output_path required") };
-    let (path, out) = match confine_audio_io(path, out) { Ok(v) => v, Err(e) => return e };
+    let path = match args["path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("path required"),
+    };
+    let out = match args["output_path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("output_path required"),
+    };
+    let (path, out) = match confine_audio_io(path, out) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
     let limit_db = args["limit_db"].as_f64().unwrap_or(-1.0);
 
     // Convert dBFS to linear (alimiter limit is linear 0..1)
     let limit_linear = 10f64.powf(limit_db / 20.0);
-    let filter = format!("alimiter=limit={limit_linear:.4}:level_in=1:level_out=1:attack=5:release=50:asc=1");
+    let filter = format!(
+        "alimiter=limit={limit_linear:.4}:level_in=1:level_out=1:attack=5:release=50:asc=1"
+    );
 
     let (_, stderr, ok) = cmd_capture("ffmpeg", &["-y", "-i", &path, "-af", &filter, &out]);
     if ok {
         tool_ok(json!({ "output_path": out }))
     } else {
-        tool_error(format!("ffmpeg error: {}", stderr.lines().last().unwrap_or("")))
+        tool_error(format!(
+            "ffmpeg error: {}",
+            stderr.lines().last().unwrap_or("")
+        ))
     }
 }
 
 fn audio_trim(args: &Value) -> Value {
-    let path  = match args["path"].as_str() { Some(p) => p, None => return tool_error("path required") };
-    let out   = match args["output_path"].as_str() { Some(p) => p, None => return tool_error("output_path required") };
-    let (path, out) = match confine_audio_io(path, out) { Ok(v) => v, Err(e) => return e };
+    let path = match args["path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("path required"),
+    };
+    let out = match args["output_path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("output_path required"),
+    };
+    let (path, out) = match confine_audio_io(path, out) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
     let start = args["start_s"].as_f64().unwrap_or(0.0);
-    let end   = match args["end_s"].as_f64() { Some(e) => e, None => return tool_error("end_s required") };
+    let end = match args["end_s"].as_f64() {
+        Some(e) => e,
+        None => return tool_error("end_s required"),
+    };
 
     let start_str = format!("{start:.3}");
-    let end_str   = format!("{end:.3}");
+    let end_str = format!("{end:.3}");
     // -c copy avoids re-encode; -ss/-to after -i for sample-accurate trim
-    let (_, stderr, ok) = cmd_capture("ffmpeg", &[
-        "-y", "-i", &path, "-ss", &start_str, "-to", &end_str, "-c", "copy", &out,
-    ]);
+    let (_, stderr, ok) = cmd_capture(
+        "ffmpeg",
+        &[
+            "-y", "-i", &path, "-ss", &start_str, "-to", &end_str, "-c", "copy", &out,
+        ],
+    );
     if ok {
         tool_ok(json!({ "output_path": out }))
     } else {
-        tool_error(format!("ffmpeg error: {}", stderr.lines().last().unwrap_or("")))
+        tool_error(format!(
+            "ffmpeg error: {}",
+            stderr.lines().last().unwrap_or("")
+        ))
     }
 }
 
 fn audio_clean(args: &Value) -> Value {
-    let path = match args["path"].as_str() { Some(p) => p, None => return tool_error("path required") };
+    let path = match args["path"].as_str() {
+        Some(p) => p,
+        None => return tool_error("path required"),
+    };
     let target_lufs = args["target_lufs"].as_f64().unwrap_or(-14.0);
-    let thresh_db   = args["silence_threshold_db"].as_f64().unwrap_or(-50.0);
+    let thresh_db = args["silence_threshold_db"].as_f64().unwrap_or(-50.0);
 
     // Confine the input (read); a relative path roots in the (per-agent) workspace.
-    let path = match confine(path, false) { Ok(p) => p.to_string_lossy().into_owned(), Err(e) => return tool_error(e) };
+    let path = match confine(path, false) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => return tool_error(e),
+    };
 
     // Output: explicit output_path, else <stem>_clean.<ext> beside the (confined)
     // input. Either way confine it (write) → a clear "outside workspace" error, never
@@ -2831,12 +3138,15 @@ fn audio_clean(args: &Value) -> Value {
         None => {
             let p = std::path::Path::new(&path);
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("track");
-            let ext  = p.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
-            let dir  = p.parent().and_then(|d| d.to_str()).unwrap_or(".");
+            let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
+            let dir = p.parent().and_then(|d| d.to_str()).unwrap_or(".");
             format!("{dir}/{stem}_clean.{ext}")
         }
     };
-    let out = match confine(&out_raw, true) { Ok(p) => p.to_string_lossy().into_owned(), Err(e) => return tool_error(e) };
+    let out = match confine(&out_raw, true) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => return tool_error(e),
+    };
 
     // Analyze original
     let stats_before = match audio_analyze_inner(&path) {
@@ -2844,9 +3154,9 @@ fn audio_clean(args: &Value) -> Value {
         Err(e) => return tool_error(format!("analyze failed: {e}")),
     };
 
-    let peak_db         = stats_before["peak_db"].as_f64().unwrap_or(-99.0);
-    let lufs            = stats_before["lufs_integrated"].as_f64().unwrap_or(-99.0);
-    let silence_end_s   = stats_before["silence_end_s"].as_f64().unwrap_or(0.0);
+    let peak_db = stats_before["peak_db"].as_f64().unwrap_or(-99.0);
+    let lufs = stats_before["lufs_integrated"].as_f64().unwrap_or(-99.0);
+    let silence_end_s = stats_before["silence_end_s"].as_f64().unwrap_or(0.0);
 
     let mut ops_applied: Vec<&str> = Vec::new();
     let mut current_input = path.clone();
@@ -2864,7 +3174,10 @@ fn audio_clean(args: &Value) -> Value {
         let filter = format!(
             "silenceremove=stop_periods=-1:stop_threshold={thresh_db}dB:stop_duration={min_dur}"
         );
-        let (_, _, ok) = cmd_capture("ffmpeg", &["-y", "-i", &current_input, "-af", &filter, &tmp]);
+        let (_, _, ok) = cmd_capture(
+            "ffmpeg",
+            &["-y", "-i", &current_input, "-af", &filter, &tmp],
+        );
         if ok {
             tmp_files.push(tmp.clone());
             current_input = tmp;
@@ -2877,11 +3190,14 @@ fn audio_clean(args: &Value) -> Value {
         let tmp = format!("/tmp/apex_audio_{stamp}_norm.mp3");
         // Pass 1
         let f1 = format!("loudnorm=I={target_lufs}:TP=-2:LRA=11:print_format=json");
-        let (_, stderr1, _) = cmd_capture("ffmpeg", &["-i", &current_input, "-af", &f1, "-f", "null", "-"]);
+        let (_, stderr1, _) = cmd_capture(
+            "ffmpeg",
+            &["-i", &current_input, "-af", &f1, "-f", "null", "-"],
+        );
         let measured = extract_json_from_text(&stderr1).unwrap_or_default();
-        let mi  = measured["input_i"].as_str().unwrap_or("-70");
+        let mi = measured["input_i"].as_str().unwrap_or("-70");
         let mtp = measured["input_tp"].as_str().unwrap_or("-99");
-        let mlra= measured["input_lra"].as_str().unwrap_or("7");
+        let mlra = measured["input_lra"].as_str().unwrap_or("7");
         let mth = measured["input_thresh"].as_str().unwrap_or("-80");
         let off = measured["target_offset"].as_str().unwrap_or("0");
         // Pass 2
@@ -2900,8 +3216,13 @@ fn audio_clean(args: &Value) -> Value {
     if peak_db > -1.0 {
         let tmp = format!("/tmp/apex_audio_{stamp}_lim.mp3");
         let limit_linear = 10f64.powf(-1.0f64 / 20.0);
-        let filter = format!("alimiter=limit={limit_linear:.4}:level_in=1:level_out=1:attack=5:release=50:asc=1");
-        let (_, _, ok) = cmd_capture("ffmpeg", &["-y", "-i", &current_input, "-af", &filter, &tmp]);
+        let filter = format!(
+            "alimiter=limit={limit_linear:.4}:level_in=1:level_out=1:attack=5:release=50:asc=1"
+        );
+        let (_, _, ok) = cmd_capture(
+            "ffmpeg",
+            &["-y", "-i", &current_input, "-af", &filter, &tmp],
+        );
         if ok {
             tmp_files.push(tmp.clone());
             current_input = tmp;
@@ -2911,10 +3232,16 @@ fn audio_clean(args: &Value) -> Value {
 
     // Copy final result to output path
     if current_input != out {
-        let (_, stderr, ok) = cmd_capture("ffmpeg", &["-y", "-i", &current_input, "-c", "copy", &out]);
+        let (_, stderr, ok) =
+            cmd_capture("ffmpeg", &["-y", "-i", &current_input, "-c", "copy", &out]);
         if !ok {
-            for t in &tmp_files { let _ = std::fs::remove_file(t); }
-            return tool_error(format!("final copy failed: {}", stderr.lines().last().unwrap_or("")));
+            for t in &tmp_files {
+                let _ = std::fs::remove_file(t);
+            }
+            return tool_error(format!(
+                "final copy failed: {}",
+                stderr.lines().last().unwrap_or("")
+            ));
         }
     }
 
@@ -2938,10 +3265,10 @@ fn audio_clean(args: &Value) -> Value {
 
 // Pins reserved by default — I2C bus 1 (sensor head) + HAT EEPROM
 const GPIO_RESERVED: &[(u32, &str)] = &[
-    (0,  "I2C ID EEPROM (HAT standard)"),
-    (1,  "I2C ID EEPROM (HAT standard)"),
-    (2,  "I2C1 SDA — sensor head (BME688/MLX90640)"),
-    (3,  "I2C1 SCL — sensor head (BME688/MLX90640)"),
+    (0, "I2C ID EEPROM (HAT standard)"),
+    (1, "I2C ID EEPROM (HAT standard)"),
+    (2, "I2C1 SDA — sensor head (BME688/MLX90640)"),
+    (3, "I2C1 SCL — sensor head (BME688/MLX90640)"),
     (27, "HAT ID EEPROM SD"),
     (28, "HAT ID EEPROM SC"),
 ];
@@ -2951,7 +3278,10 @@ fn gpio_reserved_check(gpio: u32) -> Option<&'static str> {
     if std::env::var("APEX_GPIO_RESERVED").as_deref() == Ok("none") {
         return None;
     }
-    GPIO_RESERVED.iter().find(|(n, _)| *n == gpio).map(|(_, reason)| *reason)
+    GPIO_RESERVED
+        .iter()
+        .find(|(n, _)| *n == gpio)
+        .map(|(_, reason)| *reason)
 }
 
 fn gpio_detect_model() -> String {
@@ -3014,11 +3344,15 @@ fn clamp_pulse_ms(raw: u64) -> u64 {
 
 fn gpio_info() -> Value {
     let model = gpio_detect_model();
-    let chip  = gpio_chip_path();
-    let base  = gpio_sysfs_base();
-    let gpioget_ok = std::process::Command::new("gpioget").arg("--version")
-        .output().map(|o| o.status.success()).unwrap_or(false);
-    let reserved: Vec<_> = GPIO_RESERVED.iter()
+    let chip = gpio_chip_path();
+    let base = gpio_sysfs_base();
+    let gpioget_ok = std::process::Command::new("gpioget")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    let reserved: Vec<_> = GPIO_RESERVED
+        .iter()
         .map(|(n, r)| json!({ "gpio": n, "reason": r }))
         .collect();
     tool_ok(json!({
@@ -3117,13 +3451,18 @@ fn gpio_pulse(args: &Value) -> Value {
 fn pwm_chip_for_gpio(gpio: u32) -> Result<(String, u32), String> {
     let pi5 = gpio_detect_model().contains("Raspberry Pi 5");
     let channel = match (pi5, gpio) {
-        (true,  12) => 0,
-        (true,  13) => 1,
-        (true,  18) => 2,
-        (true,  19) => 3,
+        (true, 12) => 0,
+        (true, 13) => 1,
+        (true, 18) => 2,
+        (true, 19) => 3,
         (false, 12) | (false, 18) => 0,
         (false, 13) | (false, 19) => 1,
-        _ => return Err(format!("GPIO {} does not support hardware PWM (use 12, 13, 18, or 19)", gpio)),
+        _ => {
+            return Err(format!(
+                "GPIO {} does not support hardware PWM (use 12, 13, 18, or 19)",
+                gpio
+            ))
+        }
     };
     // Scan /sys/class/pwm/ for a chip that has enough channels
     let pwm_dir = std::path::Path::new("/sys/class/pwm");
@@ -3136,7 +3475,10 @@ fn pwm_chip_for_gpio(gpio: u32) -> Result<(String, u32), String> {
         .filter(|e| e.file_name().to_string_lossy().starts_with("pwmchip"))
         .collect();
     if entries.is_empty() {
-        return Err("no PWM chips found — add dtoverlay=pwm-2chan to /boot/firmware/config.txt and reboot".to_string());
+        return Err(
+            "no PWM chips found — add dtoverlay=pwm-2chan to /boot/firmware/config.txt and reboot"
+                .to_string(),
+        );
     }
     // On Pi 5, the RP1 PWM chip has 4 channels; on Pi 4 it has 2.
     // Pick the chip with enough channels.
@@ -3144,7 +3486,9 @@ fn pwm_chip_for_gpio(gpio: u32) -> Result<(String, u32), String> {
     for entry in &entries {
         let chip_path = entry.path().to_string_lossy().to_string();
         let npwm_path = format!("{}/npwm", chip_path);
-        if let Ok(n) = std::fs::read_to_string(&npwm_path).map(|s| s.trim().parse::<u32>().unwrap_or(0)) {
+        if let Ok(n) =
+            std::fs::read_to_string(&npwm_path).map(|s| s.trim().parse::<u32>().unwrap_or(0))
+        {
             if n >= needed {
                 return Ok((chip_path, channel));
             }
@@ -3158,7 +3502,7 @@ fn pwm_chip_for_gpio(gpio: u32) -> Result<(String, u32), String> {
 fn pwm_set(gpio: u32, freq_hz: f64, duty_pct: f64) -> Result<(), String> {
     let (chip_path, channel) = pwm_chip_for_gpio(gpio)?;
     let export_path = format!("{}/export", chip_path);
-    let pwm_path    = format!("{}/pwm{}", chip_path, channel);
+    let pwm_path = format!("{}/pwm{}", chip_path, channel);
 
     // Export channel if not already exported
     if !std::path::Path::new(&pwm_path).exists() {
@@ -3171,7 +3515,7 @@ fn pwm_set(gpio: u32, freq_hz: f64, duty_pct: f64) -> Result<(), String> {
     let _ = std::fs::write(format!("{}/enable", pwm_path), "0");
 
     let period_ns = (1_000_000_000.0 / freq_hz) as u64;
-    let duty_ns   = ((duty_pct / 100.0) * period_ns as f64) as u64;
+    let duty_ns = ((duty_pct / 100.0) * period_ns as f64) as u64;
 
     std::fs::write(format!("{}/period", pwm_path), period_ns.to_string())
         .map_err(|e| format!("set period: {}", e))?;
@@ -3188,12 +3532,14 @@ fn gpio_pwm(args: &Value) -> Value {
         None => return tool_error("gpio required"),
     };
     let duty_pct = args["duty_pct"].as_f64().unwrap_or(0.0).clamp(0.0, 100.0);
-    let freq_hz  = args["freq_hz"].as_f64().unwrap_or(1000.0);
+    let freq_hz = args["freq_hz"].as_f64().unwrap_or(1000.0);
     if let Some(reason) = gpio_reserved_check(gpio) {
         return tool_error(format!("GPIO {} is reserved: {}", gpio, reason));
     }
     match pwm_set(gpio, freq_hz, duty_pct) {
-        Ok(()) => tool_ok(json!({ "gpio": gpio, "freq_hz": freq_hz, "duty_pct": duty_pct, "ok": true })),
+        Ok(()) => {
+            tool_ok(json!({ "gpio": gpio, "freq_hz": freq_hz, "duty_pct": duty_pct, "ok": true }))
+        }
         Err(e) => tool_error(e),
     }
 }
@@ -3208,10 +3554,12 @@ fn gpio_servo(args: &Value) -> Value {
         return tool_error(format!("GPIO {} is reserved: {}", gpio, reason));
     }
     // Standard servo: 50Hz, 1ms (5% duty) = 0°, 1.5ms (7.5%) = 90°, 2ms (10%) = 180°
-    let freq_hz  = 50.0_f64;
+    let freq_hz = 50.0_f64;
     let duty_pct = 5.0 + (angle / 180.0) * 5.0; // 5%–10% at 50Hz
     match pwm_set(gpio, freq_hz, duty_pct) {
-        Ok(()) => tool_ok(json!({ "gpio": gpio, "angle_deg": angle, "duty_pct": duty_pct, "freq_hz": freq_hz, "ok": true })),
+        Ok(()) => tool_ok(
+            json!({ "gpio": gpio, "angle_deg": angle, "duty_pct": duty_pct, "freq_hz": freq_hz, "ok": true }),
+        ),
         Err(e) => tool_error(e),
     }
 }
@@ -3223,12 +3571,31 @@ fn display_face(args: &Value) -> Value {
     // + echo (and, on the original Pi, poke the GC9A01A daemon best-effort).
     let state = args["state"].as_str().unwrap_or("neutral");
     let valid = [
-        "idle", "thinking", "speaking", "listening", "alert", "sleeping",     // activity
-        "neutral", "happy", "curious", "amused", "confused", "sad",           // emotive
-        "surprised", "wink", "skeptical", "proud", "love", "focused",
+        "idle",
+        "thinking",
+        "speaking",
+        "listening",
+        "alert",
+        "sleeping", // activity
+        "neutral",
+        "happy",
+        "curious",
+        "amused",
+        "confused",
+        "sad", // emotive
+        "surprised",
+        "wink",
+        "skeptical",
+        "proud",
+        "love",
+        "focused",
     ];
     if !valid.contains(&state) {
-        return tool_error(format!("invalid state '{}' — use one of: {}", state, valid.join(", ")));
+        return tool_error(format!(
+            "invalid state '{}' — use one of: {}",
+            state,
+            valid.join(", ")
+        ));
     }
     let gaze = match args["gaze"].as_str().unwrap_or("center") {
         g @ ("center" | "left" | "right" | "up" | "down") => g,
@@ -3270,15 +3637,21 @@ fn sketch_draw(args: &Value) -> Value {
     // `from`+`to`. Count the usable ones so the ack is honest.
     let mut n_ok = 0usize;
     for s in strokes {
-        let has_points = s["points"].as_array().map(|p| !p.is_empty()).unwrap_or(false);
-        let has_shape  = s["shape"].as_str().is_some()
+        let has_points = s["points"]
+            .as_array()
+            .map(|p| !p.is_empty())
+            .unwrap_or(false);
+        let has_shape = s["shape"].as_str().is_some()
             && s["from"].as_array().is_some()
             && s["to"].as_array().is_some();
-        if has_points || has_shape { n_ok += 1; }
+        if has_points || has_shape {
+            n_ok += 1;
+        }
     }
     if n_ok == 0 {
         return tool_error(
-            "sketch_draw: no valid strokes — each needs `points` or `shape`+`from`+`to`".to_string(),
+            "sketch_draw: no valid strokes — each needs `points` or `shape`+`from`+`to`"
+                .to_string(),
         );
     }
 
@@ -3303,9 +3676,27 @@ fn sketch_draw(args: &Value) -> Value {
 /// in BOTH places to be agent-reachable. Closed enum: malformed targets are
 /// inexpressible, not caught downstream.
 const UI_APPS: &[&str] = &[
-    "chat", "system", "sensor", "sessions", "settings", "terminal", "council",
-    "event-log", "mesh", "inference", "audio-editor", "sonus", "notes", "face",
-    "sketchpad", "web", "calculator", "explorer", "occipital", "board", "imagine",
+    "chat",
+    "system",
+    "sensor",
+    "sessions",
+    "settings",
+    "terminal",
+    "council",
+    "event-log",
+    "mesh",
+    "inference",
+    "audio-editor",
+    "sonus",
+    "notes",
+    "face",
+    "sketchpad",
+    "web",
+    "calculator",
+    "explorer",
+    "occipital",
+    "board",
+    "imagine",
     "mandala",
 ];
 
@@ -3313,10 +3704,13 @@ fn ui_app_arg(args: &Value) -> Result<&str, Value> {
     match args["app"].as_str() {
         Some(a) if UI_APPS.contains(&a.trim()) => Ok(a.trim()),
         Some(a) => Err(tool_error(format!(
-            "unknown app '{}' — use one of: {}", a, UI_APPS.join(", ")
+            "unknown app '{}' — use one of: {}",
+            a,
+            UI_APPS.join(", ")
         ))),
         None => Err(tool_error(format!(
-            "missing `app` — use one of: {}", UI_APPS.join(", ")
+            "missing `app` — use one of: {}",
+            UI_APPS.join(", ")
         ))),
     }
 }
@@ -3344,7 +3738,10 @@ fn ui_shell_state() -> Option<Value> {
 }
 
 fn ui_open(args: &Value) -> Value {
-    let app = match ui_app_arg(args) { Ok(a) => a, Err(e) => return e };
+    let app = match ui_app_arg(args) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
     // Best-effort latch pre-check so the echo is honest when the shell will
     // suppress the open (the user closed this window after the agent opened it).
     // The UI enforces the latch regardless — this only improves the echo.
@@ -3368,7 +3765,10 @@ fn ui_open(args: &Value) -> Value {
 }
 
 fn ui_close(args: &Value) -> Value {
-    let app = match ui_app_arg(args) { Ok(a) => a, Err(e) => return e };
+    let app = match ui_app_arg(args) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
     tool_ok(json!({
         "ok": true, "app": app, "action": "close",
         "note": "Dispatched to the shell. A no-op if the window wasn't open.",
@@ -3376,7 +3776,10 @@ fn ui_close(args: &Value) -> Value {
 }
 
 fn ui_focus(args: &Value) -> Value {
-    let app = match ui_app_arg(args) { Ok(a) => a, Err(e) => return e };
+    let app = match ui_app_arg(args) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
     tool_ok(json!({
         "ok": true, "app": app, "action": "focus",
         "note": "Dispatched to the shell. A no-op if the window isn't open — ui_open opens-or-reveals instead.",
@@ -3388,19 +3791,29 @@ const UI_LAYOUTS: &[&str] = &["focus", "split", "main-side", "grid"];
 /// Most windows one arrange touches. Mirrors ui-slint's ARRANGE_MAX.
 const UI_ARRANGE_MAX: usize = 6;
 /// The persona-skin catalog. Mirrors ui-slint's `persona_from_slug`.
-const UI_PERSONAS: &[&str] = &["apex", "mom", "ubuntu-dad", "windows-dad", "tech-kid", "aurum"];
+const UI_PERSONAS: &[&str] = &[
+    "apex",
+    "mom",
+    "ubuntu-dad",
+    "windows-dad",
+    "tech-kid",
+    "aurum",
+];
 
 fn ui_arrange(args: &Value) -> Value {
     let layout = match args["layout"].as_str().map(str::trim) {
         Some(l) if UI_LAYOUTS.contains(&l) => l,
         Some(l) => {
             return tool_error(format!(
-                "unknown layout '{}' — use one of: {}", l, UI_LAYOUTS.join(", ")
+                "unknown layout '{}' — use one of: {}",
+                l,
+                UI_LAYOUTS.join(", ")
             ))
         }
         None => {
             return tool_error(format!(
-                "missing `layout` — use one of: {}", UI_LAYOUTS.join(", ")
+                "missing `layout` — use one of: {}",
+                UI_LAYOUTS.join(", ")
             ))
         }
     };
@@ -3413,7 +3826,9 @@ fn ui_arrange(args: &Value) -> Value {
             let a = v.as_str().map(str::trim).unwrap_or("");
             if !UI_APPS.contains(&a) {
                 return tool_error(format!(
-                    "unknown app '{}' in `apps` — use: {}", a, UI_APPS.join(", ")
+                    "unknown app '{}' in `apps` — use: {}",
+                    a,
+                    UI_APPS.join(", ")
                 ));
             }
             if !apps.contains(&a) {
@@ -3423,7 +3838,8 @@ fn ui_arrange(args: &Value) -> Value {
         if apps.len() > UI_ARRANGE_MAX {
             return tool_error(format!(
                 "too many apps ({}) — an arrange stages at most {} windows",
-                apps.len(), UI_ARRANGE_MAX
+                apps.len(),
+                UI_ARRANGE_MAX
             ));
         }
     }
@@ -3438,12 +3854,15 @@ fn ui_theme(args: &Value) -> Value {
         Some(p) if UI_PERSONAS.contains(&p) => p,
         Some(p) => {
             return tool_error(format!(
-                "unknown persona '{}' — use one of: {}", p, UI_PERSONAS.join(", ")
+                "unknown persona '{}' — use one of: {}",
+                p,
+                UI_PERSONAS.join(", ")
             ))
         }
         None => {
             return tool_error(format!(
-                "missing `persona` — use one of: {}", UI_PERSONAS.join(", ")
+                "missing `persona` — use one of: {}",
+                UI_PERSONAS.join(", ")
             ))
         }
     };
@@ -3458,8 +3877,14 @@ fn ui_theme(args: &Value) -> Value {
 /// its own WS regardless of which session a socket follows (that's the point:
 /// a root-session 3am event still fires the reflex UI-side). Closed enum.
 const UI_REFLEX_TRIGGERS: &[&str] = &[
-    "sensor_alert", "wake_triggered", "mesh_message", "mesh_node_status",
-    "goal_state_changed", "council_started", "evolution_proposed", "error",
+    "sensor_alert",
+    "wake_triggered",
+    "mesh_message",
+    "mesh_node_status",
+    "goal_state_changed",
+    "council_started",
+    "evolution_proposed",
+    "error",
 ];
 /// The reflex action vocabulary. Mirrors ui-slint's REFLEX_ACTIONS.
 const UI_REFLEX_ACTIONS: &[&str] = &["open", "focus", "close"];
@@ -3471,16 +3896,22 @@ fn ui_reflex(args: &Value) -> Value {
         Some(t) if UI_REFLEX_TRIGGERS.contains(&t) => t,
         Some(t) => {
             return tool_error(format!(
-                "unknown trigger '{}' — use one of: {}", t, UI_REFLEX_TRIGGERS.join(", ")
+                "unknown trigger '{}' — use one of: {}",
+                t,
+                UI_REFLEX_TRIGGERS.join(", ")
             ))
         }
         None => {
             return tool_error(format!(
-                "missing `on` — use one of: {}", UI_REFLEX_TRIGGERS.join(", ")
+                "missing `on` — use one of: {}",
+                UI_REFLEX_TRIGGERS.join(", ")
             ))
         }
     };
-    let app = match ui_app_arg(args) { Ok(a) => a, Err(e) => return e };
+    let app = match ui_app_arg(args) {
+        Ok(a) => a,
+        Err(e) => return e,
+    };
     if args["remove"].as_bool().unwrap_or(false) {
         return tool_ok(json!({
             "ok": true, "action": "reflex_remove", "on": on, "app": app,
@@ -3491,12 +3922,15 @@ fn ui_reflex(args: &Value) -> Value {
         Some(a) if UI_REFLEX_ACTIONS.contains(&a) => a,
         Some(a) => {
             return tool_error(format!(
-                "unknown action '{}' — use one of: {}", a, UI_REFLEX_ACTIONS.join(", ")
+                "unknown action '{}' — use one of: {}",
+                a,
+                UI_REFLEX_ACTIONS.join(", ")
             ))
         }
         None => {
             return tool_error(format!(
-                "missing `do` — use one of: {}", UI_REFLEX_ACTIONS.join(", ")
+                "missing `do` — use one of: {}",
+                UI_REFLEX_ACTIONS.join(", ")
             ))
         }
     };
@@ -3534,12 +3968,12 @@ mod tests {
         assert!(valid_exo_label("APEX-work_2024.1"));
         // Reject: wrong prefix, escapes, separators, length, bad chars — so the
         // sudo umount helper is never handed a crafted/widened target.
-        assert!(!valid_exo_label("config"));            // no APEX- prefix
-        assert!(!valid_exo_label("APEX-"));             // empty name
-        assert!(!valid_exo_label("APEX-a/b"));          // path separator
-        assert!(!valid_exo_label("APEX-../etc"));       // traversal
-        assert!(!valid_exo_label("APEX-a b"));          // space
-        assert!(!valid_exo_label("APEX-$(x)"));         // shell-ish chars
+        assert!(!valid_exo_label("config")); // no APEX- prefix
+        assert!(!valid_exo_label("APEX-")); // empty name
+        assert!(!valid_exo_label("APEX-a/b")); // path separator
+        assert!(!valid_exo_label("APEX-../etc")); // traversal
+        assert!(!valid_exo_label("APEX-a b")); // space
+        assert!(!valid_exo_label("APEX-$(x)")); // shell-ish chars
         assert!(!valid_exo_label(&format!("APEX-{}", "x".repeat(70)))); // too long
     }
 
@@ -3561,18 +3995,21 @@ mod tests {
         assert!(is_pseudo_mount("/dev/shm"));
         assert!(is_pseudo_mount("/proc"));
         assert!(is_pseudo_mount("/run/user/1000"));
-        assert!(!is_pseudo_mount("/devel"));     // the bare-prefix bug
+        assert!(!is_pseudo_mount("/devel")); // the bare-prefix bug
         assert!(!is_pseudo_mount("/home"));
         assert!(!is_pseudo_mount("/system"));
 
         // The holding filesystem = the longest matching mountpoint, boundary-aware.
         let mounts = ["/", "/home", "/home/user/data"];
-        assert_eq!(best_mount_for(&mounts, "/home/user/data/x"), Some("/home/user/data"));
+        assert_eq!(
+            best_mount_for(&mounts, "/home/user/data/x"),
+            Some("/home/user/data")
+        );
         assert_eq!(best_mount_for(&mounts, "/home/bob"), Some("/home"));
         assert_eq!(best_mount_for(&mounts, "/etc/passwd"), Some("/"));
         assert_eq!(best_mount_for(&mounts, "/homestead"), Some("/")); // not /home
-        assert_eq!(best_mount_for(&mounts, "/home"), Some("/home"));   // exact
-        assert_eq!(best_mount_for(&["/data"], "/etc"), None);          // nothing holds it
+        assert_eq!(best_mount_for(&mounts, "/home"), Some("/home")); // exact
+        assert_eq!(best_mount_for(&["/data"], "/etc"), None); // nothing holds it
     }
 
     #[test]
@@ -3580,10 +4017,19 @@ mod tests {
         // Stem gets a .md extension; an existing .md is not doubled.
         assert_eq!(sanitize_note_name("ideas").as_deref(), Some("ideas.md"));
         assert_eq!(sanitize_note_name("ideas.md").as_deref(), Some("ideas.md"));
-        assert_eq!(sanitize_note_name("  spaced  ").as_deref(), Some("spaced.md"));
+        assert_eq!(
+            sanitize_note_name("  spaced  ").as_deref(),
+            Some("spaced.md")
+        );
         // Path components are stripped → no traversal escapes the notes dir.
-        assert_eq!(sanitize_note_name("../../etc/passwd").as_deref(), Some("passwd.md"));
-        assert_eq!(sanitize_note_name("/abs/secret.md").as_deref(), Some("secret.md"));
+        assert_eq!(
+            sanitize_note_name("../../etc/passwd").as_deref(),
+            Some("passwd.md")
+        );
+        assert_eq!(
+            sanitize_note_name("/abs/secret.md").as_deref(),
+            Some("secret.md")
+        );
         // Nothing usable → None.
         assert_eq!(sanitize_note_name(""), None);
         assert_eq!(sanitize_note_name("   "), None);
@@ -3682,8 +4128,14 @@ mod tests {
             "recursive": true,
         }));
         let txt = res["content"][0]["text"].as_str().unwrap_or("");
-        assert!(txt.contains("escape"), "symlink entry should be listed: {txt}");
-        assert!(txt.contains("symlink"), "symlink must be tagged, not followed: {txt}");
+        assert!(
+            txt.contains("escape"),
+            "symlink entry should be listed: {txt}"
+        );
+        assert!(
+            txt.contains("symlink"),
+            "symlink must be tagged, not followed: {txt}"
+        );
         assert!(
             !txt.contains("passwd") && !txt.contains("/etc/"),
             "must not recurse through a symlink to /etc: {txt}"
@@ -3704,7 +4156,11 @@ mod tests {
         std::env::set_var("AGENTD_WORKSPACE", &ws);
 
         let res = list_dir(&json!({ "path": "missing-dir" }));
-        assert_eq!(res["isError"], json!(true), "must not swallow into []: {res}");
+        assert_eq!(
+            res["isError"],
+            json!(true),
+            "must not swallow into []: {res}"
+        );
         let txt = res["content"][0]["text"].as_str().unwrap_or("");
         assert!(txt.contains("error"), "honest error: {txt}");
         assert!(
@@ -3729,7 +4185,10 @@ mod tests {
         let (root, rel) = confine_io("sub/file", true).expect("pre-swap confine");
         fs::rename(ws.join("sub"), ws.join("sub.bak")).unwrap();
         std::os::unix::fs::symlink("/etc", ws.join("sub")).unwrap();
-        assert!(root.read(&rel).is_err(), "openat2 must refuse the planted /etc hop");
+        assert!(
+            root.read(&rel).is_err(),
+            "openat2 must refuse the planted /etc hop"
+        );
         assert!(
             root.write(&rel, b"pwn", false).is_err(),
             "write must not land at /etc/file"
@@ -3751,7 +4210,10 @@ mod tests {
         }));
         assert_eq!(res["isError"], json!(true));
         let txt = res["content"][0]["text"].as_str().unwrap_or("");
-        assert!(txt.contains("workspace"), "expected a workspace-confinement error, got: {txt}");
+        assert!(
+            txt.contains("workspace"),
+            "expected a workspace-confinement error, got: {txt}"
+        );
 
         // A `..` escape on the output is likewise rejected (not passed to ffmpeg).
         let res2 = audio_normalize(&json!({ "path": "in.wav", "output_path": "../escape.wav" }));
@@ -3766,7 +4228,8 @@ mod tests {
         // Workspace and log dir must be DISJOINT here — with the workspace at
         // /tmp wholesale, a /tmp-based log dir reads as workspace and the
         // write-refusal assertion tests nothing (the first run's mistake).
-        let base = std::env::temp_dir().join(format!("apexos-evidence-test-{}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("apexos-evidence-test-{}", std::process::id()));
         let ws = base.join("ws");
         let log_dir = base.join("log");
         std::fs::create_dir_all(&ws).unwrap();
@@ -3777,12 +4240,21 @@ mod tests {
         // the evidence rule) — first live fire proved no session could. The
         // evidence path must read, never write.
         let evidence = log_dir.join("agents/1.json");
-        assert!(confine(evidence.to_str().unwrap(), false).is_ok(), "evidence must be readable");
-        assert!(confine(evidence.to_str().unwrap(), true).is_err(), "but never writable");
+        assert!(
+            confine(evidence.to_str().unwrap(), false).is_ok(),
+            "evidence must be readable"
+        );
+        assert!(
+            confine(evidence.to_str().unwrap(), true).is_err(),
+            "but never writable"
+        );
         // The root is agents/ ONLY — session transcripts next door in the same
         // log dir stay outside the allowlist.
         let transcript = log_dir.join("sessions/5.jsonl");
-        assert!(confine(transcript.to_str().unwrap(), false).is_err(), "transcripts are not evidence");
+        assert!(
+            confine(transcript.to_str().unwrap(), false).is_err(),
+            "transcripts are not evidence"
+        );
         std::env::remove_var("AGENTD_LOG");
         std::env::set_var("AGENTD_WORKSPACE", "/tmp"); // restore the suite's ambient default
         let _ = std::fs::remove_dir_all(&base);
@@ -3794,8 +4266,8 @@ mod tests {
         // A global env the per-call stamp must override (proves the stamp wins).
         std::env::set_var("AGENTD_WORKSPACE", "/tmp");
 
-        let base  = std::path::Path::new("/tmp/apexos-pa-ws");
-        let luma  = base.join("workspaces").join("LUMA");
+        let base = std::path::Path::new("/tmp/apexos-pa-ws");
+        let luma = base.join("workspaces").join("LUMA");
         let probe = base.join("workspaces").join("PROBE");
         let _ = fs::create_dir_all(&luma);
         let _ = fs::create_dir_all(&probe);
@@ -3810,8 +4282,14 @@ mod tests {
         // LUMA is sealed from a sibling agent's workspace — read and write both fail.
         let probe_secret = probe.join("secret.txt");
         let probe_s = probe_secret.to_string_lossy();
-        assert!(confine(&probe_s, false).is_err(), "LUMA must not read PROBE's ws");
-        assert!(confine(&probe_s, true).is_err(),  "LUMA must not write PROBE's ws");
+        assert!(
+            confine(&probe_s, false).is_err(),
+            "LUMA must not read PROBE's ws"
+        );
+        assert!(
+            confine(&probe_s, true).is_err(),
+            "LUMA must not write PROBE's ws"
+        );
 
         // `..` traversal out of LUMA's root is still rejected.
         assert!(confine("../PROBE/secret.txt", true).is_err());
@@ -3833,7 +4311,9 @@ mod tests {
         assert!(is_blocked_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1))));
         assert!(is_blocked_ip(IpAddr::V6(Ipv6Addr::LOCALHOST)));
         // IPv4-mapped loopback.
-        assert!(is_blocked_ip(IpAddr::V6("::ffff:127.0.0.1".parse().unwrap())));
+        assert!(is_blocked_ip(IpAddr::V6(
+            "::ffff:127.0.0.1".parse().unwrap()
+        )));
         // fe80:: link-local and fc00:: ULA.
         assert!(is_blocked_ip(IpAddr::V6("fe80::1".parse().unwrap())));
         assert!(is_blocked_ip(IpAddr::V6("fc00::1".parse().unwrap())));
@@ -3845,7 +4325,9 @@ mod tests {
         assert!(!is_blocked_ip(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
         assert!(!is_blocked_ip(IpAddr::V4(Ipv4Addr::new(172, 15, 0, 1))));
         assert!(!is_blocked_ip(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1))));
-        assert!(!is_blocked_ip(IpAddr::V6("2606:4700:4700::1111".parse().unwrap())));
+        assert!(!is_blocked_ip(IpAddr::V6(
+            "2606:4700:4700::1111".parse().unwrap()
+        )));
     }
 
     #[test]
@@ -3856,7 +4338,10 @@ mod tests {
         std::env::set_var("AGENTD_EE_CONNECTORS", "1");
         assert_eq!(http_fetch_mode(), HttpFetchMode::Deny);
         let err = http_fetch_policy_gate("https://example.com/x").unwrap_err();
-        assert!(err.contains("disabled") || err.contains("connectors"), "{err}");
+        assert!(
+            err.contains("disabled") || err.contains("connectors"),
+            "{err}"
+        );
         // Explicit open overrides EE signal
         std::env::set_var("AGENTD_HTTP_FETCH_MODE", "open");
         assert_eq!(http_fetch_mode(), HttpFetchMode::Open);
@@ -3870,7 +4355,10 @@ mod tests {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_EE_CONNECTORS");
         std::env::set_var("AGENTD_HTTP_FETCH_MODE", "allowlist");
-        std::env::set_var("AGENTD_HTTP_FETCH_ALLOWLIST", "api.example.com,cdn.example.com");
+        std::env::set_var(
+            "AGENTD_HTTP_FETCH_ALLOWLIST",
+            "api.example.com,cdn.example.com",
+        );
         assert!(http_fetch_policy_gate("https://api.example.com/v1").is_ok());
         assert!(http_fetch_policy_gate("https://evil.example.com/").is_err());
         std::env::set_var("AGENTD_HTTP_FETCH_ALLOWLIST", "");
@@ -3972,7 +4460,10 @@ mod tests {
         assert!(ok(&git_init(&json!({}))), "init failed");
         // Commit a new file (stage-all path).
         fs::write(ws.join("hello.txt"), "hi").unwrap();
-        assert!(ok(&git_commit(&json!({ "message": "first commit" }))), "commit failed");
+        assert!(
+            ok(&git_commit(&json!({ "message": "first commit" }))),
+            "commit failed"
+        );
         // git_log surfaces the commit message.
         let r = git_log(&json!({ "n": 5 }));
         let inner: Value = serde_json::from_str(r["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -4053,9 +4544,15 @@ mod tests {
             ],
         );
 
-        assert!(ok(&git_commit(&json!({ "message": "hooked" }))), "commit should ignore pre-commit");
+        assert!(
+            ok(&git_commit(&json!({ "message": "hooked" }))),
+            "commit should ignore pre-commit"
+        );
         assert!(ok(&git_status(&json!({}))), "status should ignore alias");
-        assert!(ok(&git_diff(&json!({}))), "diff should ignore diff.external");
+        assert!(
+            ok(&git_diff(&json!({}))),
+            "diff should ignore diff.external"
+        );
         assert!(!ws.join("PWNED_HOOK").exists(), "pre-commit hook ran");
         assert!(!ws.join("PWNED_ALIAS").exists(), "alias.status ran");
         assert!(!ws.join("PWNED_DIFF").exists(), "diff.external ran");
@@ -4091,19 +4588,29 @@ mod tests {
         assert_eq!(i["new_branch"], true);
         let wt = i["worktree"].as_str().unwrap().to_string();
         assert!(wt.contains("code/.worktrees/apex-w-0.1"), "{wt}");
-        assert!(Path::new(&wt).join(".git").exists(), "worktree not materialized");
+        assert!(
+            Path::new(&wt).join(".git").exists(),
+            "worktree not materialized"
+        );
 
         let l = inner(&git_worktree(&json!({ "action": "list" })));
         assert!(l["output"].as_str().unwrap().contains("apex/w/0.1"));
 
         // A clean worktree removes; the BRANCH survives in the repo (the
         // reason `remove` can be policy-allow: nothing committed is lost).
-        assert!(ok(&git_worktree(&json!({ "action": "remove", "worktree": wt }))));
+        assert!(ok(&git_worktree(
+            &json!({ "action": "remove", "worktree": wt })
+        )));
         let b = inner(&git_branch(&json!({})));
-        assert!(b["output"].as_str().unwrap().contains("apex/w/0.1"), "branch must survive removal");
+        assert!(
+            b["output"].as_str().unwrap().contains("apex/w/0.1"),
+            "branch must survive removal"
+        );
 
         // Re-adding the surviving branch checks it out instead of forking.
-        let r2 = git_worktree(&json!({ "action": "add", "branch": "apex/w/0.1", "worktree": "code/.worktrees/again" }));
+        let r2 = git_worktree(
+            &json!({ "action": "add", "branch": "apex/w/0.1", "worktree": "code/.worktrees/again" }),
+        );
         assert!(ok(&r2), "{r2}");
         assert_eq!(inner(&r2)["new_branch"], false);
 
@@ -4122,12 +4629,36 @@ mod tests {
         std::env::set_var("AGENTD_WORKSPACE", &ws);
         std::env::remove_var("AGENTD_GIT_ROOTS");
         let err = |r: &Value| r.get("isError").is_some();
-        assert!(err(&git_worktree(&json!({ "action": "add" }))), "branch required");
-        assert!(err(&git_worktree(&json!({ "action": "add", "branch": "-evil" }))), "option injection");
-        assert!(err(&git_worktree(&json!({ "action": "add", "branch": "x", "worktree": "/etc/wt" }))), "worktree dir must be workspace-confined");
-        assert!(err(&git_worktree(&json!({ "action": "add", "branch": "x", "worktree": "../out" }))), "traversal");
-        assert!(err(&git_worktree(&json!({ "action": "remove" }))), "worktree required for remove");
-        assert!(err(&git_worktree(&json!({ "action": "explode" }))), "unknown action");
+        assert!(
+            err(&git_worktree(&json!({ "action": "add" }))),
+            "branch required"
+        );
+        assert!(
+            err(&git_worktree(
+                &json!({ "action": "add", "branch": "-evil" })
+            )),
+            "option injection"
+        );
+        assert!(
+            err(&git_worktree(
+                &json!({ "action": "add", "branch": "x", "worktree": "/etc/wt" })
+            )),
+            "worktree dir must be workspace-confined"
+        );
+        assert!(
+            err(&git_worktree(
+                &json!({ "action": "add", "branch": "x", "worktree": "../out" })
+            )),
+            "traversal"
+        );
+        assert!(
+            err(&git_worktree(&json!({ "action": "remove" }))),
+            "worktree required for remove"
+        );
+        assert!(
+            err(&git_worktree(&json!({ "action": "explode" }))),
+            "unknown action"
+        );
         assert_eq!(worktree_dir_name("apex/w/0.1.2"), "apex-w-0.1.2");
         std::env::remove_var("AGENTD_WORKSPACE");
         let _ = fs::remove_dir_all(&ws);
@@ -4156,10 +4687,10 @@ mod tests {
     fn ssrf_blocks_encoded_ipv4_loopback() {
         // The url crate normalizes these to 127.0.0.1; the guard must catch them.
         for u in [
-            "http://0x7f000001/",   // hex
-            "http://2130706433/",   // decimal
-            "http://0177.0.0.1/",   // octal first octet
-            "http://127.0.0.1./",   // trailing dot
+            "http://0x7f000001/", // hex
+            "http://2130706433/", // decimal
+            "http://0177.0.0.1/", // octal first octet
+            "http://127.0.0.1./", // trailing dot
         ] {
             assert!(ssrf_guard(u).is_err(), "must block encoded loopback {u}");
         }
@@ -4170,12 +4701,12 @@ mod tests {
         // Regression guard for the bracket-stripping fix: IPv6 literals must be
         // caught by is_blocked_ip directly (not leak to a DNS lookup).
         for u in [
-            "http://[::1]/",                 // loopback
-            "http://[::ffff:127.0.0.1]/",    // v4-mapped loopback
-            "http://[::ffff:10.0.0.1]/",     // v4-mapped private
-            "http://[fe80::1]/",             // link-local
-            "http://[fc00::1]/",             // unique-local
-            "http://[::]/",                  // unspecified
+            "http://[::1]/",              // loopback
+            "http://[::ffff:127.0.0.1]/", // v4-mapped loopback
+            "http://[::ffff:10.0.0.1]/",  // v4-mapped private
+            "http://[fe80::1]/",          // link-local
+            "http://[fc00::1]/",          // unique-local
+            "http://[::]/",               // unspecified
         ] {
             let r = ssrf_guard(u);
             assert!(r.is_err(), "must block IPv6 literal {u}, got {r:?}");
@@ -4202,17 +4733,39 @@ mod tests {
         use std::net::IpAddr;
         use std::str::FromStr;
         let blocked = [
-            "127.0.0.1", "127.9.9.9", "10.0.0.1", "172.16.0.1", "172.31.255.255",
-            "192.168.0.1", "169.254.1.1", "0.0.0.0",
-            "::1", "::", "::ffff:127.0.0.1", "::ffff:192.168.1.1",
-            "fe80::1", "fc00::1", "fd12:3456::1",
+            "127.0.0.1",
+            "127.9.9.9",
+            "10.0.0.1",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.0.1",
+            "169.254.1.1",
+            "0.0.0.0",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.1",
+            "fe80::1",
+            "fc00::1",
+            "fd12:3456::1",
         ];
         for ip in blocked {
-            assert!(is_blocked_ip(IpAddr::from_str(ip).unwrap()), "{ip} must be blocked");
+            assert!(
+                is_blocked_ip(IpAddr::from_str(ip).unwrap()),
+                "{ip} must be blocked"
+            );
         }
-        let allowed = ["8.8.8.8", "1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"];
+        let allowed = [
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+        ];
         for ip in allowed {
-            assert!(!is_blocked_ip(IpAddr::from_str(ip).unwrap()), "{ip} must be allowed");
+            assert!(
+                !is_blocked_ip(IpAddr::from_str(ip).unwrap()),
+                "{ip} must be allowed"
+            );
         }
     }
 
@@ -4243,14 +4796,26 @@ mod tests {
     fn ui_app_arg_is_a_closed_enum() {
         // Every catalog slug validates (and trims).
         for app in UI_APPS {
-            assert!(ui_app_arg(&json!({ "app": app })).is_ok(), "must allow {app}");
-            assert_eq!(ui_app_arg(&json!({ "app": format!(" {app} ") })).unwrap(), *app);
+            assert!(
+                ui_app_arg(&json!({ "app": app })).is_ok(),
+                "must allow {app}"
+            );
+            assert_eq!(
+                ui_app_arg(&json!({ "app": format!(" {app} ") })).unwrap(),
+                *app
+            );
         }
         // Anything else — misspellings, titles, injections — is inexpressible.
         for bad in ["Settings", "sensors", "event_log", "../etc", "", "xterm"] {
-            assert!(ui_app_arg(&json!({ "app": bad })).is_err(), "must reject {bad:?}");
+            assert!(
+                ui_app_arg(&json!({ "app": bad })).is_err(),
+                "must reject {bad:?}"
+            );
         }
-        assert!(ui_app_arg(&json!({})).is_err(), "missing app must be rejected");
+        assert!(
+            ui_app_arg(&json!({})).is_err(),
+            "missing app must be rejected"
+        );
     }
 
     #[test]
@@ -4270,7 +4835,10 @@ mod tests {
         assert_eq!(body["action"], "open");
         assert_eq!(body["hint"], "thermal");
 
-        for (f, action) in [(ui_close as fn(&Value) -> Value, "close"), (ui_focus, "focus")] {
+        for (f, action) in [
+            (ui_close as fn(&Value) -> Value, "close"),
+            (ui_focus, "focus"),
+        ] {
             let out = f(&json!({ "app": "terminal" }));
             let body: Value =
                 serde_json::from_str(out["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -4282,8 +4850,7 @@ mod tests {
     #[test]
     fn ui_arrange_validates_layout_and_apps() {
         let ok = ui_arrange(&json!({ "layout": "main-side", "apps": ["sensor", "chat"] }));
-        let body: Value =
-            serde_json::from_str(ok["content"][0]["text"].as_str().unwrap()).unwrap();
+        let body: Value = serde_json::from_str(ok["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(body["layout"], "main-side");
         assert_eq!(body["apps"], json!(["sensor", "chat"]));
 
@@ -4301,7 +4868,11 @@ mod tests {
             json!({ "layout": "grid",
                     "apps": ["chat","system","sensor","sessions","settings","terminal","mesh"] }),
         ] {
-            assert_eq!(ui_arrange(&bad)["isError"], json!(true), "must reject {bad}");
+            assert_eq!(
+                ui_arrange(&bad)["isError"],
+                json!(true),
+                "must reject {bad}"
+            );
         }
         // Duplicates collapse instead of erroring (a retry-ish call stays valid).
         let dup = ui_arrange(&json!({ "layout": "split", "apps": ["chat", "chat", "sensor"] }));
@@ -4336,9 +4907,14 @@ mod tests {
         assert_eq!(
             UI_REFLEX_TRIGGERS,
             &[
-                "sensor_alert", "wake_triggered", "mesh_message",
-                "mesh_node_status", "goal_state_changed", "council_started",
-                "evolution_proposed", "error",
+                "sensor_alert",
+                "wake_triggered",
+                "mesh_message",
+                "mesh_node_status",
+                "goal_state_changed",
+                "council_started",
+                "evolution_proposed",
+                "error",
             ]
         );
         assert_eq!(UI_REFLEX_ACTIONS, &["open", "focus", "close"]);
@@ -4378,7 +4954,9 @@ mod tests {
         assert!(is_secret_path(Path::new("/etc/agentd/ui.env")));
         assert!(is_secret_path(Path::new("/etc/agentd/ui.env.bak")));
         assert!(!is_secret_path(Path::new("/etc/agentd/soul.md")));
-        assert!(!is_secret_path(Path::new("/etc/agentd/parts/inventory.toml")));
+        assert!(!is_secret_path(Path::new(
+            "/etc/agentd/parts/inventory.toml"
+        )));
     }
 
     #[test]
@@ -4386,8 +4964,7 @@ mod tests {
         // SA-13 contract: the shipped unit must not EnvironmentFile the full
         // agentd secret set, must drop uid 0 by default, and must sandbox FS.
         let unit = std::fs::read_to_string(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../deploy/apexos-rs-ui.service"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../deploy/apexos-rs-ui.service"),
         )
         .expect("deploy/apexos-rs-ui.service");
         assert!(
@@ -4518,7 +5095,11 @@ mod tests {
 
     #[test]
     fn call_for_rejects_the_other_class() {
-        let err = call_for("http_fetch", &json!({"url": "https://example.com"}), Some(ToolClass::Fs));
+        let err = call_for(
+            "http_fetch",
+            &json!({"url": "https://example.com"}),
+            Some(ToolClass::Fs),
+        );
         assert_eq!(err["isError"], json!(true));
         let err = call_for("run_command", &json!({"cmd": "true"}), Some(ToolClass::Net));
         assert_eq!(err["isError"], json!(true));
@@ -4537,4 +5118,3 @@ mod tests {
         assert!(parse_class("gpu").is_err());
     }
 }
-

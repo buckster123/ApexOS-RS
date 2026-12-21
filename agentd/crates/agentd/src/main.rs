@@ -5,32 +5,32 @@ mod scheduler;
 use scheduler::{load_schedules, run_scheduler, spawn_scheduler_handler, SchedulerState};
 mod council_handler;
 use council_handler::spawn_council_handler;
-mod health;
-mod self_update;
 mod consolidate;
 mod dream_digest;
-mod rehearse;
 mod evolution;
 mod goal;
+mod health;
 mod mandala;
+mod rehearse;
 mod remote;
 mod review;
-mod worker;
+mod self_update;
 mod sensor_config;
+mod worker;
 
+use apexos_agent::{run_turn, RoutingProvider, TurnEngine};
 use apexos_core::{
     ActionId, Bus, ContentBlock, Event, EvolutionId, EvolutionProposal, ImageSource, Message,
-    PluginId, PolicyMode, SessionId, SensorReading, Subsystem, SystemState, ToolOutput, ToolSpec,
+    PluginId, PolicyMode, SensorReading, SessionId, Subsystem, SystemState, ToolOutput, ToolSpec,
 };
 use apexos_gateway::{
     serve, ConsolidateReq, GatewayState, PeerRegistry, SessionRetireKind, SessionRetireReq,
     SpawnReq,
 };
 use apexos_plugins::{
-    load as load_plugins, PluginConfig, PolicyConfig, PolicyEngine, RestartPolicy,
-    Supervisor, SupervisorCmd, ToolProxy, VastState,
+    load as load_plugins, PluginConfig, PolicyConfig, PolicyEngine, RestartPolicy, Supervisor,
+    SupervisorCmd, ToolProxy, VastState,
 };
-use apexos_agent::{RoutingProvider, TurnEngine, run_turn};
 use apexos_store::run_log_writer;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -44,16 +44,14 @@ use tokio::sync::{broadcast, mpsc, Mutex, RwLock};
 use tokio::task::AbortHandle;
 
 fn load_soul() -> (PathBuf, String) {
-    let path = std::env::var("AGENTD_SOUL")
-        .unwrap_or_else(|_| "/etc/agentd/soul.md".into());
+    let path = std::env::var("AGENTD_SOUL").unwrap_or_else(|_| "/etc/agentd/soul.md".into());
     match std::fs::read_to_string(&path) {
         Ok(s) if !s.trim().is_empty() => {
             eprintln!("[agentd] soul loaded from {path}");
             (PathBuf::from(&path), s)
         }
         _ => {
-            let dev = std::env::var("AGENTD_SOUL_DEV")
-                .unwrap_or_else(|_| "config/soul.md".into());
+            let dev = std::env::var("AGENTD_SOUL_DEV").unwrap_or_else(|_| "config/soul.md".into());
             match std::fs::read_to_string(&dev) {
                 Ok(s) if !s.trim().is_empty() => {
                     eprintln!("[agentd] soul loaded from {dev}");
@@ -72,14 +70,18 @@ fn load_soul() -> (PathBuf, String) {
 fn load_api_key() -> String {
     // 1. Environment variable (set by systemd EnvironmentFile or shell)
     if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
-        if !k.is_empty() { return k; }
+        if !k.is_empty() {
+            return k;
+        }
     }
     // 2. Runtime file written by the browser UI key-entry flow
-    let path = std::env::var("AGENTD_KEY_FILE")
-        .unwrap_or_else(|_| "/var/lib/agentd/.api_key".into());
+    let path =
+        std::env::var("AGENTD_KEY_FILE").unwrap_or_else(|_| "/var/lib/agentd/.api_key".into());
     if let Ok(k) = std::fs::read_to_string(&path) {
         let k = k.trim().to_string();
-        if !k.is_empty() { return k; }
+        if !k.is_empty() {
+            return k;
+        }
     }
     String::new()
 }
@@ -141,9 +143,15 @@ async fn main() -> anyhow::Result<()> {
     let oai_keys = load_oai_key_ring();
     {
         let mut parts = Vec::new();
-        if oai_keys.slot_set("oai") { parts.push("oai"); }
-        if oai_keys.slot_set("openrouter") { parts.push("openrouter"); }
-        if oai_keys.slot_set("xai") { parts.push("xai"); }
+        if oai_keys.slot_set("oai") {
+            parts.push("oai");
+        }
+        if oai_keys.slot_set("openrouter") {
+            parts.push("openrouter");
+        }
+        if oai_keys.slot_set("xai") {
+            parts.push("xai");
+        }
         if parts.is_empty() {
             eprintln!("[agentd] no OAI-compat keys (OAI/OPENROUTER/XAI) — set via Settings or env");
         } else {
@@ -166,26 +174,37 @@ async fn main() -> anyhow::Result<()> {
         "[agentd] backend: {}, model: {}{}",
         boot_cfg.backend,
         boot_cfg.model,
-        if persisted_backend.is_some() { " (persisted)" } else { "" }
+        if persisted_backend.is_some() {
+            " (persisted)"
+        } else {
+            ""
+        }
     );
     // Keep the resolved boot model owned (clone into the arc) — the vast hot-swap
     // block reverts to this exact value, which is correct even when AGENTD_MODEL is
     // unset (the per-backend default), unlike re-reading AGENTD_MODEL alone.
     let default_model = boot_cfg.model.clone();
-    let model_arc        = Arc::new(RwLock::new(boot_cfg.model.clone()));
-    let backend_arc      = Arc::new(RwLock::new(boot_cfg.backend.clone()));
+    let model_arc = Arc::new(RwLock::new(boot_cfg.model.clone()));
+    let backend_arc = Arc::new(RwLock::new(boot_cfg.backend.clone()));
     let oai_base_url_arc = Arc::new(RwLock::new(boot_cfg.oai_base_url.clone()));
 
     // Load policy config and wrap in a shared Arc so the evolution applier can hot-swap it.
     let policy_path = PathBuf::from(
-        std::env::var("AGENTD_POLICY_TOML")
-            .unwrap_or_else(|_| "config/policy.toml".into())
+        std::env::var("AGENTD_POLICY_TOML").unwrap_or_else(|_| "config/policy.toml".into()),
     );
     let policy_config = match PolicyConfig::load(&policy_path) {
-        Ok(c)  => { eprintln!("[agentd] policy mode: {:?}", c.mode); c }
-        Err(e) => { eprintln!("[agentd] policy config: {e} — using defaults"); PolicyConfig::default() }
+        Ok(c) => {
+            eprintln!("[agentd] policy mode: {:?}", c.mode);
+            c
+        }
+        Err(e) => {
+            eprintln!("[agentd] policy config: {e} — using defaults");
+            PolicyConfig::default()
+        }
     };
-    let policy_mode_str = format!("{:?}", policy_config.mode).to_lowercase().replace("autoedit", "auto-edit");
+    let policy_mode_str = format!("{:?}", policy_config.mode)
+        .to_lowercase()
+        .replace("autoedit", "auto-edit");
     let policy_mode_arc: Arc<RwLock<String>> = Arc::new(RwLock::new(policy_mode_str));
     let policy_arc: Arc<RwLock<PolicyEngine>> =
         Arc::new(RwLock::new(PolicyEngine::new(policy_config)));
@@ -207,9 +226,7 @@ async fn main() -> anyhow::Result<()> {
             .ok()
             .or_else(|| std::env::var("EE_ADMIN_URL").ok());
         match sidecar {
-            Some(u) => eprintln!(
-                "[agentd] enterprise tool-gate: ON (sidecar {u}, workspace {ws})"
-            ),
+            Some(u) => eprintln!("[agentd] enterprise tool-gate: ON (sidecar {u}, workspace {ws})"),
             None => eprintln!(
                 "[agentd] enterprise tool-gate: ON (local fail-closed shim, workspace {ws})"
             ),
@@ -225,8 +242,8 @@ async fn main() -> anyhow::Result<()> {
             while let Some(mode_str) = policy_set_rx.recv().await {
                 let new_mode = match mode_str.as_str() {
                     "auto-edit" => PolicyMode::AutoEdit,
-                    "yolo"      => PolicyMode::Yolo,
-                    _           => PolicyMode::Suggest,
+                    "yolo" => PolicyMode::Yolo,
+                    _ => PolicyMode::Suggest,
                 };
                 policy_arc2.write().await.config.mode = new_mode;
                 *policy_mode_arc2.write().await = mode_str.clone();
@@ -236,35 +253,34 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Gateway
-    let ui_dir = PathBuf::from(
-        std::env::var("AGENTD_UI").unwrap_or_else(|_| "ui".into())
-    );
-    let log_dir = PathBuf::from(
-        std::env::var("AGENTD_LOG").unwrap_or_else(|_| "events".into())
-    );
+    let ui_dir = PathBuf::from(std::env::var("AGENTD_UI").unwrap_or_else(|_| "ui".into()));
+    let log_dir = PathBuf::from(std::env::var("AGENTD_LOG").unwrap_or_else(|_| "events".into()));
 
     // Session store — init early so histories and next_session_id are ready for GatewayState.
     let session_store = Arc::new(SessionStore::new(&log_dir));
     session_store.init().await?;
-    let session_index = match apexos_core::SessionIndex::open(
-        session_store.sessions_dir.join("index.sqlite"),
-    ) {
-        Ok(idx) => {
-            session_store.set_index(idx.clone());
-            let dir = session_store.sessions_dir.clone();
-            let idx2 = idx.clone();
-            match tokio::task::spawn_blocking(move || idx2.catch_up_dir(&dir)).await {
-                Ok(Ok(n)) => eprintln!("[session] FTS5 catch-up indexed {n} messages"),
-                Ok(Err(e)) => eprintln!("[session] FTS5 catch-up failed: {e} — session_search will scan JSONL"),
-                Err(e) => eprintln!("[session] FTS5 catch-up join: {e}"),
+    let session_index =
+        match apexos_core::SessionIndex::open(session_store.sessions_dir.join("index.sqlite")) {
+            Ok(idx) => {
+                session_store.set_index(idx.clone());
+                let dir = session_store.sessions_dir.clone();
+                let idx2 = idx.clone();
+                match tokio::task::spawn_blocking(move || idx2.catch_up_dir(&dir)).await {
+                    Ok(Ok(n)) => eprintln!("[session] FTS5 catch-up indexed {n} messages"),
+                    Ok(Err(e)) => eprintln!(
+                        "[session] FTS5 catch-up failed: {e} — session_search will scan JSONL"
+                    ),
+                    Err(e) => eprintln!("[session] FTS5 catch-up join: {e}"),
+                }
+                Some(idx)
             }
-            Some(idx)
-        }
-        Err(e) => {
-            eprintln!("[session] FTS5 index open failed ({e}) — session_search will scan JSONL");
-            None
-        }
-    };
+            Err(e) => {
+                eprintln!(
+                    "[session] FTS5 index open failed ({e}) — session_search will scan JSONL"
+                );
+                None
+            }
+        };
     let initial_histories = session_store.load_all().await;
 
     // Mesh a2a per-peer session map (peer node_id → SessionId on this node).
@@ -280,19 +296,21 @@ async fn main() -> anyhow::Result<()> {
 
     // Per-peer inbox unread (cross-restart persistence) — session id → unread state.
     let mesh_unread_path = log_dir.join("mesh_unread.json");
-    let mesh_unread: HashMap<u64, apexos_gateway::MeshUnread> = std::fs::read_to_string(&mesh_unread_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mesh_unread: HashMap<u64, apexos_gateway::MeshUnread> =
+        std::fs::read_to_string(&mesh_unread_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
     let mesh_unread = Arc::new(std::sync::Mutex::new(mesh_unread));
 
     // Federation observability counters (principle 6, receiver-side v1) —
     // peer node_id → inbound memories/duplicates/recall stats, cross-restart.
     let fed_stats_path = log_dir.join("mesh_fed_stats.json");
-    let fed_stats: HashMap<String, apexos_gateway::PeerFedStats> = std::fs::read_to_string(&fed_stats_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let fed_stats: HashMap<String, apexos_gateway::PeerFedStats> =
+        std::fs::read_to_string(&fed_stats_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
     let fed_stats = Arc::new(std::sync::Mutex::new(fed_stats));
 
     // Server-issued session IDs — start above any IDs already loaded from disk
@@ -300,9 +318,12 @@ async fn main() -> anyhow::Result<()> {
     // from the seed (belt to load_all's braces): the ordinary counter must never
     // be dragged into `[WORKER_SESSION_BASE, …)` by a persisted worker file, or
     // the three-way id partition (normal/worker/spawn) collapses forever.
-    let max_loaded_sid = initial_histories.keys().map(|s| s.0)
+    let max_loaded_sid = initial_histories
+        .keys()
+        .map(|s| s.0)
         .filter(|&id| id < apexos_core::WORKER_SESSION_BASE)
-        .max().unwrap_or(0)
+        .max()
+        .unwrap_or(0)
         .max(max_mesh_sid);
     let next_session_id = Arc::new(AtomicU64::new(max_loaded_sid + 1));
     let mesh_sessions = Arc::new(std::sync::Mutex::new(mesh_sessions));
@@ -327,9 +348,7 @@ async fn main() -> anyhow::Result<()> {
         }
         Arc::new(t)
     };
-    let api_token = Arc::new(
-        std::env::var("AGENTD_TOKEN").unwrap_or_default()
-    );
+    let api_token = Arc::new(std::env::var("AGENTD_TOKEN").unwrap_or_default());
     let api_token_empty = api_token.is_empty();
     if api_token_empty {
         eprintln!("[agentd] AGENTD_TOKEN not set — API auth disabled (safe only on 127.0.0.1)");
@@ -340,11 +359,11 @@ async fn main() -> anyhow::Result<()> {
     let (soul_path, soul_content) = load_soul();
 
     // Council shared state — created early so GatewayState can hold Arc clones.
-    let council_butt_in:  apexos_gateway::CouncilButtInMap   = Arc::new(Mutex::new(HashMap::new()));
+    let council_butt_in: apexos_gateway::CouncilButtInMap = Arc::new(Mutex::new(HashMap::new()));
     let council_sessions: apexos_gateway::CouncilSessionsMap = Arc::new(Mutex::new(Vec::new()));
-    let council_next_id   = Arc::new(AtomicU64::new(1));
+    let council_next_id = Arc::new(AtomicU64::new(1));
     let (council_tx, council_rx) = mpsc::channel::<(SessionId, ActionId, serde_json::Value)>(8);
-    let council_start_tx  = council_tx.clone();
+    let council_start_tx = council_tx.clone();
     // M1d: the worker driver convenes orbit councils (sentinel session — no
     // ToolResult); cloned HERE because council_tx MOVES into the supervisor.
     let worker_council_tx = council_tx.clone();
@@ -354,43 +373,48 @@ async fn main() -> anyhow::Result<()> {
     let next_goal_id = Arc::new(AtomicU64::new(1));
     let (goal_tx, goal_rx) = mpsc::channel::<(SessionId, ActionId, String, serde_json::Value)>(8);
     let goals_path = log_dir.join("goals.json"); // P2d: goals survive a daemon restart
-    // #3 goal-scoped yolo: sessions of yolo:true goals — shared driver↔supervisor so the
-    // approval gate auto-approves a trusted goal's OWN ask tools (scoped to that session).
+                                                 // #3 goal-scoped yolo: sessions of yolo:true goals — shared driver↔supervisor so the
+                                                 // approval gate auto-approves a trusted goal's OWN ask tools (scoped to that session).
     let goal_yolo: apexos_core::GoalYoloSessions =
         std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
 
     // Worker driver (Fabrica W1a, docs/fabrica.md): task_fanout/list_workers forward
     // here; the driver owns the worker map, counters, and workers.json.
-    let (worker_tx, worker_rx) = mpsc::channel::<(SessionId, ActionId, String, serde_json::Value)>(8);
+    let (worker_tx, worker_rx) =
+        mpsc::channel::<(SessionId, ActionId, String, serde_json::Value)>(8);
     let workers_path = log_dir.join("workers.json"); // restart: Running→Parked, never lost
     let batches_path = log_dir.join("batches.json"); // batch deadlines survive restarts
-    let agents_dir   = log_dir.join("agents");       // terminal evidence files (the evidence rule)
+    let agents_dir = log_dir.join("agents"); // terminal evidence files (the evidence rule)
     let mandalas_path = log_dir.join("mandalas.json"); // M1a: mandala records
-    let worktrees_dir = log_dir.join("worktrees");     // M1a: THE FILESYSTEM IS THE TREE
-    // W2 mesh workers: conductor-side mirror rows live in their OWN file — peer
-    // worker-session ids collide numerically across nodes, so a remote row must
-    // never masquerade as a PersistedWorker (it would reload as a phantom local
-    // parked worker). The gateway's /api/worker/* handlers forward peer requests
-    // to the driver's mesh arm over this channel (the SpawnReq idiom).
+    let worktrees_dir = log_dir.join("worktrees"); // M1a: THE FILESYSTEM IS THE TREE
+                                                   // W2 mesh workers: conductor-side mirror rows live in their OWN file — peer
+                                                   // worker-session ids collide numerically across nodes, so a remote row must
+                                                   // never masquerade as a PersistedWorker (it would reload as a phantom local
+                                                   // parked worker). The gateway's /api/worker/* handlers forward peer requests
+                                                   // to the driver's mesh arm over this channel (the SpawnReq idiom).
     let remotes_path = log_dir.join("remote_workers.json");
-    let (worker_mesh_tx, worker_mesh_rx) = tokio::sync::mpsc::channel::<apexos_gateway::WorkerMeshReq>(16);
-    let mesh_workers_enabled = std::env::var("AGENTD_MESH_WORKERS").map(|v| v != "0").unwrap_or(true);
+    let (worker_mesh_tx, worker_mesh_rx) =
+        tokio::sync::mpsc::channel::<apexos_gateway::WorkerMeshReq>(16);
+    let mesh_workers_enabled = std::env::var("AGENTD_MESH_WORKERS")
+        .map(|v| v != "0")
+        .unwrap_or(true);
     if !mesh_workers_enabled {
         eprintln!("[agentd] mesh workers DISABLED (AGENTD_MESH_WORKERS=0) — /api/worker/* and task_fanout{{node}} refuse");
     }
     // W2: live worker-load gauges, folded into /api/capabilities so conductors
     // can route by free capacity ("the colony as the worker pool").
-    let worker_slots_gauge  = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let worker_slots_gauge = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let worker_queued_gauge = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // Cap resolved once at boot (env wins, else the hardware tier's default) —
     // computed HERE so the capabilities refresher can advertise it.
     let hw_tier = tier_from_ram(read_ram_mb());
-    let worker_cap = worker::worker_cap_from_env(std::env::var("AGENTD_WORKER_CAP").ok().as_deref(), hw_tier);
+    let worker_cap =
+        worker::worker_cap_from_env(std::env::var("AGENTD_WORKER_CAP").ok().as_deref(), hw_tier);
     eprintln!("[agentd] worker cap: {worker_cap} (tier {hw_tier}; AGENTD_WORKER_CAP overrides)");
 
     // Peer registry — /etc/agentd/peers.toml (created empty if missing)
     let peers_path = PathBuf::from(
-        std::env::var("PEERS_TOML").unwrap_or_else(|_| "/etc/agentd/peers.toml".into())
+        std::env::var("PEERS_TOML").unwrap_or_else(|_| "/etc/agentd/peers.toml".into()),
     );
     if !peers_path.exists() {
         let _ = std::fs::write(&peers_path, "# ApexOS mesh peers\n");
@@ -405,13 +429,15 @@ async fn main() -> anyhow::Result<()> {
     // soldering) doesn't trip an autonomous alert (a sustained real fire still does).
     // Shared so the sensor-alert loop reads it and the gateway (Settings toggle) flips it.
     let sensor_config_path = log_dir.join("sensor_config.json");
-    let sensor_profile = Arc::new(std::sync::RwLock::new(
-        sensor_config::load_profile(&sensor_config_path),
-    ));
+    let sensor_profile = Arc::new(std::sync::RwLock::new(sensor_config::load_profile(
+        &sensor_config_path,
+    )));
     let vast_state = VastState::new();
     {
         let vs = vast_state.clone();
-        tokio::spawn(async move { vs.try_restore().await; });
+        tokio::spawn(async move {
+            vs.try_restore().await;
+        });
     }
     // Single source of truth for the node's mesh identity (env APEX_NODE_ID or
     // hostname) — shared with the cross-node a2a sender via apexos_core::node_id().
@@ -421,14 +447,16 @@ async fn main() -> anyhow::Result<()> {
     // a `hello` frame may bind its session to an agent; the Cerebro stamp + CCBS
     // boot resolve identity here, falling back to the node default when unbound.
     // Shared across gateway (writes), supervisor (stamp), and router (boot).
-    let session_bindings: apexos_core::SessionBindings = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let session_bindings: apexos_core::SessionBindings =
+        Arc::new(std::sync::Mutex::new(HashMap::new()));
     let mesh_hops: apexos_core::MeshHops = Arc::new(std::sync::Mutex::new(HashMap::new()));
 
     // Per-session active persona/skin (ui-glowup G5 tier-2). The UI sends the
     // human's chosen persona over the WS (`set_persona` / `hello{persona}`); the
     // gateway writes this map, root_turn reads it to append the matching response-
     // style fragment. Shared gateway↔router exactly like `session_bindings`.
-    let persona_sessions: apexos_core::PersonaSessions = Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let persona_sessions: apexos_core::PersonaSessions =
+        Arc::new(std::sync::Mutex::new(HashMap::new()));
 
     // Identity registry (docs/agent-identity.md 3a/3b-2): users + agents. Seed the
     // default owner + built-in APEX (pointing at the live soul.md) on a fresh node.
@@ -446,7 +474,13 @@ async fn main() -> anyhow::Result<()> {
     // Created here (before the gateway) so GatewayState, the engine, and the self-update
     // reviewer all share the one arc. See apexos_agent::cache.
     let cache_arc = Arc::new(RwLock::new(apexos_agent::CacheConfig::from_env()));
-    eprintln!("[agentd] prompt cache: {}", cache_arc.try_read().map(|c| c.summary()).unwrap_or_default());
+    eprintln!(
+        "[agentd] prompt cache: {}",
+        cache_arc
+            .try_read()
+            .map(|c| c.summary())
+            .unwrap_or_default()
+    );
 
     // Per-task model pins (Fabrica W1d): task_fanout{model?} runs a worker on a
     // sibling provider sharing every live arc except a PINNED model — same
@@ -461,17 +495,22 @@ async fn main() -> anyhow::Result<()> {
         let k = api_key_arc.clone();
         let ok = oai_keys_arc.clone();
         let c = cache_arc.clone();
-        Arc::new(move |model: String| RoutingProvider::new(
-            b.clone(), u.clone(), k.clone(), ok.clone(),
-            Arc::new(RwLock::new(model)), c.clone(),
-        ))
+        Arc::new(move |model: String| {
+            RoutingProvider::new(
+                b.clone(),
+                u.clone(),
+                k.clone(),
+                ok.clone(),
+                Arc::new(RwLock::new(model)),
+                c.clone(),
+            )
+        })
     };
 
     // Session-consolidation channel: the gateway handler sends a request, an
     // agentd worker (spawned below, once the engine + ToolProxy exist) does the
     // LLM summary + Cerebro session_save and replies on the oneshot.
-    let (consolidate_tx, mut consolidate_rx) =
-        tokio::sync::mpsc::channel::<ConsolidateReq>(8);
+    let (consolidate_tx, mut consolidate_rx) = tokio::sync::mpsc::channel::<ConsolidateReq>(8);
     let (session_retire_tx, session_retire_rx) =
         tokio::sync::mpsc::channel::<apexos_gateway::SessionRetireReq>(8);
 
@@ -501,7 +540,9 @@ async fn main() -> anyhow::Result<()> {
     // (history_config.json wins on restart, like backend_config) — live-tunable
     // via /api/history, read by the router once per prompt.
     let env_history_budget: usize = std::env::var("AGENTD_HISTORY_TOKEN_BUDGET")
-        .ok().and_then(|s| s.parse().ok()).unwrap_or(120_000);
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(120_000);
     let history_budget = Arc::new(std::sync::atomic::AtomicUsize::new(
         apexos_gateway::history_config::resolve_boot(
             env_history_budget,
@@ -515,30 +556,31 @@ async fn main() -> anyhow::Result<()> {
         },
         apexos_gateway::session_rag_config::load_persisted().as_ref(),
     );
-    let session_idle_gzip_days = Arc::new(std::sync::atomic::AtomicU32::new(rag_boot.idle_gzip_days));
+    let session_idle_gzip_days =
+        Arc::new(std::sync::atomic::AtomicU32::new(rag_boot.idle_gzip_days));
     let session_never_delete = Arc::new(std::sync::atomic::AtomicBool::new(rag_boot.never_delete));
 
     eprintln!("[agentd] serving UI from {}", ui_dir.display());
     let gw_state = GatewayState {
-        bus:                  handle.clone(),
-        bcast:                bcast.clone(),
-        api_key:              Arc::clone(&api_key_arc),
-        oai_keys:             Arc::clone(&oai_keys_arc),
-        model:                Arc::clone(&model_arc),
-        cache:                Arc::clone(&cache_arc),
-        backend:              Arc::clone(&backend_arc),
-        oai_base_url:         Arc::clone(&oai_base_url_arc),
-        policy_mode:          Arc::clone(&policy_mode_arc),
+        bus: handle.clone(),
+        bcast: bcast.clone(),
+        api_key: Arc::clone(&api_key_arc),
+        oai_keys: Arc::clone(&oai_keys_arc),
+        model: Arc::clone(&model_arc),
+        cache: Arc::clone(&cache_arc),
+        backend: Arc::clone(&backend_arc),
+        oai_base_url: Arc::clone(&oai_base_url_arc),
+        policy_mode: Arc::clone(&policy_mode_arc),
         policy_set_tx,
         ui_dir,
-        events_dir:           log_dir.clone(),
-        sessions_dir:         log_dir.join("sessions"),
-        histories:            Arc::clone(&histories),
-        next_session_id:      Arc::clone(&next_session_id),
-        history_budget:       Arc::clone(&history_budget),
+        events_dir: log_dir.clone(),
+        sessions_dir: log_dir.join("sessions"),
+        histories: Arc::clone(&histories),
+        next_session_id: Arc::clone(&next_session_id),
+        history_budget: Arc::clone(&history_budget),
         session_idle_gzip_days: Arc::clone(&session_idle_gzip_days),
-        session_never_delete:   Arc::clone(&session_never_delete),
-        sensor_bridge_token:  Arc::clone(&sensor_bridge_token),
+        session_never_delete: Arc::clone(&session_never_delete),
+        sensor_bridge_token: Arc::clone(&sensor_bridge_token),
         // ApexNET P5c: the radio lane's seam. Its own token, like the sensor
         // bridge — a bridge that can inject mesh frames is a different trust
         // grant from one that can inject sensor readings.
@@ -564,46 +606,50 @@ async fn main() -> anyhow::Result<()> {
             apexos_core::mesh_lanes::install(apexos_core::mesh_router::Router::new(
                 vec![
                     Box::new(apexos_plugins::wifi_lan::WifiLanTransport::new()),
-                    Box::new(apexos_gateway::mesh_link::BleGossipTransport::new(link.clone())),
+                    Box::new(apexos_gateway::mesh_link::BleGossipTransport::new(
+                        link.clone(),
+                    )),
                     Box::new(apexos_plugins::courier::CourierTransport),
                 ],
                 2048,
             ));
             link
         },
-        api_token:            Arc::clone(&api_token),
-        soul_path:            soul_path.clone(),
-        policy_arc:           Arc::clone(&policy_arc),
+        api_token: Arc::clone(&api_token),
+        soul_path: soul_path.clone(),
+        policy_arc: Arc::clone(&policy_arc),
         council_start_tx,
-        council_butt_in:      Arc::clone(&council_butt_in),
-        council_sessions:     Arc::clone(&council_sessions),
-        council_next_id:      Arc::clone(&council_next_id),
-        peer_registry:        Arc::clone(&peer_registry),
-        liveness:             Arc::clone(&mesh_liveness),
-        sensor_profile:       Arc::clone(&sensor_profile),
-        sensor_config_path:   sensor_config_path.clone(),
-        pairing:              Arc::new(std::sync::Mutex::new(None)),
-        redeem_flight:        Arc::new(std::sync::Mutex::new(None)),
-        node_id:              Arc::clone(&node_id),
-        mesh_sessions:        Arc::clone(&mesh_sessions),
-        mesh_sessions_path:   mesh_sessions_path.clone(),
-        mesh_unread:          Arc::clone(&mesh_unread),
-        mesh_unread_path:     mesh_unread_path.clone(),
-        fed_stats:            Arc::clone(&fed_stats),
-        fed_stats_path:       fed_stats_path.clone(),
-        consolidate_tx:       consolidate_tx.clone(),
-        session_retire_tx:    session_retire_tx.clone(),
-        spawn_tx:             spawn_tx.clone(),
-        worker_mesh_tx:       worker_mesh_tx.clone(),
+        council_butt_in: Arc::clone(&council_butt_in),
+        council_sessions: Arc::clone(&council_sessions),
+        council_next_id: Arc::clone(&council_next_id),
+        peer_registry: Arc::clone(&peer_registry),
+        liveness: Arc::clone(&mesh_liveness),
+        sensor_profile: Arc::clone(&sensor_profile),
+        sensor_config_path: sensor_config_path.clone(),
+        pairing: Arc::new(std::sync::Mutex::new(None)),
+        redeem_flight: Arc::new(std::sync::Mutex::new(None)),
+        node_id: Arc::clone(&node_id),
+        mesh_sessions: Arc::clone(&mesh_sessions),
+        mesh_sessions_path: mesh_sessions_path.clone(),
+        mesh_unread: Arc::clone(&mesh_unread),
+        mesh_unread_path: mesh_unread_path.clone(),
+        fed_stats: Arc::clone(&fed_stats),
+        fed_stats_path: fed_stats_path.clone(),
+        consolidate_tx: consolidate_tx.clone(),
+        session_retire_tx: session_retire_tx.clone(),
+        spawn_tx: spawn_tx.clone(),
+        worker_mesh_tx: worker_mesh_tx.clone(),
         mesh_workers_enabled,
-        mesh_memory_tx:       mesh_memory_tx.clone(),
-        capabilities:         Arc::clone(&capabilities_arc),
-        vast_state:           vast_state.clone(),
-        session_bindings:     Arc::clone(&session_bindings),
-        persona_sessions:     Arc::clone(&persona_sessions),
-        identities:           Arc::clone(&identities),
-        pin_lockouts:         Arc::new(std::sync::Mutex::new(HashMap::new())),
-        sessions:             Arc::new(std::sync::Mutex::new(apexos_gateway::SessionStore::default())),
+        mesh_memory_tx: mesh_memory_tx.clone(),
+        capabilities: Arc::clone(&capabilities_arc),
+        vast_state: vast_state.clone(),
+        session_bindings: Arc::clone(&session_bindings),
+        persona_sessions: Arc::clone(&persona_sessions),
+        identities: Arc::clone(&identities),
+        pin_lockouts: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        sessions: Arc::new(std::sync::Mutex::new(
+            apexos_gateway::SessionStore::default(),
+        )),
     };
     let gw_bind = std::env::var("AGENTD_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let gw_addr: std::net::SocketAddr = gw_bind.parse()?;
@@ -643,16 +689,22 @@ async fn main() -> anyhow::Result<()> {
 
     // Plugin configs
     let plugins_path = PathBuf::from(
-        std::env::var("AGENTD_PLUGINS_TOML")
-            .unwrap_or_else(|_| "config/plugins.toml".into())
+        std::env::var("AGENTD_PLUGINS_TOML").unwrap_or_else(|_| "config/plugins.toml".into()),
     );
     let plugin_configs = match load_plugins(&plugins_path) {
-        Ok(c)  => { eprintln!("[agentd] loaded {} plugin(s)", c.len()); c }
-        Err(e) => { eprintln!("[agentd] plugins config: {e}"); vec![] }
+        Ok(c) => {
+            eprintln!("[agentd] loaded {} plugin(s)", c.len());
+            c
+        }
+        Err(e) => {
+            eprintln!("[agentd] plugins config: {e}");
+            vec![]
+        }
     };
     // The cerebro embed model lives in the cerebro plugin's [plugin.env], NOT agentd's
     // own env — extract it here for the embodiment block's memory line.
-    let cerebro_embed: Option<String> = plugin_configs.iter()
+    let cerebro_embed: Option<String> = plugin_configs
+        .iter()
         .find(|p| p.id == "cerebro")
         .and_then(|p| p.env.as_ref())
         .and_then(|e| e.get("CEREBRO_EMBED_MODEL"))
@@ -668,18 +720,25 @@ async fn main() -> anyhow::Result<()> {
     };
 
     // Supervisor — pass policy_arc so the evolution applier can hot-swap the engine.
-    let mut supervisor = Supervisor::new(handle.clone(), Arc::clone(&policy_arc), Arc::clone(&session_bindings), Arc::clone(&mesh_hops));
-    let sv_cmd_tx      = supervisor.cmd_tx();
+    let mut supervisor = Supervisor::new(
+        handle.clone(),
+        Arc::clone(&policy_arc),
+        Arc::clone(&session_bindings),
+        Arc::clone(&mesh_hops),
+    );
+    let sv_cmd_tx = supervisor.cmd_tx();
     // Rollback channel: applier receives (session, call_id, evolution_id) requests.
     let (rollback_tx, rollback_rx) = mpsc::channel::<(SessionId, ActionId, EvolutionId)>(16);
     supervisor.set_rollback_tx(rollback_tx);
     // Propose channel: propose_evolution hands the apply to the applier here (not
     // the bus) so the deferred tool-result ack can't be lag-dropped.
-    let (propose_tx, propose_rx) = mpsc::channel::<(SessionId, ActionId, EvolutionId, EvolutionProposal)>(16);
+    let (propose_tx, propose_rx) =
+        mpsc::channel::<(SessionId, ActionId, EvolutionId, EvolutionProposal)>(16);
     supervisor.set_propose_tx(propose_tx);
     // Rehearse channel: soul_rehearse hands the candidate to the fitting-room worker
     // (needs the provider, which the supervisor can't own) — deferred ToolResult ack.
-    let (rehearse_tx, mut rehearse_rx) = mpsc::channel::<(SessionId, ActionId, serde_json::Value)>(4);
+    let (rehearse_tx, mut rehearse_rx) =
+        mpsc::channel::<(SessionId, ActionId, serde_json::Value)>(4);
     supervisor.set_rehearse_tx(rehearse_tx);
     supervisor.set_goal_tx(goal_tx);
     supervisor.set_worker_tx(worker_tx);
@@ -705,7 +764,8 @@ async fn main() -> anyhow::Result<()> {
     // subscribe + snapshot the restart=always plugin set BEFORE the supervisor spawns
     // so no early PluginUp is missed (same race the agent router guards against above).
     let health_rx = bcast.subscribe();
-    let expected_up_plugins: Vec<PluginId> = plugin_configs.iter()
+    let expected_up_plugins: Vec<PluginId> = plugin_configs
+        .iter()
         .filter(|p| p.restart == RestartPolicy::Always)
         .map(|p| PluginId(p.id.clone()))
         .collect();
@@ -729,7 +789,13 @@ async fn main() -> anyhow::Result<()> {
     let ambient_arc = engine.ambient_arc();
 
     // Share soul_arc with the supervisor so read_soul_md returns live content.
-    if sv_cmd_tx.send(SupervisorCmd::SetSoulArc { arc: soul_arc.clone() }).await.is_err() {
+    if sv_cmd_tx
+        .send(SupervisorCmd::SetSoulArc {
+            arc: soul_arc.clone(),
+        })
+        .await
+        .is_err()
+    {
         eprintln!("[agentd] warning: failed to share soul_arc with supervisor");
     }
 
@@ -741,12 +807,12 @@ async fn main() -> anyhow::Result<()> {
     // ToolProxy — lets the evolution applier call Cerebro tools directly for episode tracking.
     let tool_proxy = ToolProxy::new(sv_cmd_tx.clone());
     let council_proxy = tool_proxy.clone();
-    let router_proxy  = tool_proxy.clone();   // CCBS boot-priming (cognitive_bootstrap)
-    let dream_proxy   = tool_proxy.clone();   // nightly autonomous dream_run
-    let health_proxy  = tool_proxy.clone();   // boot-health Cerebro reachability probe
+    let router_proxy = tool_proxy.clone(); // CCBS boot-priming (cognitive_bootstrap)
+    let dream_proxy = tool_proxy.clone(); // nightly autonomous dream_run
+    let health_proxy = tool_proxy.clone(); // boot-health Cerebro reachability probe
     let self_update_proxy = tool_proxy.clone(); // apply_daemon_update: session_save + resume intention
-    let goal_proxy = tool_proxy.clone();        // goal driver: episode_start/end wrapping each goal
-    let worker_proxy = tool_proxy.clone();      // worker driver: per-worker episodes (W1c)
+    let goal_proxy = tool_proxy.clone(); // goal driver: episode_start/end wrapping each goal
+    let worker_proxy = tool_proxy.clone(); // worker driver: per-worker episodes (W1c)
 
     // Federated-memory import worker (colony-federation Slice 1) — the gateway's
     // /api/mesh/memory handler validated + provenance-stamped the args; this just
@@ -760,7 +826,7 @@ async fn main() -> anyhow::Result<()> {
                     Ok(out) if out.ok => apexos_plugins::tool_output_json(&out.content)
                         .ok_or_else(|| format!("unparseable {} result", req.tool)),
                     Ok(out) => Err(format!("{} rejected: {}", req.tool, out.content)),
-                    Err(e)  => Err(e.to_string()),
+                    Err(e) => Err(e.to_string()),
                 };
                 let _ = req.reply.send(result);
             }
@@ -771,15 +837,20 @@ async fn main() -> anyhow::Result<()> {
     // can't reach at build time. Drains consolidate_rx: LLM summary + Cerebro
     // session_save per request, replying on the oneshot. See consolidate::run.
     {
-        let provider     = engine.provider.clone();
-        let proxy        = tool_proxy.clone();
+        let provider = engine.provider.clone();
+        let proxy = tool_proxy.clone();
         let sessions_dir = session_store.sessions_dir.clone();
-        let bindings     = Arc::clone(&session_bindings);
+        let bindings = Arc::clone(&session_bindings);
         tokio::spawn(async move {
             while let Some(req) = consolidate_rx.recv().await {
                 let result = consolidate::run(
-                    provider.clone(), &proxy, &sessions_dir, &bindings, req.session_id,
-                ).await;
+                    provider.clone(),
+                    &proxy,
+                    &sessions_dir,
+                    &bindings,
+                    req.session_id,
+                )
+                .await;
                 let _ = req.reply.send(result);
             }
         });
@@ -790,9 +861,9 @@ async fn main() -> anyhow::Result<()> {
     // embodiment — and replies with the transcripts as the deferred ToolResult. Pure
     // compute: no persistence, no bus events beyond the reply, no real soul touched.
     {
-        let provider   = engine.provider.clone();
+        let provider = engine.provider.clone();
         let embodiment = engine.embodiment_arc();
-        let bus        = handle.clone();
+        let bus = handle.clone();
         tokio::spawn(async move {
             while let Some((session, call_id, args)) = rehearse_rx.recv().await {
                 let emb = embodiment.read().await.clone();
@@ -802,7 +873,8 @@ async fn main() -> anyhow::Result<()> {
                     session,
                     call: call_id,
                     output: ToolOutput { ok, content },
-                }).await;
+                })
+                .await;
             }
         });
     }
@@ -840,30 +912,62 @@ async fn main() -> anyhow::Result<()> {
     let schedules_path = log_dir.join("schedules.jsonl");
     let initial_schedules = load_schedules(&schedules_path);
     if !initial_schedules.is_empty() {
-        eprintln!("[scheduler] restored {} scheduled task(s)", initial_schedules.len());
+        eprintln!(
+            "[scheduler] restored {} scheduled task(s)",
+            initial_schedules.len()
+        );
     }
     let scheduler_state: SchedulerState = Arc::new(Mutex::new(initial_schedules));
-    let (sched_tx, sched_rx) = mpsc::channel::<(SessionId, ActionId, String, serde_json::Value)>(32);
-    if sv_cmd_tx.send(SupervisorCmd::SetScheduleTx { tx: sched_tx }).await.is_err() {
+    let (sched_tx, sched_rx) =
+        mpsc::channel::<(SessionId, ActionId, String, serde_json::Value)>(32);
+    if sv_cmd_tx
+        .send(SupervisorCmd::SetScheduleTx { tx: sched_tx })
+        .await
+        .is_err()
+    {
         eprintln!("[agentd] warning: failed to wire scheduler channel");
     }
     let root_session = SessionId(0); // scheduled prompts fire on root session unless task specifies
-    spawn_scheduler_handler(Arc::clone(&scheduler_state), schedules_path.clone(), handle.clone(), sched_rx);
-    tokio::spawn(run_scheduler(Arc::clone(&scheduler_state), handle.clone(), schedules_path, root_session));
+    spawn_scheduler_handler(
+        Arc::clone(&scheduler_state),
+        schedules_path.clone(),
+        handle.clone(),
+        sched_rx,
+    );
+    tokio::spawn(run_scheduler(
+        Arc::clone(&scheduler_state),
+        handle.clone(),
+        schedules_path,
+        root_session,
+    ));
 
     // Autonomous goal driver — subscribes to the bus for goal sessions' TurnComplete.
     goal::spawn_goal_driver(
-        handle.clone(), bcast.subscribe(), goal_rx,
-        Arc::clone(&next_session_id), Arc::clone(&next_goal_id), goals_path, goal_proxy, goal_yolo.clone(),
+        handle.clone(),
+        bcast.subscribe(),
+        goal_rx,
+        Arc::clone(&next_session_id),
+        Arc::clone(&next_goal_id),
+        goals_path,
+        goal_proxy,
+        goal_yolo.clone(),
     );
 
     // Worker driver (Fabrica W1a) — the goal driver's twin for fanned-out batches.
     // (Cap computed at boot, above, so /api/capabilities can advertise it.)
     worker::spawn_worker_driver(
-        handle.clone(), bcast.subscribe(), worker_rx,
-        workers_path, batches_path, agents_dir, mandalas_path, worktrees_dir,
-        worker_cap, worker_proxy,
-        goal_yolo.clone(), worker_models.clone(),
+        handle.clone(),
+        bcast.subscribe(),
+        worker_rx,
+        workers_path,
+        batches_path,
+        agents_dir,
+        mandalas_path,
+        worktrees_dir,
+        worker_cap,
+        worker_proxy,
+        goal_yolo.clone(),
+        worker_models.clone(),
         worker::MeshDeps {
             mesh_rx: worker_mesh_rx,
             remotes_path,
@@ -879,7 +983,11 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Council handler — wire supervisor channel and spawn handler.
-    if sv_cmd_tx.send(SupervisorCmd::SetCouncilTx { tx: council_tx }).await.is_err() {
+    if sv_cmd_tx
+        .send(SupervisorCmd::SetCouncilTx { tx: council_tx })
+        .await
+        .is_err()
+    {
         eprintln!("[agentd] warning: failed to wire council channel");
     }
     spawn_council_handler(
@@ -903,7 +1011,11 @@ async fn main() -> anyhow::Result<()> {
     // tool result isn't lag-dropped on a busy turn.
     let (self_update_tx, self_update_rx) =
         mpsc::channel::<(SessionId, ActionId, serde_json::Value)>(8);
-    if sv_cmd_tx.send(SupervisorCmd::SetSelfUpdateTx { tx: self_update_tx }).await.is_err() {
+    if sv_cmd_tx
+        .send(SupervisorCmd::SetSelfUpdateTx { tx: self_update_tx })
+        .await
+        .is_err()
+    {
         eprintln!("[agentd] warning: failed to wire self-update channel");
     }
     // Fresh-context reviewer for the self-update stage-3 gate (its own RoutingProvider
@@ -916,7 +1028,12 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&model_arc),
         Arc::clone(&cache_arc),
     ));
-    self_update::spawn_self_update_handler(self_update_rx, handle.clone(), self_update_proxy, self_update_reviewer);
+    self_update::spawn_self_update_handler(
+        self_update_rx,
+        handle.clone(),
+        self_update_proxy,
+        self_update_reviewer,
+    );
 
     // Live embodiment refresher — regenerates the "## Current embodiment" block the
     // engine appends after soul.md (node/senses/mesh/uptime + the LIVE tool list, so
@@ -933,8 +1050,8 @@ async fn main() -> anyhow::Result<()> {
         cerebro_embed,
         Arc::clone(&sensor_presence),
         WorkerLoad {
-            cap:    worker_cap,
-            slots:  Arc::clone(&worker_slots_gauge),
+            cap: worker_cap,
+            slots: Arc::clone(&worker_slots_gauge),
             queued: Arc::clone(&worker_queued_gauge),
         },
     );
@@ -957,31 +1074,46 @@ async fn main() -> anyhow::Result<()> {
 
     // agent_rx was subscribed above, before the supervisor spawned, so the early
     // PluginUp events that populate tool_reg are captured (see the comment there).
-    spawn_agent_router(agent_rx, router_cmd, bcast.clone(), handle.clone(),
-                       tool_reg, histories, Arc::clone(&history_budget),
-                       engine, max_depth, session_store, router_proxy,
-                       Arc::clone(&session_bindings), Arc::clone(&persona_sessions),
-                       Arc::clone(&identities), spawn_rx, session_retire_rx,
-                       Arc::clone(&mesh_hops),
-                       Arc::clone(&sensor_presence), Arc::clone(&sensor_profile),
-                       worker_models.clone(), mk_pinned.clone());
+    spawn_agent_router(
+        agent_rx,
+        router_cmd,
+        bcast.clone(),
+        handle.clone(),
+        tool_reg,
+        histories,
+        Arc::clone(&history_budget),
+        engine,
+        max_depth,
+        session_store,
+        router_proxy,
+        Arc::clone(&session_bindings),
+        Arc::clone(&persona_sessions),
+        Arc::clone(&identities),
+        spawn_rx,
+        session_retire_rx,
+        Arc::clone(&mesh_hops),
+        Arc::clone(&sensor_presence),
+        Arc::clone(&sensor_profile),
+        worker_models.clone(),
+        mk_pinned.clone(),
+    );
 
     // Vast.ai backend hot-swap — on VastInstanceReady swap BOTH the endpoint AND the
     // served model id; on VastInstanceDestroyed OR VastTunnelLost revert to the boot
     // defaults. The decision is the pure `vast_swap_target`; this loop is IO-thin glue.
     {
-        let mut vast_rx    = bcast.subscribe();
-        let backend_w      = Arc::clone(&backend_arc);
-        let oai_url_w      = Arc::clone(&oai_base_url_arc);
-        let model_w        = Arc::clone(&model_arc);
-        let bus_w          = handle.clone();
+        let mut vast_rx = bcast.subscribe();
+        let backend_w = Arc::clone(&backend_arc);
+        let oai_url_w = Arc::clone(&oai_base_url_arc);
+        let model_w = Arc::clone(&model_arc);
+        let bus_w = handle.clone();
         // The resolved BOOT config (env + persisted backend_config, resolved above) —
         // restored on revert. Resolving once here (not re-reading AGENTD_MODEL, which
         // is empty when unset) is what keeps an unset-MODEL node's revert correct.
         let defaults = VastRevertDefaults {
             backend: boot_cfg.backend.clone(),
             oai_url: boot_cfg.oai_base_url.clone(),
-            model:   default_model,
+            model: default_model,
         };
         tokio::spawn(async move {
             loop {
@@ -997,14 +1129,17 @@ async fn main() -> anyhow::Result<()> {
                                     Some(p) => InferenceTarget {
                                         backend: p.backend,
                                         oai_url: p.oai_base_url,
-                                        model:   p.model,
+                                        model: p.model,
                                     },
                                     None => t,
                                 }
                             } else {
                                 t
                             };
-                            eprintln!("[vast] inference → backend={} url={} model={}", t.backend, t.oai_url, t.model);
+                            eprintln!(
+                                "[vast] inference → backend={} url={} model={}",
+                                t.backend, t.oai_url, t.model
+                            );
                             let reason = if matches!(ev, Event::VastInstanceReady { .. }) {
                                 "vast GPU attached"
                             } else {
@@ -1012,10 +1147,13 @@ async fn main() -> anyhow::Result<()> {
                             };
                             *backend_w.write().await = t.backend.clone();
                             *oai_url_w.write().await = t.oai_url;
-                            *model_w.write().await   = t.model.clone();
+                            *model_w.write().await = t.model.clone();
                             // Substrate notice (model-welfare H3) — the agent is told
                             // its own inference just moved, same as an operator swap.
-                            apexos_gateway::notify_substrate_change(&bus_w, &t.backend, &t.model, reason).await;
+                            apexos_gateway::notify_substrate_change(
+                                &bus_w, &t.backend, &t.model, reason,
+                            )
+                            .await;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
@@ -1026,10 +1164,18 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Mesh discovery loop — mDNS poll, subnet guard, PeerSeen events
-    spawn_discovery_loop(Arc::clone(&peer_registry), Arc::clone(&node_id), handle.clone());
+    spawn_discovery_loop(
+        Arc::clone(&peer_registry),
+        Arc::clone(&node_id),
+        handle.clone(),
+    );
     // Mesh downtime beacon — active HTTP liveness on peers.toml; a node going dark
     // emits MeshNodeStatus + (default) a root-session alert so silence ≠ "all fine".
-    apexos_gateway::spawn_beacon_loop(Arc::clone(&peer_registry), handle.clone(), Arc::clone(&mesh_liveness));
+    apexos_gateway::spawn_beacon_loop(
+        Arc::clone(&peer_registry),
+        handle.clone(),
+        Arc::clone(&mesh_liveness),
+    );
     spawn_connectivity_watch(
         Arc::clone(&peer_registry),
         handle.clone(),
@@ -1064,19 +1210,19 @@ async fn main() -> anyhow::Result<()> {
 
 #[allow(clippy::too_many_arguments)] // shared evolution/rollback orchestration state, threaded by design
 fn spawn_evolution_applier(
-    mut propose_rx:  mpsc::Receiver<(SessionId, ActionId, EvolutionId, EvolutionProposal)>,
-    bus:             apexos_core::BusHandle,
-    soul_arc:        Arc<RwLock<String>>,
-    soul_path:       PathBuf,
-    policy_path:     PathBuf,
-    plugins_path:    PathBuf,
-    policy_arc:      Arc<RwLock<PolicyEngine>>,
-    sv_cmd_tx:       mpsc::Sender<SupervisorCmd>,
+    mut propose_rx: mpsc::Receiver<(SessionId, ActionId, EvolutionId, EvolutionProposal)>,
+    bus: apexos_core::BusHandle,
+    soul_arc: Arc<RwLock<String>>,
+    soul_path: PathBuf,
+    policy_path: PathBuf,
+    plugins_path: PathBuf,
+    policy_arc: Arc<RwLock<PolicyEngine>>,
+    sv_cmd_tx: mpsc::Sender<SupervisorCmd>,
     mut rollback_rx: mpsc::Receiver<(SessionId, ActionId, EvolutionId)>,
-    rollback_store:  Arc<Mutex<HashMap<EvolutionId, evolution::RollbackRecord>>>,
-    tool_proxy:      ToolProxy,
+    rollback_store: Arc<Mutex<HashMap<EvolutionId, evolution::RollbackRecord>>>,
+    tool_proxy: ToolProxy,
     session_bindings: apexos_core::SessionBindings,
-    identities:      Arc<RwLock<apexos_core::Identities>>,
+    identities: Arc<RwLock<apexos_core::Identities>>,
 ) {
     tokio::spawn(async move {
         loop {
@@ -1369,7 +1515,8 @@ fn spawn_evolution_applier(
 /// Extract the text string from an MCP ToolOutput (content is an array of typed blocks).
 fn mcp_text(output: &apexos_core::ToolOutput) -> Option<String> {
     match &output.content {
-        serde_json::Value::Array(blocks) => blocks.iter()
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
             .find_map(|b| b.get("text").and_then(|t| t.as_str()))
             .map(str::to_owned),
         serde_json::Value::String(s) => Some(s.clone()),
@@ -1381,32 +1528,49 @@ fn mcp_text(output: &apexos_core::ToolOutput) -> Option<String> {
 /// human-readable "... (ID: xxxxx)" format that Cerebro 0.5.1 returns.
 pub(crate) fn parse_cerebro_id(output: &apexos_core::ToolOutput, json_key: &str) -> Option<String> {
     let text = mcp_text(output)?;
-    if let Some(id) = serde_json::from_str::<serde_json::Value>(&text).ok()
-        .and_then(|v| v.get(json_key).and_then(|id| id.as_str()).map(str::to_owned))
+    if let Some(id) = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| {
+            v.get(json_key)
+                .and_then(|id| id.as_str())
+                .map(str::to_owned)
+        })
     {
         return Some(id);
     }
     // Cerebro 0.5.1: "Episode started (ID: ep_xxxxx)" / "Memory stored (ID: mem_xxxxx)"
     let prefix = "(ID: ";
     let start = text.find(prefix)? + prefix.len();
-    let end   = start + text[start..].find(')')?;
+    let end = start + text[start..].find(')')?;
     Some(text[start..end].to_owned())
 }
 
 async fn episode_start(
-    proxy:    &ToolProxy,
-    evo_id:   EvolutionId,
-    kind:     &str,
+    proxy: &ToolProxy,
+    evo_id: EvolutionId,
+    kind: &str,
     agent_id: &str,
 ) -> Option<String> {
-    match proxy.call("episode_start", serde_json::json!({
-        "title":    format!("evolution {}: {kind}", evo_id.0),
-        "agent_id": agent_id,
-        "tags":     ["evolution", kind]
-    })).await {
+    match proxy
+        .call(
+            "episode_start",
+            serde_json::json!({
+                "title":    format!("evolution {}: {kind}", evo_id.0),
+                "agent_id": agent_id,
+                "tags":     ["evolution", kind]
+            }),
+        )
+        .await
+    {
         Ok(out) if out.ok => parse_cerebro_id(&out, "episode_id"),
-        Ok(out) => { eprintln!("[evolution] episode_start not ok: {:?}", out.content); None }
-        Err(e)  => { eprintln!("[evolution] episode_start: {e}"); None }
+        Ok(out) => {
+            eprintln!("[evolution] episode_start not ok: {:?}", out.content);
+            None
+        }
+        Err(e) => {
+            eprintln!("[evolution] episode_start: {e}");
+            None
+        }
     }
 }
 
@@ -1416,14 +1580,12 @@ async fn episode_start(
 /// to return the stored id anyway — the H4 gate then allowed a soul rewrite
 /// whose snapshot was invisible to cold-start restore.
 async fn persist_rollback_snapshot(
-    proxy:      &ToolProxy,
+    proxy: &ToolProxy,
     episode_id: &str,
-    record:     &evolution::RollbackRecord,
-    summary:    &str,
+    record: &evolution::RollbackRecord,
+    summary: &str,
 ) -> Option<String> {
-    let content = evolution::undo_step_line(
-        summary, &record.undo, &record.owner, &record.target,
-    );
+    let content = evolution::undo_step_line(summary, &record.undo, &record.owner, &record.target);
 
     // Step 1: store the undo snapshot as a memory to get its id. memory_store
     // returns the stored node, whose id field is `id` (NOT `memory_id`) — reading
@@ -1441,22 +1603,34 @@ async fn persist_rollback_snapshot(
     //               scoring soul text ~1.0 and dominating ranked recall.
     //   tags/type → now actually honored (the memory_store dispatch used to drop
     //               them — fixed in cerebro-mcp alongside this).
-    let memory_id = match proxy.call("memory_store", serde_json::json!({
-        "content":  content,
-        "agent_id": record.owner,
-        "visibility": "private",
-        "salience": 0.25,
-        "tags":     ["evolution", "undo_snapshot"],
-        // Type it explicitly: an undo snapshot is an EPISODIC record of an evolution
-        // apply, not a skill. Without this, classify_type sees the full soul embedded
-        // in the content (packed with "how to"/"workflow"/"step") and mis-types it
-        // Procedural, polluting procedure recall (the cerebro filter excludes these
-        // too, but typing them right keeps stats/dream/priming honest going forward).
-        "memory_type": "episodic"
-    })).await {
+    let memory_id = match proxy
+        .call(
+            "memory_store",
+            serde_json::json!({
+                "content":  content,
+                "agent_id": record.owner,
+                "visibility": "private",
+                "salience": 0.25,
+                "tags":     ["evolution", "undo_snapshot"],
+                // Type it explicitly: an undo snapshot is an EPISODIC record of an evolution
+                // apply, not a skill. Without this, classify_type sees the full soul embedded
+                // in the content (packed with "how to"/"workflow"/"step") and mis-types it
+                // Procedural, polluting procedure recall (the cerebro filter excludes these
+                // too, but typing them right keeps stats/dream/priming honest going forward).
+                "memory_type": "episodic"
+            }),
+        )
+        .await
+    {
         Ok(out) if out.ok => parse_cerebro_id(&out, "id"),
-        Ok(out) => { eprintln!("[evolution] memory_store not ok: {:?}", out.content); None }
-        Err(e)  => { eprintln!("[evolution] memory_store: {e}"); None }
+        Ok(out) => {
+            eprintln!("[evolution] memory_store not ok: {:?}", out.content);
+            None
+        }
+        Err(e) => {
+            eprintln!("[evolution] memory_store: {e}");
+            None
+        }
     };
 
     let mid = memory_id?;
@@ -1464,12 +1638,18 @@ async fn persist_rollback_snapshot(
     // Step 2: link the memory to the episode. cerebro-mcp requires `description`;
     // `role` is the HTTP alias and is ignored here. Require ToolOutput.ok —
     // DirectCall wraps MCP errors as ok:false, which is not a Rust Err.
-    match proxy.call("episode_add_step", serde_json::json!({
-        "episode_id":  episode_id,
-        "memory_id":   mid,
-        "description": summary,
-        "role":        "event"
-    })).await {
+    match proxy
+        .call(
+            "episode_add_step",
+            serde_json::json!({
+                "episode_id":  episode_id,
+                "memory_id":   mid,
+                "description": summary,
+                "role":        "event"
+            }),
+        )
+        .await
+    {
         Ok(out) if out.ok => {}
         Ok(out) => {
             eprintln!("[evolution] episode_add_step not ok: {:?}", out.content);
@@ -1483,10 +1663,16 @@ async fn persist_rollback_snapshot(
 
     // Step 3: read the link back as the owner. If the owner cannot see the
     // snapshot, cold-start restore as that agent cannot either — refuse.
-    let mems = match proxy.call("get_episode_memories", serde_json::json!({
-        "episode_id": episode_id,
-        "agent_id":   record.owner,
-    })).await {
+    let mems = match proxy
+        .call(
+            "get_episode_memories",
+            serde_json::json!({
+                "episode_id": episode_id,
+                "agent_id":   record.owner,
+            }),
+        )
+        .await
+    {
         Ok(out) if out.ok => mcp_text(&out),
         Ok(out) => {
             eprintln!("[evolution] get_episode_memories not ok: {:?}", out.content);
@@ -1509,13 +1695,25 @@ async fn persist_rollback_snapshot(
 }
 
 async fn episode_end(proxy: &ToolProxy, episode_id: &Option<String>, outcome: &str, summary: &str) {
-    let Some(eid) = episode_id.as_deref() else { return };
-    let valence = match outcome { "success" => "positive", "failed" => "negative", _ => "neutral" };
-    if let Err(e) = proxy.call("episode_end", serde_json::json!({
-        "episode_id": eid,
-        "summary":    summary,
-        "valence":    valence
-    })).await {
+    let Some(eid) = episode_id.as_deref() else {
+        return;
+    };
+    let valence = match outcome {
+        "success" => "positive",
+        "failed" => "negative",
+        _ => "neutral",
+    };
+    if let Err(e) = proxy
+        .call(
+            "episode_end",
+            serde_json::json!({
+                "episode_id": eid,
+                "summary":    summary,
+                "valence":    valence
+            }),
+        )
+        .await
+    {
         eprintln!("[evolution] episode_end: {e}");
     }
 }
@@ -1524,40 +1722,68 @@ async fn episode_end(proxy: &ToolProxy, episode_id: &Option<String>, outcome: &s
 /// Best-effort — if Cerebro is unavailable, rollback_store stays empty and apply still works.
 /// SA-7: list/read unscoped so private non-APEX undo memories hydrate, not just APEX's.
 async fn restore_rollback_store(
-    proxy:          &ToolProxy,
+    proxy: &ToolProxy,
     rollback_store: &Arc<Mutex<HashMap<EvolutionId, evolution::RollbackRecord>>>,
-    identities:     &Arc<RwLock<apexos_core::Identities>>,
+    identities: &Arc<RwLock<apexos_core::Identities>>,
 ) {
     // Omit agent_id: VisibilityScope::global, every agent's episodes.
-    let text = match proxy.call("list_episodes", serde_json::json!({
-        "limit": 200
-    })).await {
+    let text = match proxy
+        .call(
+            "list_episodes",
+            serde_json::json!({
+                "limit": 200
+            }),
+        )
+        .await
+    {
         Ok(out) if out.ok => match mcp_text(&out) {
             Some(t) => t,
-            None    => { eprintln!("[evolution] restore: no text from list_episodes"); return; }
+            None => {
+                eprintln!("[evolution] restore: no text from list_episodes");
+                return;
+            }
         },
-        Ok(out) => { eprintln!("[evolution] restore: list_episodes not ok: {:?}", out.content); return; }
-        Err(e)  => { eprintln!("[evolution] restore: list_episodes: {e}"); return; }
+        Ok(out) => {
+            eprintln!(
+                "[evolution] restore: list_episodes not ok: {:?}",
+                out.content
+            );
+            return;
+        }
+        Err(e) => {
+            eprintln!("[evolution] restore: list_episodes: {e}");
+            return;
+        }
     };
 
     // list_episodes returns a JSON ARRAY of episode objects ({id, title, …}) —
     // NOT the Python-Cerebro "- ep_… | steps:" text lines this loop used to scrape
     // (so it always found zero episodes and rebuilt an empty store). Parse the array.
-    let episodes: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&text).ok()
+    let episodes: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
         .and_then(|v| v.as_array().cloned())
         .unwrap_or_default();
 
-    let mut count  = 0usize;
+    let mut count = 0usize;
     let mut healed = 0usize;
     let mut max_id = 0u64;
     for ep in &episodes {
-        let Some(episode_id) = ep["id"].as_str() else { continue };
-        let Some(title)      = ep["title"].as_str() else { continue };
-        if !title.starts_with("evolution ") { continue; }
+        let Some(episode_id) = ep["id"].as_str() else {
+            continue;
+        };
+        let Some(title) = ep["title"].as_str() else {
+            continue;
+        };
+        if !title.starts_with("evolution ") {
+            continue;
+        }
 
         let evo_id = match evolution::parse_evolution_id_from_title(title) {
             Some(id) => id,
-            None     => { eprintln!("[evolution] restore: can't parse id from '{title}'"); continue; }
+            None => {
+                eprintln!("[evolution] restore: can't parse id from '{title}'");
+                continue;
+            }
         };
         // Track the high-water mark across ALL evolution episodes (even ones whose
         // undo snapshot doesn't parse), so the reseeded counter clears every id
@@ -1566,17 +1792,30 @@ async fn restore_rollback_store(
 
         // Omit agent_id so private non-APEX undo memories are visible
         // (for_agent(APEX) hid guest snapshots even when the episode listed them).
-        let mems_text = match proxy.call("get_episode_memories", serde_json::json!({
-            "episode_id": episode_id,
-        })).await {
-            Ok(out) if out.ok => match mcp_text(&out) { Some(t) => t, None => continue },
+        let mems_text = match proxy
+            .call(
+                "get_episode_memories",
+                serde_json::json!({
+                    "episode_id": episode_id,
+                }),
+            )
+            .await
+        {
+            Ok(out) if out.ok => match mcp_text(&out) {
+                Some(t) => t,
+                None => continue,
+            },
             _ => continue,
         };
 
         if let Some(mut rec) = evolution::parse_rollback_from_episode_memories(&mems_text) {
             let node = apexos_core::node_agent_id();
             evolution::complete_legacy_record(&mut rec, ep["agent_id"].as_str(), &node);
-            let soul_file = identities.read().await.agent(&rec.owner).map(|a| a.soul_file.clone());
+            let soul_file = identities
+                .read()
+                .await
+                .agent(&rec.owner)
+                .map(|a| a.soul_file.clone());
             evolution::heal_legacy_target(&mut rec, &node, soul_file.as_deref());
             rollback_store.lock().await.insert(evo_id, rec);
             count += 1;
@@ -1587,15 +1826,17 @@ async fn restore_rollback_store(
         // federation and dominating ranked recall. Heal in place (idempotent; the
         // decision is the pure, tested `fossil_heal_args`). Never deleted: these
         // memories ARE the rollback capability.
-        if let Some(nodes) = serde_json::from_str::<serde_json::Value>(&mems_text).ok()
+        if let Some(nodes) = serde_json::from_str::<serde_json::Value>(&mems_text)
+            .ok()
             .and_then(|v| v.as_array().cloned())
         {
             for node in &nodes {
-                if let Some(heal) = evolution::fossil_heal_args(node, &apexos_core::node_agent_id()) {
+                if let Some(heal) = evolution::fossil_heal_args(node, &apexos_core::node_agent_id())
+                {
                     match proxy.call("update_memory", heal).await {
                         Ok(out) if out.ok => healed += 1,
                         Ok(out) => eprintln!("[evolution] fossil heal not ok: {:?}", out.content),
-                        Err(e)  => eprintln!("[evolution] fossil heal: {e}"),
+                        Err(e) => eprintln!("[evolution] fossil heal: {e}"),
                     }
                 }
             }
@@ -1607,10 +1848,16 @@ async fn restore_rollback_store(
     // yet they're exactly the high-access fossils the colony found polluting recall.
     // Bounded, best-effort, idempotent (healed nodes stop matching the predicate).
     // Unscoped search: guest-private fossils were invisible under APEX's scope.
-    if let Ok(out) = proxy.call("memory_search", serde_json::json!({
-        "query": "undo_snapshot evolution apply",
-        "top_k": 40,
-    })).await {
+    if let Ok(out) = proxy
+        .call(
+            "memory_search",
+            serde_json::json!({
+                "query": "undo_snapshot evolution apply",
+                "top_k": 40,
+            }),
+        )
+        .await
+    {
         if out.ok {
             if let Some(results) = mcp_text(&out)
                 .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -1618,11 +1865,19 @@ async fn restore_rollback_store(
             {
                 for r in &results {
                     // memory_search wraps each hit as {memory, score}.
-                    let node = if r["memory"].is_object() { &r["memory"] } else { r };
-                    if let Some(heal) = evolution::fossil_heal_args(node, &apexos_core::node_agent_id()) {
+                    let node = if r["memory"].is_object() {
+                        &r["memory"]
+                    } else {
+                        r
+                    };
+                    if let Some(heal) =
+                        evolution::fossil_heal_args(node, &apexos_core::node_agent_id())
+                    {
                         match proxy.call("update_memory", heal).await {
                             Ok(o) if o.ok => healed += 1,
-                            Ok(o) => eprintln!("[evolution] fossil sweep heal not ok: {:?}", o.content),
+                            Ok(o) => {
+                                eprintln!("[evolution] fossil sweep heal not ok: {:?}", o.content)
+                            }
                             Err(e) => eprintln!("[evolution] fossil sweep heal: {e}"),
                         }
                     }
@@ -1641,7 +1896,10 @@ async fn restore_rollback_store(
     if healed > 0 {
         eprintln!("[evolution] restore: healed {healed} C1 fossil(s) — privatized + tagged + de-salienced");
     }
-    eprintln!("[evolution] restore: loaded {count} rollback snapshot(s) from Cerebro (next id ≥ {})", max_id + 1);
+    eprintln!(
+        "[evolution] restore: loaded {count} rollback snapshot(s) from Cerebro (next id ≥ {})",
+        max_id + 1
+    );
 }
 
 /// Snapshot current state to produce an inverse proposal (for rollback).
@@ -1649,12 +1907,12 @@ async fn restore_rollback_store(
 /// captures the prior on-disk state, then hands the pure inversion to
 /// `evolution::invert` (tested there).
 async fn compute_undo(
-    proposal:     &EvolutionProposal,
-    soul_arc:     &Arc<RwLock<String>>,
-    _soul_path:   &PathBuf,
-    policy_path:  &PathBuf,
+    proposal: &EvolutionProposal,
+    soul_arc: &Arc<RwLock<String>>,
+    _soul_path: &PathBuf,
+    policy_path: &PathBuf,
     plugins_path: &PathBuf,
-    agent_soul:   Option<&PathBuf>,
+    agent_soul: Option<&PathBuf>,
 ) -> Option<EvolutionProposal> {
     let prior = match proposal {
         EvolutionProposal::UpdateSystemPrompt { .. } => {
@@ -1663,21 +1921,34 @@ async fn compute_undo(
             // file ⇒ no captured prior ⇒ no meaningful undo.
             let old_soul = match agent_soul {
                 Some(path) => tokio::fs::read_to_string(path).await.ok(),
-                None       => Some(soul_arc.read().await.clone()),
+                None => Some(soul_arc.read().await.clone()),
             };
-            evolution::Prior { old_soul, ..Default::default() }
+            evolution::Prior {
+                old_soul,
+                ..Default::default()
+            }
         }
         EvolutionProposal::UpdatePolicyRule { tool_pattern, .. } => {
             // Snapshot the prior rule value so rollback restores it exactly. A
             // brand-new rule (no prior) ⇒ no inverse (no "remove rule" variant).
-            let old_policy_rule = tokio::fs::read_to_string(policy_path).await.ok()
+            let old_policy_rule = tokio::fs::read_to_string(policy_path)
+                .await
+                .ok()
                 .and_then(|t| evolution::policy_rule_from_toml(&t, tool_pattern));
-            evolution::Prior { old_policy_rule, ..Default::default() }
+            evolution::Prior {
+                old_policy_rule,
+                ..Default::default()
+            }
         }
         EvolutionProposal::UnregisterMcpServer { name, .. } => {
-            let old_plugin_cmd = tokio::fs::read_to_string(plugins_path).await.ok()
+            let old_plugin_cmd = tokio::fs::read_to_string(plugins_path)
+                .await
+                .ok()
                 .and_then(|t| evolution::plugin_cmd_from_toml(&t, name));
-            evolution::Prior { old_plugin_cmd, ..Default::default() }
+            evolution::Prior {
+                old_plugin_cmd,
+                ..Default::default()
+            }
         }
         // Register (inverse needs no prior), HotReload / RequestHardware (no undo).
         _ => evolution::Prior::default(),
@@ -1703,25 +1974,33 @@ async fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()
         std::process::id() // unique-enough per running daemon; renamed immediately
     ));
     let atomic = async {
-        tokio::fs::write(&tmp, bytes).await
+        tokio::fs::write(&tmp, bytes)
+            .await
             .map_err(|e| anyhow::anyhow!("write {}: {e}", tmp.display()))?;
-        tokio::fs::rename(&tmp, path).await
+        tokio::fs::rename(&tmp, path)
+            .await
             .map_err(|e| anyhow::anyhow!("rename {} -> {}: {e}", tmp.display(), path.display()))?;
         Ok::<(), anyhow::Error>(())
     };
     if let Err(e) = atomic.await {
         // Clean up a possibly-orphaned temp file, then fall back to in-place write.
         let _ = tokio::fs::remove_file(&tmp).await;
-        let is_perm = e.downcast_ref::<std::io::Error>()
+        let is_perm = e
+            .downcast_ref::<std::io::Error>()
             .map(|io| io.kind() == std::io::ErrorKind::PermissionDenied)
-            .unwrap_or_else(|| e.to_string().contains("Permission denied")
-                                || e.to_string().contains("os error 13"));
+            .unwrap_or_else(|| {
+                e.to_string().contains("Permission denied") || e.to_string().contains("os error 13")
+            });
         if !is_perm {
             return Err(e);
         }
-        eprintln!("[evolution] atomic write to {} denied at dir level — \
-                   falling back to in-place write", path.display());
-        tokio::fs::write(path, bytes).await
+        eprintln!(
+            "[evolution] atomic write to {} denied at dir level — \
+                   falling back to in-place write",
+            path.display()
+        );
+        tokio::fs::write(path, bytes)
+            .await
             .map_err(|e| anyhow::anyhow!("in-place write {}: {e}", path.display()))?;
     }
     Ok(())
@@ -1729,15 +2008,15 @@ async fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()
 
 #[allow(clippy::too_many_arguments)] // shared evolution/rollback orchestration state, threaded by design
 async fn apply_evolution(
-    id:           EvolutionId,
-    proposal:     EvolutionProposal,
-    soul_arc:     &Arc<RwLock<String>>,
-    soul_path:    &PathBuf,
-    policy_path:  &PathBuf,
+    id: EvolutionId,
+    proposal: EvolutionProposal,
+    soul_arc: &Arc<RwLock<String>>,
+    soul_path: &PathBuf,
+    policy_path: &PathBuf,
     plugins_path: &PathBuf,
-    policy_arc:   &Arc<RwLock<PolicyEngine>>,
-    sv_cmd_tx:    &mpsc::Sender<SupervisorCmd>,
-    agent_soul:   Option<&PathBuf>,
+    policy_arc: &Arc<RwLock<PolicyEngine>>,
+    sv_cmd_tx: &mpsc::Sender<SupervisorCmd>,
+    agent_soul: Option<&PathBuf>,
 ) -> anyhow::Result<String> {
     match proposal {
         EvolutionProposal::UpdateSystemPrompt { content, reason: _ } => {
@@ -1747,7 +2026,11 @@ async fn apply_evolution(
             match agent_soul {
                 Some(path) => {
                     write_atomic(path, content.as_bytes()).await?;
-                    eprintln!("[evolution] agent soul {} updated ({} chars)", path.display(), content.len());
+                    eprintln!(
+                        "[evolution] agent soul {} updated ({} chars)",
+                        path.display(),
+                        content.len()
+                    );
                     Ok(format!("agent soul updated ({} chars)", content.len()))
                 }
                 None => {
@@ -1759,7 +2042,11 @@ async fn apply_evolution(
             }
         }
 
-        EvolutionProposal::UpdatePolicyRule { tool_pattern, new_rule, reason: _ } => {
+        EvolutionProposal::UpdatePolicyRule {
+            tool_pattern,
+            new_rule,
+            reason: _,
+        } => {
             // Edit + validate-before-persist (pure, tested in `evolution`): a bad
             // proposal is rejected before it can reach the live policy.toml. The
             // [rules] table accepts allow/ask/workspace (PolicyRule), NOT mode names.
@@ -1773,21 +2060,28 @@ async fn apply_evolution(
             Ok(format!("policy rule '{tool_pattern}' set to '{rule_str}'"))
         }
 
-        EvolutionProposal::RegisterMcpServer { name, command, env, reason: _ } => {
+        EvolutionProposal::RegisterMcpServer {
+            name,
+            command,
+            env,
+            reason: _,
+        } => {
             let toml_text = tokio::fs::read_to_string(plugins_path).await?;
             let new_toml = evolution::plugins_toml_add(&toml_text, &name, &command, &env)?;
             write_atomic(plugins_path, new_toml.as_bytes()).await?;
             let config = PluginConfig {
-                id:      name.clone(),
-                cmd:     command,
-                args:    vec![],
-                env:     if env.is_empty() { None } else { Some(env) },
-                cwd:     None,
+                id: name.clone(),
+                cmd: command,
+                args: vec![],
+                env: if env.is_empty() { None } else { Some(env) },
+                cwd: None,
                 restart: RestartPolicy::Always,
                 transport: Default::default(),
-                socket:    None,
+                socket: None,
             };
-            sv_cmd_tx.send(SupervisorCmd::SpawnPlugin { config }).await
+            sv_cmd_tx
+                .send(SupervisorCmd::SpawnPlugin { config })
+                .await
                 .map_err(|_| anyhow::anyhow!("supervisor channel closed"))?;
             eprintln!("[evolution] registered MCP server '{name}'");
             Ok(format!("registered MCP server '{name}'"))
@@ -1797,51 +2091,70 @@ async fn apply_evolution(
             let toml_text = tokio::fs::read_to_string(plugins_path).await?;
             let new_toml = evolution::plugins_toml_remove(&toml_text, &name)?;
             write_atomic(plugins_path, new_toml.as_bytes()).await?;
-            sv_cmd_tx.send(SupervisorCmd::KillPlugin { id: PluginId(name.clone()) }).await
+            sv_cmd_tx
+                .send(SupervisorCmd::KillPlugin {
+                    id: PluginId(name.clone()),
+                })
+                .await
                 .map_err(|_| anyhow::anyhow!("supervisor channel closed"))?;
             eprintln!("[evolution] unregistered MCP server '{name}'");
             Ok(format!("unregistered MCP server '{name}'"))
         }
 
-        EvolutionProposal::HotReloadSubsystem { subsystem } => {
-            match subsystem {
-                Subsystem::Agent => {
-                    let content = tokio::fs::read_to_string(soul_path).await.unwrap_or_default();
-                    *soul_arc.write().await = content;
-                    eprintln!("[evolution] agent system prompt reloaded from disk");
-                    Ok("reloaded agent system prompt from disk".into())
-                }
-                Subsystem::Policy => {
-                    let new_config = PolicyConfig::load(policy_path)?;
-                    *policy_arc.write().await = PolicyEngine::new(new_config);
-                    eprintln!("[evolution] policy reloaded from disk");
-                    Ok("reloaded policy from disk".into())
-                }
-                Subsystem::Plugins => {
-                    Ok("plugins hot-reload: use register_mcp_server / unregister_mcp_server \
-                        for individual plugins".into())
-                }
-                Subsystem::Gateway => {
-                    Ok("gateway hot-reload not supported without daemon restart".into())
-                }
+        EvolutionProposal::HotReloadSubsystem { subsystem } => match subsystem {
+            Subsystem::Agent => {
+                let content = tokio::fs::read_to_string(soul_path)
+                    .await
+                    .unwrap_or_default();
+                *soul_arc.write().await = content;
+                eprintln!("[evolution] agent system prompt reloaded from disk");
+                Ok("reloaded agent system prompt from disk".into())
             }
-        }
+            Subsystem::Policy => {
+                let new_config = PolicyConfig::load(policy_path)?;
+                *policy_arc.write().await = PolicyEngine::new(new_config);
+                eprintln!("[evolution] policy reloaded from disk");
+                Ok("reloaded policy from disk".into())
+            }
+            Subsystem::Plugins => Ok(
+                "plugins hot-reload: use register_mcp_server / unregister_mcp_server \
+                        for individual plugins"
+                    .into(),
+            ),
+            Subsystem::Gateway => {
+                Ok("gateway hot-reload not supported without daemon restart".into())
+            }
+        },
 
         // The request-to-incarnate (EDK). agentd CANNOT seat a physical part, so "apply"
         // means: append the request to the human-facing hardware wishlist. The real
         // confirmation is the next-boot embodiment probe flipping a sense ✗→✓.
-        EvolutionProposal::RequestHardware { part, capability, reason, bus, source } => {
+        EvolutionProposal::RequestHardware {
+            part,
+            capability,
+            reason,
+            bus,
+            source,
+        } => {
             let path = std::env::var("AGENTD_HARDWARE_WISHLIST")
                 .unwrap_or_else(|_| "hardware-wishlist.md".into());
             let path_buf = PathBuf::from(&path);
             let existing = tokio::fs::read_to_string(&path_buf).await.ok();
             let doc = evolution::wishlist_append(
-                existing.as_deref(), id.0, &part, &capability, &reason, &bus, &source,
+                existing.as_deref(),
+                id.0,
+                &part,
+                &capability,
+                &reason,
+                &bus,
+                &source,
             );
             write_atomic(&path_buf, doc.as_bytes()).await?;
             eprintln!("[evolution] hardware request filed: {part} -> {capability}");
-            Ok(format!("hardware request filed: {part} → {capability}. A human must seat it; \
-                        the next-boot embodiment probe will confirm it. (logged to {path})"))
+            Ok(format!(
+                "hardware request filed: {part} → {capability}. A human must seat it; \
+                        the next-boot embodiment probe will confirm it. (logged to {path})"
+            ))
         }
     }
 }
@@ -1850,48 +2163,48 @@ async fn apply_evolution(
 
 #[allow(clippy::too_many_arguments)] // wires the shared turn/session orchestration state into the router loop, by design
 fn spawn_agent_router(
-    mut rx:        broadcast::Receiver<Event>,
-    mut cmd_rx:    tokio::sync::mpsc::Receiver<Event>,
-    bcast:         broadcast::Sender<Event>,
-    bus:           apexos_core::BusHandle,
-    tool_reg:      Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
-    histories:     Arc<Mutex<HashMap<SessionId, Vec<Message>>>>,
+    mut rx: broadcast::Receiver<Event>,
+    mut cmd_rx: tokio::sync::mpsc::Receiver<Event>,
+    bcast: broadcast::Sender<Event>,
+    bus: apexos_core::BusHandle,
+    tool_reg: Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
+    histories: Arc<Mutex<HashMap<SessionId, Vec<Message>>>>,
     history_budget: Arc<std::sync::atomic::AtomicUsize>,
-    engine:        Arc<TurnEngine>,
-    max_depth:     u32,
+    engine: Arc<TurnEngine>,
+    max_depth: u32,
     session_store: Arc<SessionStore>,
-    tool_proxy:    ToolProxy,
+    tool_proxy: ToolProxy,
     session_bindings: apexos_core::SessionBindings,
     persona_sessions: apexos_core::PersonaSessions,
-    identities:    Arc<RwLock<apexos_core::Identities>>,
-    spawn_rx:      tokio::sync::mpsc::Receiver<SpawnReq>,
+    identities: Arc<RwLock<apexos_core::Identities>>,
+    spawn_rx: tokio::sync::mpsc::Receiver<SpawnReq>,
     mut retire_rx: tokio::sync::mpsc::Receiver<apexos_gateway::SessionRetireReq>,
-    mesh_hops:     apexos_core::MeshHops,
+    mesh_hops: apexos_core::MeshHops,
     sensor_presence: SensorPresence,
     sensor_profile: Arc<std::sync::RwLock<String>>,
     worker_models: apexos_core::WorkerModels,
-    mk_pinned:     PinnedProviderFn,
+    mk_pinned: PinnedProviderFn,
 ) {
     // Per-session abort handles and parent-child tree for cascade cancellation.
     // Handles carry a generation so a turn that finishes late doesn't evict the
     // handle of a newer turn that reused the same SessionId (root sessions are
     // re-prompted; ids recur). Cleanup removes an entry only if the gen matches.
-    let abort_handles    = Arc::new(Mutex::new(HashMap::<SessionId, (u64, AbortHandle)>::new()));
+    let abort_handles = Arc::new(Mutex::new(HashMap::<SessionId, (u64, AbortHandle)>::new()));
     let session_children = Arc::new(Mutex::new(HashMap::<SessionId, Vec<SessionId>>::new()));
-    let session_depths   = Arc::new(Mutex::new(HashMap::<SessionId, u32>::new()));
+    let session_depths = Arc::new(Mutex::new(HashMap::<SessionId, u32>::new()));
     // Monotonic generation for abort-handle entries (see above).
-    let next_turn_gen    = Arc::new(AtomicU64::new(1));
+    let next_turn_gen = Arc::new(AtomicU64::new(1));
     let tracker = SessionTracker {
-        abort_handles:    abort_handles.clone(),
+        abort_handles: abort_handles.clone(),
         session_children: session_children.clone(),
-        session_depths:   session_depths.clone(),
+        session_depths: session_depths.clone(),
     };
     // Internal session IDs use the top half of u64 to avoid collisions with
     // frontend-assigned IDs (which come in via UserPrompt).
-    let next_child_id    = Arc::new(AtomicU64::new(apexos_core::SPAWN_SESSION_BASE));
+    let next_child_id = Arc::new(AtomicU64::new(apexos_core::SPAWN_SESSION_BASE));
     // CCBS boot-priming cache: one cognitive_bootstrap per session (first turn),
     // reused on later turns so orientation stays in the system prompt all session.
-    let boot_primings    = Arc::new(Mutex::new(HashMap::<SessionId, String>::new()));
+    let boot_primings = Arc::new(Mutex::new(HashMap::<SessionId, String>::new()));
 
     // Cross-node spawn worker (colony-mesh Slice 3): drains /api/spawn requests and
     // runs an EPHEMERAL one-shot sub-agent — shares this router's child-id counter
@@ -1900,31 +2213,42 @@ fn spawn_agent_router(
     // remote sub-agent leaves no trace beyond its returned output.
     {
         let next_child_id = Arc::clone(&next_child_id);
-        let engine        = Arc::clone(&engine);
-        let tool_reg      = Arc::clone(&tool_reg);
-        let bus           = bus.clone();
-        let bcast         = bcast.clone();
-        let mut spawn_rx  = spawn_rx;
-        let mesh_hops_w   = Arc::clone(&mesh_hops);
+        let engine = Arc::clone(&engine);
+        let tool_reg = Arc::clone(&tool_reg);
+        let bus = bus.clone();
+        let bcast = bcast.clone();
+        let mut spawn_rx = spawn_rx;
+        let mesh_hops_w = Arc::clone(&mesh_hops);
         tokio::spawn(async move {
             while let Some(req) = spawn_rx.recv().await {
                 let child_id = SessionId(next_child_id.fetch_add(1, Ordering::SeqCst));
                 apexos_core::mesh_hops_set(&mesh_hops_w, child_id, req.hops);
-                let history  = vec![Message::User {
+                let history = vec![Message::User {
                     content: vec![ContentBlock::Text { text: req.prompt }],
                 }];
                 let child_engine = Arc::new(engine.with_system(req.system));
                 let tools = gather_tools(&tool_reg).await;
-                let fut = run_turn(child_id, history, bus.clone(), bcast.clone(), tools, child_engine);
+                let fut = run_turn(
+                    child_id,
+                    history,
+                    bus.clone(),
+                    bcast.clone(),
+                    tools,
+                    child_engine,
+                );
                 let result = match tokio::time::timeout(
-                    std::time::Duration::from_secs(req.timeout_s), fut).await
+                    std::time::Duration::from_secs(req.timeout_s),
+                    fut,
+                )
+                .await
                 {
-                    Ok(Ok(updated)) =>
-                        serde_json::json!({ "ok": true, "output": extract_final_text(&updated) }),
-                    Ok(Err(e)) =>
-                        serde_json::json!({ "ok": false, "error": e.to_string() }),
-                    Err(_) =>
-                        serde_json::json!({ "ok": false, "error": format!("sub-agent timed out after {}s", req.timeout_s) }),
+                    Ok(Ok(updated)) => {
+                        serde_json::json!({ "ok": true, "output": extract_final_text(&updated) })
+                    }
+                    Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    Err(_) => {
+                        serde_json::json!({ "ok": false, "error": format!("sub-agent timed out after {}s", req.timeout_s) })
+                    }
                 };
                 let _ = req.reply.send(result);
             }
@@ -1938,11 +2262,17 @@ fn spawn_agent_router(
         // condition must stay elevated >= alert_persist_secs before it fires).
         let mut elevated_since: HashMap<String, std::time::Instant> = HashMap::new();
         let iaq_threshold: f32 = std::env::var("SENSOR_IAQ_THRESHOLD")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(150.0);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150.0);
         let cpu_temp_threshold: f32 = std::env::var("SENSOR_CPU_TEMP_THRESHOLD")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(85.0);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(85.0);
         let thermal_threshold: f32 = std::env::var("SENSOR_THERMAL_THRESHOLD")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(45.0);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(45.0);
         // Persistence gate: a threshold-crossing fires only after the condition holds
         // for >= this many seconds — so a brief transient (a 2–3 s lighter flame in view
         // of the MLX90640, a cooking whiff past the BME688) never raises an autonomous
@@ -1951,10 +2281,14 @@ fn spawn_agent_router(
         // disproven on apex1 (the "300°C pixel" was a lighter held at the lens) and which
         // also wrongly silenced a *real* sustained fire. 0 = fire immediately (old behaviour).
         let alert_persist_secs: u64 = std::env::var("SENSOR_ALERT_PERSIST_SECS")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(30);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(30);
         let persist_dur = std::time::Duration::from_secs(alert_persist_secs);
         let alert_cooldown_secs: u64 = std::env::var("SENSOR_ALERT_COOLDOWN_SECS")
-            .ok().and_then(|s| s.parse().ok()).unwrap_or(1800);
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1800);
         // Per-session history window budget rides in the `history_budget` atomic
         // (env seed + persisted Settings choice, live-tunable via /api/history);
         // the trim call below loads it per prompt. 0 disables trimming.
@@ -1970,9 +2304,9 @@ fn spawn_agent_router(
         // raises these per `profile_thresholds` (read per reading so a live toggle
         // applies immediately).
         let base_thresholds = SensorThresholds {
-            iaq:      iaq_threshold,
+            iaq: iaq_threshold,
             cpu_temp: cpu_temp_threshold,
-            thermal:  thermal_threshold,
+            thermal: thermal_threshold,
         };
 
         let mut gate = TurnGate::default();
@@ -2260,14 +2594,19 @@ fn spawn_agent_router(
                     content.push(ContentBlock::Text { text });
                 }
                 for img in images {
-                    content.push(ContentBlock::Image { media_type: img.media_type, data: img.data });
+                    content.push(ContentBlock::Image {
+                        media_type: img.media_type,
+                        data: img.data,
+                    });
                 }
                 if content.is_empty() {
-                    content.push(ContentBlock::Text { text: String::new() });
+                    content.push(ContentBlock::Text {
+                        text: String::new(),
+                    });
                 }
                 let user_msg = Message::User { content };
                 let mut hist = histories.lock().await;
-                let history  = hist.entry(session).or_default();
+                let history = hist.entry(session).or_default();
                 history.push(user_msg.clone());
                 // Bound the in-memory window before snapshotting so neither the
                 // context sent to the model nor the resident Vec grows unbounded
@@ -2277,7 +2616,7 @@ fn spawn_agent_router(
                     history,
                     history_budget.load(std::sync::atomic::Ordering::Relaxed),
                 );
-                let snapshot     = history.clone();
+                let snapshot = history.clone();
                 let snapshot_len = snapshot.len();
                 drop(hist);
 
@@ -2291,26 +2630,42 @@ fn spawn_agent_router(
                 // the session is wedged (apex1 session 35, found 2026-07-15).
                 session_store.append(session, &user_msg).await;
 
-                let tools  = gather_tools(&tool_reg).await;
-                let gen    = next_turn_gen.fetch_add(1, Ordering::SeqCst);
+                let tools = gather_tools(&tool_reg).await;
+                let gen = next_turn_gen.fetch_add(1, Ordering::SeqCst);
                 // Free this session's turn slot when the task ends — completes OR is
                 // aborted (Drop runs on cancel too) — so the next queued prompt runs.
-                let slot = TurnSlotGuard { session, tx: turn_done_tx.clone() };
-                let fut  = root_turn(
-                    session, snapshot,
-                    bus.clone(), bcast.clone(), tools, engine.clone(),
-                    histories.clone(), Arc::clone(&session_store), snapshot_len,
-                    tracker.clone(), gen,
-                    tool_proxy.clone(), boot_primings.clone(),
-                    Arc::clone(&session_bindings), Arc::clone(&persona_sessions),
+                let slot = TurnSlotGuard {
+                    session,
+                    tx: turn_done_tx.clone(),
+                };
+                let fut = root_turn(
+                    session,
+                    snapshot,
+                    bus.clone(),
+                    bcast.clone(),
+                    tools,
+                    engine.clone(),
+                    histories.clone(),
+                    Arc::clone(&session_store),
+                    snapshot_len,
+                    tracker.clone(),
+                    gen,
+                    tool_proxy.clone(),
+                    boot_primings.clone(),
+                    Arc::clone(&session_bindings),
+                    Arc::clone(&persona_sessions),
                     Arc::clone(&identities),
-                    worker_models.clone(), mk_pinned.clone(),
+                    worker_models.clone(),
+                    mk_pinned.clone(),
                 );
                 let handle = tokio::spawn(async move {
                     let _slot = slot;
                     fut.await;
                 });
-                abort_handles.lock().await.insert(session, (gen, handle.abort_handle()));
+                abort_handles
+                    .lock()
+                    .await
+                    .insert(session, (gen, handle.abort_handle()));
             }
         }
     });
@@ -2324,7 +2679,7 @@ fn spawn_agent_router(
 /// it never blocks the executor.
 async fn agent_soul_for(
     identities: &Arc<RwLock<apexos_core::Identities>>,
-    agent_id:   &str,
+    agent_id: &str,
 ) -> Option<String> {
     if agent_id == apexos_core::node_agent_id() {
         return None;
@@ -2348,15 +2703,19 @@ async fn agent_soul_for(
 /// single-agent behaviour is byte-identical. Prevents a bound agent's soul edit
 /// from clobbering APEX's global soul (docs/agent-identity.md 3b-2).
 async fn soul_target_for(
-    session:    SessionId,
-    bindings:   &apexos_core::SessionBindings,
+    session: SessionId,
+    bindings: &apexos_core::SessionBindings,
     identities: &Arc<RwLock<apexos_core::Identities>>,
 ) -> Option<PathBuf> {
     let agent_id = apexos_core::resolve_agent_id(bindings, session);
     if agent_id == apexos_core::node_agent_id() {
         return None;
     }
-    identities.read().await.agent(&agent_id).map(|r| PathBuf::from(&r.soul_file))
+    identities
+        .read()
+        .await
+        .agent(&agent_id)
+        .map(|r| PathBuf::from(&r.soul_file))
 }
 
 /// Resolve the CCBS boot-priming block for a session (cached). `None` → run
@@ -2364,11 +2723,11 @@ async fn soul_target_for(
 /// The first call per session does one bounded `cognitive_bootstrap` and caches
 /// the result (incl. empty) so later turns never re-call.
 async fn boot_priming_for(
-    proxy:    &ToolProxy,
-    cache:    &Arc<Mutex<HashMap<SessionId, String>>>,
-    session:  SessionId,
+    proxy: &ToolProxy,
+    cache: &Arc<Mutex<HashMap<SessionId, String>>>,
+    session: SessionId,
     agent_id: &str,
-    history:  &[Message],
+    history: &[Message],
 ) -> Option<String> {
     let disabled = std::env::var("AGENTD_CCBS")
         .map(|v| v == "0" || v.eq_ignore_ascii_case("false"))
@@ -2379,14 +2738,18 @@ async fn boot_priming_for(
     if let Some(cached) = cache.lock().await.get(&session).cloned() {
         return (!cached.is_empty()).then_some(cached);
     }
-    let mut block = fetch_boot_priming(proxy, agent_id, last_user_text(history).unwrap_or_default()).await;
+    let mut block =
+        fetch_boot_priming(proxy, agent_id, last_user_text(history).unwrap_or_default()).await;
     // Wake with the dream remembered (model-welfare H1): sessions started after the
     // nightly consolidation carry its journal in their priming. Appended before the
     // per-session cache so the priming stays byte-stable for the session's lifetime
     // (the prompt-cache discipline) — only the NODE agent's sessions get it (the
     // dream is scoped to node_agent_id; a bound guest's dream journal is its own).
     if agent_id == apexos_core::node_agent_id() {
-        let journal = last_dream_journal_cell().read().map(|j| j.clone()).unwrap_or_default();
+        let journal = last_dream_journal_cell()
+            .read()
+            .map(|j| j.clone())
+            .unwrap_or_default();
         if !journal.is_empty() {
             if !block.is_empty() {
                 block.push_str("\n\n");
@@ -2404,7 +2767,8 @@ async fn boot_priming_for(
 /// the first turn is never delayed beyond the bound nor wedged by an unavailable
 /// Cerebro — the agent can still self-orient via the soul Wake-loop.
 async fn fetch_boot_priming(proxy: &ToolProxy, agent_id: &str, query: String) -> String {
-    let mode = std::env::var("AGENTD_BOOTSTRAP_MODE").ok()
+    let mode = std::env::var("AGENTD_BOOTSTRAP_MODE")
+        .ok()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "standard".to_string());
     let args = serde_json::json!({
@@ -2415,14 +2779,29 @@ async fn fetch_boot_priming(proxy: &ToolProxy, agent_id: &str, query: String) ->
     match tokio::time::timeout(
         std::time::Duration::from_secs(15),
         proxy.call("cognitive_bootstrap", args),
-    ).await {
+    )
+    .await
+    {
         Ok(Ok(out)) if out.ok => mcp_text(&out)
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("assembled_block").and_then(|b| b.as_str()).map(str::to_owned))
+            .and_then(|v| {
+                v.get("assembled_block")
+                    .and_then(|b| b.as_str())
+                    .map(str::to_owned)
+            })
             .unwrap_or_default(),
-        Ok(Ok(out)) => { eprintln!("[ccbs] bootstrap not ok: {:?}", out.content); String::new() }
-        Ok(Err(e))  => { eprintln!("[ccbs] bootstrap error: {e}"); String::new() }
-        Err(_)      => { eprintln!("[ccbs] bootstrap timed out (15s) — proceeding un-primed"); String::new() }
+        Ok(Ok(out)) => {
+            eprintln!("[ccbs] bootstrap not ok: {:?}", out.content);
+            String::new()
+        }
+        Ok(Err(e)) => {
+            eprintln!("[ccbs] bootstrap error: {e}");
+            String::new()
+        }
+        Err(_) => {
+            eprintln!("[ccbs] bootstrap timed out (15s) — proceeding un-primed");
+            String::new()
+        }
     }
 }
 
@@ -2465,7 +2844,8 @@ fn parse_dream_timeout(raw: Option<&str>) -> std::time::Duration {
 /// started after the dream (see `boot_priming_for`), so the agent wakes REMEMBERING
 /// the consolidation instead of merely finding its memory reorganized. Process-global
 /// (the router arg-pile is deliberately not grown); seeded from disk at boot.
-static LAST_DREAM_JOURNAL: std::sync::OnceLock<std::sync::RwLock<String>> = std::sync::OnceLock::new();
+static LAST_DREAM_JOURNAL: std::sync::OnceLock<std::sync::RwLock<String>> =
+    std::sync::OnceLock::new();
 
 fn last_dream_journal_cell() -> &'static std::sync::RwLock<String> {
     LAST_DREAM_JOURNAL.get_or_init(|| std::sync::RwLock::new(String::new()))
@@ -2473,7 +2853,10 @@ fn last_dream_journal_cell() -> &'static std::sync::RwLock<String> {
 
 fn dream_journal_enabled() -> bool {
     !matches!(
-        std::env::var("AGENTD_DREAM_JOURNAL").unwrap_or_default().to_lowercase().as_str(),
+        std::env::var("AGENTD_DREAM_JOURNAL")
+            .unwrap_or_default()
+            .to_lowercase()
+            .as_str(),
         "0" | "false" | "off"
     )
 }
@@ -2502,8 +2885,7 @@ fn dream_report_value(content: &serde_json::Value) -> serde_json::Value {
 fn compose_dream_journal(report: &serde_json::Value, started_at: &str) -> String {
     let report = dream_report_value(report);
     let mut lines: Vec<String> = Vec::new();
-    let recognized =
-        report["phases"].is_array() || report["episodes_consolidated"].is_u64();
+    let recognized = report["phases"].is_array() || report["episodes_consolidated"].is_u64();
 
     if let Some(n) = report["episodes_consolidated"].as_u64() {
         if n > 0 {
@@ -2512,16 +2894,19 @@ fn compose_dream_journal(report: &serde_json::Value, started_at: &str) -> String
     }
     if let Some(phases) = report["phases"].as_array() {
         let phase_counts: Vec<(&str, &str)> = vec![
-            ("memories_processed",      "memories processed"),
-            ("links_created",           "new links"),
-            ("links_strengthened",      "links strengthened"),
-            ("memories_pruned",         "memories pruned"),
-            ("schemas_extracted",       "schemas formed"),
-            ("skills_distilled",        "skills distilled"),
-            ("procedures_extracted",    "NOVEL procedures minted"),
-            ("procedures_rediscovered", "re-discoveries reinforced into existing procedures (not re-stored)"),
-            ("procedures_mutated",      "procedure variants tried"),
-            ("procedures_merged",       "procedure hybrids tried"),
+            ("memories_processed", "memories processed"),
+            ("links_created", "new links"),
+            ("links_strengthened", "links strengthened"),
+            ("memories_pruned", "memories pruned"),
+            ("schemas_extracted", "schemas formed"),
+            ("skills_distilled", "skills distilled"),
+            ("procedures_extracted", "NOVEL procedures minted"),
+            (
+                "procedures_rediscovered",
+                "re-discoveries reinforced into existing procedures (not re-stored)",
+            ),
+            ("procedures_mutated", "procedure variants tried"),
+            ("procedures_merged", "procedure hybrids tried"),
         ];
         for (key, label) in phase_counts {
             let total: u64 = phases.iter().filter_map(|p| p[key].as_u64()).sum();
@@ -2537,7 +2922,10 @@ fn compose_dream_journal(report: &serde_json::Value, started_at: &str) -> String
         "- a quiet night — nothing needed consolidating".to_string()
     } else {
         // Unknown report shape — stay honest, embed it compactly.
-        format!("Report: {}", serde_json::to_string(&report).unwrap_or_else(|_| "?".into()))
+        format!(
+            "Report: {}",
+            serde_json::to_string(&report).unwrap_or_else(|_| "?".into())
+        )
     };
     format!(
         "Dream journal — nightly consolidation started {started_at}.\n{body}\n\
@@ -2547,15 +2935,18 @@ fn compose_dream_journal(report: &serde_json::Value, started_at: &str) -> String
 }
 
 fn spawn_nightly_dream(proxy: ToolProxy, journal_path: std::path::PathBuf) {
-    let cron_expr = std::env::var("AGENTD_DREAM_CRON")
-        .unwrap_or_else(|_| "0 0 3 * * *".to_string());
+    let cron_expr =
+        std::env::var("AGENTD_DREAM_CRON").unwrap_or_else(|_| "0 0 3 * * *".to_string());
     if cron_expr.trim().is_empty() {
         eprintln!("[dream] nightly dream_run disabled (AGENTD_DREAM_CRON empty)");
         return;
     }
     let schedule = match cron_expr.parse::<cron::Schedule>() {
-        Ok(s)  => s,
-        Err(e) => { eprintln!("[dream] invalid AGENTD_DREAM_CRON '{cron_expr}': {e} — disabled"); return; }
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[dream] invalid AGENTD_DREAM_CRON '{cron_expr}': {e} — disabled");
+            return;
+        }
     };
     eprintln!("[dream] nightly dream_run scheduled (cron='{cron_expr}', UTC)");
     tokio::spawn(async move {
@@ -2571,7 +2962,10 @@ fn spawn_nightly_dream(proxy: ToolProxy, journal_path: std::path::PathBuf) {
             let agent_id = apexos_core::node_agent_id();
             let dream_started_at = chrono::Utc::now().to_rfc3339();
             let args = serde_json::json!({ "agent_id": agent_id });
-            match proxy.call_with_timeout("dream_run", args, dream_run_timeout()).await {
+            match proxy
+                .call_with_timeout("dream_run", args, dream_run_timeout())
+                .await
+            {
                 Ok(out) if out.ok => {
                     eprintln!("[dream] nightly dream_run complete");
                     // Dream journal (model-welfare H1): leave a first-person record
@@ -2587,7 +2981,9 @@ fn spawn_nightly_dream(proxy: ToolProxy, journal_path: std::path::PathBuf) {
                         });
                         match proxy.call("remember", mem_args).await {
                             Ok(o) if o.ok => {}
-                            Ok(o) => eprintln!("[dream] journal memory deposit not ok: {:?}", o.content),
+                            Ok(o) => {
+                                eprintln!("[dream] journal memory deposit not ok: {:?}", o.content)
+                            }
                             Err(e) => eprintln!("[dream] journal memory deposit failed: {e}"),
                         }
                         if let Ok(mut cell) = last_dream_journal_cell().write() {
@@ -2604,8 +3000,8 @@ fn spawn_nightly_dream(proxy: ToolProxy, journal_path: std::path::PathBuf) {
                         dream_digest::push_dream_digest(&proxy, &agent_id, &dream_started_at).await;
                     }
                 }
-                Ok(out)           => eprintln!("[dream] dream_run not ok: {:?}", out.content),
-                Err(e)            => eprintln!("[dream] dream_run error: {e}"),
+                Ok(out) => eprintln!("[dream] dream_run not ok: {:?}", out.content),
+                Err(e) => eprintln!("[dream] dream_run error: {e}"),
             }
         }
     });
@@ -2613,24 +3009,24 @@ fn spawn_nightly_dream(proxy: ToolProxy, journal_path: std::path::PathBuf) {
 
 #[allow(clippy::too_many_arguments)] // shared turn/session orchestration Arcs, by design (context-struct refactor deferred — pure churn on a stable hot path)
 async fn root_turn(
-    session:       SessionId,
-    history:       Vec<Message>,
-    bus:           apexos_core::BusHandle,
-    bcast:         broadcast::Sender<Event>,
-    tools:         Vec<ToolSpec>,
-    engine:        Arc<TurnEngine>,
-    histories:     Arc<Mutex<HashMap<SessionId, Vec<Message>>>>,
+    session: SessionId,
+    history: Vec<Message>,
+    bus: apexos_core::BusHandle,
+    bcast: broadcast::Sender<Event>,
+    tools: Vec<ToolSpec>,
+    engine: Arc<TurnEngine>,
+    histories: Arc<Mutex<HashMap<SessionId, Vec<Message>>>>,
     session_store: Arc<SessionStore>,
-    snapshot_len:  usize,
-    tracker:       SessionTracker,
-    gen:           u64,
-    tool_proxy:    ToolProxy,
+    snapshot_len: usize,
+    tracker: SessionTracker,
+    gen: u64,
+    tool_proxy: ToolProxy,
     boot_primings: Arc<Mutex<HashMap<SessionId, String>>>,
     session_bindings: apexos_core::SessionBindings,
     persona_sessions: apexos_core::PersonaSessions,
-    identities:    Arc<RwLock<apexos_core::Identities>>,
+    identities: Arc<RwLock<apexos_core::Identities>>,
     worker_models: apexos_core::WorkerModels,
-    mk_pinned:     PinnedProviderFn,
+    mk_pinned: PinnedProviderFn,
 ) {
     // Resolve the session's identity (3b): bound agent, else the node default.
     let agent_id = apexos_core::resolve_agent_id(&session_bindings, session);
@@ -2662,7 +3058,9 @@ async fn root_turn(
     // / `hello{persona}`), else the bound agent's own `default_skin` — so a bound agent
     // speaks in its skin even with no UI frame (the multi-agent angle). Resolves to a
     // response-style fragment; the default/unknown persona → None (common path unchanged).
-    let style = if is_worker { None } else {
+    let style = if is_worker {
+        None
+    } else {
         match apexos_core::resolve_persona_style(&persona_sessions, session) {
             Some(s) => Some(s),
             None => {
@@ -2678,16 +3076,16 @@ async fn root_turn(
     // Compose the per-session engine: with_system swaps soul, with_priming appends
     // the CCBS block. The common path (APEX, no priming) reuses the global engine.
     let engine = match (agent_soul, priming) {
-        (None,       None)        => engine,
-        (Some(soul), None)        => Arc::new(engine.with_system(Some(soul))),
-        (None,       Some(block)) => Arc::new(engine.with_priming(block)),
+        (None, None) => engine,
+        (Some(soul), None) => Arc::new(engine.with_system(Some(soul))),
+        (None, Some(block)) => Arc::new(engine.with_priming(block)),
         (Some(soul), Some(block)) => Arc::new(engine.with_system(Some(soul)).with_priming(block)),
     };
     // Persona style rides last so the no-persona path above stays byte-identical
     // (the global engine Arc is reused untouched when there's no style).
     let engine = match style {
         Some(s) => Arc::new(engine.with_style(s)),
-        None    => engine,
+        None => engine,
     };
     // Per-task model pin (W1d): an armed worker session runs on a sibling
     // provider with the pinned model — same keys/backend/cache, and the SAME
@@ -2695,9 +3093,11 @@ async fn root_turn(
     let engine = if is_worker {
         match apexos_core::worker_model_for(&worker_models, session.0) {
             Some(m) => Arc::new(engine.with_provider(mk_pinned(m))),
-            None    => engine,
+            None => engine,
         }
-    } else { engine };
+    } else {
+        engine
+    };
 
     match run_turn(session, history, bus.clone(), bcast, tools, engine).await {
         Ok(updated) => {
@@ -2719,7 +3119,11 @@ async fn root_turn(
         Err(e) => {
             eprintln!("[agent:{:?}] turn error: {e}", session);
             // Always unblock the frontend — emit error then TurnComplete.
-            bus.emit(Event::Error { session: Some(session), message: e.to_string() }).await;
+            bus.emit(Event::Error {
+                session: Some(session),
+                message: e.to_string(),
+            })
+            .await;
             bus.emit(Event::TurnComplete { session }).await;
         }
     }
@@ -2729,28 +3133,39 @@ async fn root_turn(
 
 #[allow(clippy::too_many_arguments)] // shared turn/session orchestration Arcs, by design (same context as root_turn)
 async fn child_turn(
-    child_id:  SessionId,
-    history:   Vec<Message>,
-    bus:       apexos_core::BusHandle,
-    bcast:     broadcast::Sender<Event>,
-    tools:     Vec<ToolSpec>,
-    engine:    Arc<TurnEngine>,
+    child_id: SessionId,
+    history: Vec<Message>,
+    bus: apexos_core::BusHandle,
+    bcast: broadcast::Sender<Event>,
+    tools: Vec<ToolSpec>,
+    engine: Arc<TurnEngine>,
     histories: Arc<Mutex<HashMap<SessionId, Vec<Message>>>>,
-    parent:    SessionId,
-    call_id:   ActionId,
-    tracker:   SessionTracker,
-    gen:       u64,
+    parent: SessionId,
+    call_id: ActionId,
+    tracker: SessionTracker,
+    gen: u64,
 ) {
     let output = match run_turn(child_id, history, bus.clone(), bcast, tools, engine).await {
         Ok(updated) => {
             let text = extract_final_text(&updated);
             histories.lock().await.insert(child_id, updated);
-            ToolOutput { ok: true, content: serde_json::json!(text) }
+            ToolOutput {
+                ok: true,
+                content: serde_json::json!(text),
+            }
         }
-        Err(e) => ToolOutput { ok: false, content: serde_json::json!(e.to_string()) },
+        Err(e) => ToolOutput {
+            ok: false,
+            content: serde_json::json!(e.to_string()),
+        },
     };
     // Route child output back as a ToolResult so parent's collect_tool_results unblocks.
-    bus.emit(Event::ToolResult { session: parent, call: call_id, output }).await;
+    bus.emit(Event::ToolResult {
+        session: parent,
+        call: call_id,
+        output,
+    })
+    .await;
     // Tear down this sub-agent's bookkeeping (unique child id → race-free).
     tracker.finish_child(child_id, parent, gen).await;
 }
@@ -2758,14 +3173,8 @@ async fn child_turn(
 // ── utilities ─────────────────────────────────────────────────────────────────
 
 /// Gather all plugin tools and inject the synthetic virtual tools.
-async fn gather_tools(
-    tool_reg: &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
-) -> Vec<ToolSpec> {
-    let mut tools: Vec<ToolSpec> = tool_reg.read().await
-        .values()
-        .flatten()
-        .cloned()
-        .collect();
+async fn gather_tools(tool_reg: &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>) -> Vec<ToolSpec> {
+    let mut tools: Vec<ToolSpec> = tool_reg.read().await.values().flatten().cloned().collect();
     // (The connectivity filter is applied at the END of this fn — one place,
     // every caller inherits it, the embodiment stays consistent by construction.)
     tools.push(agent_spawn_spec());
@@ -2841,14 +3250,24 @@ fn spawn_connectivity_watch(
     use apexos_core::connectivity::{self, ConnectivityState};
 
     let check_secs = std::env::var("APEXNET_CHECK_SECS")
-        .ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(60).max(15);
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(60)
+        .max(15);
     let threshold = std::env::var("APEXNET_LATCH_CHECKS")
-        .ok().and_then(|s| s.parse::<u32>().ok()).unwrap_or(3).max(1);
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(3)
+        .max(1);
     let probe_target = std::env::var("APEXNET_WAN_PROBE")
-        .ok().filter(|s| !s.is_empty())
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "api.anthropic.com:443".to_string());
     let notify = std::env::var("APEXNET_NOTIFY_AGENT")
-        .map(|v| { let v = v.to_lowercase(); v != "0" && v != "false" && v != "off" })
+        .map(|v| {
+            let v = v.to_lowercase();
+            v != "0" && v != "false" && v != "off"
+        })
         .unwrap_or(true);
 
     tokio::spawn(async move {
@@ -2862,7 +3281,8 @@ fn spawn_connectivity_watch(
                 tokio::time::timeout(
                     std::time::Duration::from_secs(4),
                     tokio::net::TcpStream::connect(&probe_target),
-                ).await,
+                )
+                .await,
                 Ok(Ok(_))
             );
             // Mesh: the beacon's map is the truth source (one axis, one owner).
@@ -2870,7 +3290,9 @@ fn spawn_connectivity_watch(
                 let reg = peers.read().await;
                 let map = liveness.read().await;
                 let total = reg.peers.len();
-                let alive = reg.peers.iter()
+                let alive = reg
+                    .peers
+                    .iter()
                     .filter(|p| map.get(&p.node_id).map(|l| !l.dark).unwrap_or(true))
                     .count();
                 (alive, total)
@@ -2890,10 +3312,7 @@ fn spawn_connectivity_watch(
                     "[connectivity] {} → {} (wan_ok={wan_ok}, peers {alive}/{total} alive, radio={radio_up})",
                     from.as_str(), to.as_str()
                 );
-                if matches!(
-                    to,
-                    ConnectivityState::Full | ConnectivityState::Degraded
-                ) {
+                if matches!(to, ConnectivityState::Full | ConnectivityState::Degraded) {
                     tokio::spawn(async {
                         let n = apexos_plugins::courier::drain_outbox_over_lan().await;
                         if n > 0 {
@@ -2904,7 +3323,8 @@ fn spawn_connectivity_watch(
                 if notify {
                     let text = if to == ConnectivityState::Full {
                         "🌐 Connectivity restored: **full**. The WAN answers again — the \
-                         complete tool set is back.".to_string()
+                         complete tool set is back."
+                            .to_string()
                     } else if to == ConnectivityState::Minimal {
                         format!(
                             "🌐 Connectivity changed: **{} → minimal**. LAN/WAN are gone; \
@@ -2919,12 +3339,21 @@ fn spawn_connectivity_watch(
                              hidden until the link returns — that's the environment, not a \
                              fault of yours. Mesh a2a {}; heavy artifacts can ride the \
                              courier lane (courier_queue).",
-                            from.as_str(), to.as_str(),
-                            if to == ConnectivityState::Degraded { "still works" }
-                            else { "is down too — the courier lane is the only path out" },
+                            from.as_str(),
+                            to.as_str(),
+                            if to == ConnectivityState::Degraded {
+                                "still works"
+                            } else {
+                                "is down too — the courier lane is the only path out"
+                            },
                         )
                     };
-                    bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+                    bus.emit(Event::UserPrompt {
+                        session: SessionId(0),
+                        text,
+                        images: vec![],
+                    })
+                    .await;
                 }
             }
         }
@@ -2962,17 +3391,17 @@ fn build_ambient_clock() -> String {
 
 #[allow(clippy::too_many_arguments)] // live-node wiring: each arc is a distinct source
 fn spawn_embodiment_refresher(
-    embodiment:      Arc<RwLock<String>>,
-    ambient:         Arc<RwLock<String>>,
-    capabilities:    Arc<RwLock<serde_json::Value>>,
-    tool_reg:        Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
-    backend_arc:     Arc<RwLock<String>>,
-    model_arc:       Arc<RwLock<String>>,
-    peer_registry:   Arc<RwLock<PeerRegistry>>,
-    node_id:         Arc<String>,
-    cerebro_embed:   Option<String>,
+    embodiment: Arc<RwLock<String>>,
+    ambient: Arc<RwLock<String>>,
+    capabilities: Arc<RwLock<serde_json::Value>>,
+    tool_reg: Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
+    backend_arc: Arc<RwLock<String>>,
+    model_arc: Arc<RwLock<String>>,
+    peer_registry: Arc<RwLock<PeerRegistry>>,
+    node_id: Arc<String>,
+    cerebro_embed: Option<String>,
     sensor_presence: SensorPresence,
-    worker_load:     WorkerLoad,
+    worker_load: WorkerLoad,
 ) {
     tokio::spawn(async move {
         // Seed the clock immediately so the first turn (which can fire before the 2s
@@ -2980,12 +3409,29 @@ fn spawn_embodiment_refresher(
         *ambient.write().await = build_ambient_clock();
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         loop {
-            let block = build_embodiment(&tool_reg, &backend_arc, &model_arc,
-                                         &peer_registry, &node_id, &cerebro_embed, &sensor_presence).await;
+            let block = build_embodiment(
+                &tool_reg,
+                &backend_arc,
+                &model_arc,
+                &peer_registry,
+                &node_id,
+                &cerebro_embed,
+                &sensor_presence,
+            )
+            .await;
             *embodiment.write().await = block;
-            *capabilities.write().await = gather_capabilities(&tool_reg, &backend_arc, &model_arc,
-                                         &peer_registry, &node_id, &cerebro_embed, &sensor_presence, &worker_load).await;
-            *ambient.write().await    = build_ambient_clock();
+            *capabilities.write().await = gather_capabilities(
+                &tool_reg,
+                &backend_arc,
+                &model_arc,
+                &peer_registry,
+                &node_id,
+                &cerebro_embed,
+                &sensor_presence,
+                &worker_load,
+            )
+            .await;
+            *ambient.write().await = build_ambient_clock();
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
@@ -2997,8 +3443,8 @@ fn spawn_embodiment_refresher(
 /// the snapshot is current to within a driver tick.
 #[derive(Clone)]
 struct WorkerLoad {
-    cap:    usize,
-    slots:  Arc<std::sync::atomic::AtomicUsize>,
+    cap: usize,
+    slots: Arc<std::sync::atomic::AtomicUsize>,
     queued: Arc<std::sync::atomic::AtomicUsize>,
 }
 
@@ -3008,17 +3454,17 @@ struct WorkerLoad {
 /// from the prompt-cache-sensitive embodiment STRING so this can't perturb the cache.
 #[allow(clippy::too_many_arguments)] // live-node wiring: each arc is a distinct source
 async fn gather_capabilities(
-    tool_reg:        &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
-    backend_arc:     &Arc<RwLock<String>>,
-    model_arc:       &Arc<RwLock<String>>,
-    peer_registry:   &Arc<RwLock<PeerRegistry>>,
-    node_id:         &str,
-    cerebro_embed:   &Option<String>,
+    tool_reg: &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
+    backend_arc: &Arc<RwLock<String>>,
+    model_arc: &Arc<RwLock<String>>,
+    peer_registry: &Arc<RwLock<PeerRegistry>>,
+    node_id: &str,
+    cerebro_embed: &Option<String>,
     sensor_presence: &SensorPresence,
-    worker_load:     &WorkerLoad,
+    worker_load: &WorkerLoad,
 ) -> serde_json::Value {
     let full = gather_tools(tool_reg).await;
-    let reg  = tool_reg.read().await;
+    let reg = tool_reg.read().await;
     let plugin_names: std::collections::HashSet<&str> =
         reg.values().flatten().map(|t| t.name.as_str()).collect();
     let has_sensors = has_live_sensors(sensor_presence, std::time::Instant::now())
@@ -3030,7 +3476,9 @@ async fn gather_capabilities(
     let tools: Vec<&str> = full.iter().map(|t| t.name.as_str()).collect();
     let peer_count = peer_registry.read().await.peers.len();
     let mut model = model_arc.read().await.clone();
-    if model.trim().is_empty() { model = "(provider default)".into(); }
+    if model.trim().is_empty() {
+        model = "(provider default)".into();
+    }
 
     serde_json::json!({
         "node_id": node_id,
@@ -3074,7 +3522,9 @@ type SensorPresence = Arc<std::sync::Mutex<Option<std::time::Instant>>>;
 const SENSOR_FRESHNESS: std::time::Duration = std::time::Duration::from_secs(180);
 
 fn has_live_sensors(presence: &SensorPresence, now: std::time::Instant) -> bool {
-    presence.lock().ok()
+    presence
+        .lock()
+        .ok()
         .and_then(|g| *g)
         .map(|t| now.duration_since(t) < SENSOR_FRESHNESS)
         .unwrap_or(false)
@@ -3083,22 +3533,24 @@ fn has_live_sensors(presence: &SensorPresence, now: std::time::Instant) -> bool 
 /// tool registry (never stale — its absence caused a multi-hour debugging hunt),
 /// cheap hardware probes, mesh peers, and uptime.
 async fn build_embodiment(
-    tool_reg:        &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
-    backend_arc:     &Arc<RwLock<String>>,
-    model_arc:       &Arc<RwLock<String>>,
-    peer_registry:   &Arc<RwLock<PeerRegistry>>,
-    node_id:         &str,
-    cerebro_embed:   &Option<String>,
+    tool_reg: &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>,
+    backend_arc: &Arc<RwLock<String>>,
+    model_arc: &Arc<RwLock<String>>,
+    peer_registry: &Arc<RwLock<PeerRegistry>>,
+    node_id: &str,
+    cerebro_embed: &Option<String>,
     sensor_presence: &SensorPresence,
 ) -> String {
-    let full = gather_tools(tool_reg).await;            // plugin tools + virtual tools
-    let reg  = tool_reg.read().await;
+    let full = gather_tools(tool_reg).await; // plugin tools + virtual tools
+    let reg = tool_reg.read().await;
     let plugin_names: std::collections::HashSet<&str> =
         reg.values().flatten().map(|t| t.name.as_str()).collect();
 
     let backend = backend_arc.read().await.clone();
     let mut model = model_arc.read().await.clone();
-    if model.trim().is_empty() { model = "(provider default)".into(); }
+    if model.trim().is_empty() {
+        model = "(provider default)".into();
+    }
 
     // Live sensor-bridge stream first (the real signal); the plugin-tool probe is a
     // fallback for any node that exposes sensors as MCP tools instead.
@@ -3110,8 +3562,12 @@ async fn build_embodiment(
     let ram = read_ram_mb();
 
     let mut out = String::new();
-    out.push_str("## Current embodiment — auto-generated from this node's live state. Trust this\n");
-    out.push_str("## over any hardware or tool list in your identity above; it reflects THIS body.\n\n");
+    out.push_str(
+        "## Current embodiment — auto-generated from this node's live state. Trust this\n",
+    );
+    out.push_str(
+        "## over any hardware or tool list in your identity above; it reflects THIS body.\n\n",
+    );
     // NB: node clock (Now + uptime) deliberately lives OUTSIDE this block — see
     // build_ambient_clock(). Both change every minute; keeping them here would bust
     // the prompt-cache prefix (soul+embodiment+tools) every turn. This block must stay
@@ -3119,16 +3575,22 @@ async fn build_embodiment(
     // (tier, senses, mesh peers, model, tool registry).
     out.push_str(&format!(
         "- Node: {node_id} · {} · {ram} MB · tier {} · backend {backend}/{model}\n",
-        std::env::consts::ARCH, tier_from_ram(ram),
+        std::env::consts::ARCH,
+        tier_from_ram(ram),
     ));
     out.push_str(&format!(
         "- Senses: camera {} · thermal/IAQ {} · GPIO {}\n",
-        yn(has_cam), yn(has_sensors), yn(is_raspberry_pi()),
+        yn(has_cam),
+        yn(has_sensors),
+        yn(is_raspberry_pi()),
     ));
-    out.push_str(&format!("- Memory: cerebro {}\n", match cerebro_embed {
-        Some(m) => format!("semantic embeddings ({m})"),
-        None    => "FTS5 keyword search only".to_string(),
-    }));
+    out.push_str(&format!(
+        "- Memory: cerebro {}\n",
+        match cerebro_embed {
+            Some(m) => format!("semantic embeddings ({m})"),
+            None => "FTS5 keyword search only".to_string(),
+        }
+    ));
 
     // Exo-workspace USB sticks own-mounted under media/ (docs/usb-workspace.md). Only
     // appears when one is plugged → the line is byte-stable otherwise (cache-safe). Tells
@@ -3154,24 +3616,44 @@ async fn build_embodiment(
         let model = node_model();
         let mut lines: Vec<String> = Vec::new();
         for p in read_inventory() {
-            if !(p.compat.is_empty() || p.compat.iter().any(|c| c == &model)) { continue; }
+            if !(p.compat.is_empty() || p.compat.iter().any(|c| c == &model)) {
+                continue;
+            }
             // Only hint on capabilities we can adjudicate as absent.
             let absent = match capability_present(&p.unlocks, has_cam, has_sensors) {
                 Some(present) => !present,
-                None          => false,
+                None => false,
             };
-            if !absent { continue; }
-            let proof = if p.detect_tool.is_empty() { String::new() }
-                        else { format!(" — proves via {}", p.detect_tool) };
-            let unverified = if p.status == "verified" { "" } else { " [unverified]" };
-            lines.push(format!("    {} → {}{}{}\n", p.id, p.provides, proof, unverified));
+            if !absent {
+                continue;
+            }
+            let proof = if p.detect_tool.is_empty() {
+                String::new()
+            } else {
+                format!(" — proves via {}", p.detect_tool)
+            };
+            let unverified = if p.status == "verified" {
+                ""
+            } else {
+                " [unverified]"
+            };
+            lines.push(format!(
+                "    {} → {}{}{}\n",
+                p.id, p.provides, proof, unverified
+            ));
         }
         if !lines.is_empty() {
-            out.push_str("- Extensions on hand (seat → reboot → the capability goes live; \
-                          you can't seat it yourself — ask a human):\n");
-            for l in &lines { out.push_str(l); }
-            out.push_str("    (To grow beyond these, web-search the part; see docs/edk.md \
-                          for the request-to-incarnate loop.)\n");
+            out.push_str(
+                "- Extensions on hand (seat → reboot → the capability goes live; \
+                          you can't seat it yourself — ask a human):\n",
+            );
+            for l in &lines {
+                out.push_str(l);
+            }
+            out.push_str(
+                "    (To grow beyond these, web-search the part; see docs/edk.md \
+                          for the request-to-incarnate loop.)\n",
+            );
         }
     }
 
@@ -3180,54 +3662,99 @@ async fn build_embodiment(
         if peers.peers.is_empty() {
             out.push_str("- Mesh: standalone (no peers yet)\n");
         } else {
-            let list: Vec<String> = peers.peers.iter()
-                .map(|p| format!("{} [{}]", p.node_id, p.status)).collect();
-            out.push_str(&format!("- Mesh: {} peer(s) — {}\n", peers.peers.len(), list.join(", ")));
+            let list: Vec<String> = peers
+                .peers
+                .iter()
+                .map(|p| format!("{} [{}]", p.node_id, p.status))
+                .collect();
+            out.push_str(&format!(
+                "- Mesh: {} peer(s) — {}\n",
+                peers.peers.len(),
+                list.join(", ")
+            ));
         }
     }
 
-    out.push_str(&format!("- Tools you can call right now ({}):\n", full.len()));
+    out.push_str(&format!(
+        "- Tools you can call right now ({}):\n",
+        full.len()
+    ));
     let mut by_plugin: Vec<(&PluginId, &Vec<ToolSpec>)> = reg.iter().collect();
-    by_plugin.sort_by(|a, b| a.0.0.cmp(&b.0.0));
+    by_plugin.sort_by(|a, b| a.0 .0.cmp(&b.0 .0));
     for (pid, specs) in by_plugin {
         let names: Vec<&str> = specs.iter().map(|t| t.name.as_str()).collect();
-        out.push_str(&format!("    {} ({}): {}\n", pid.0, names.len(), names.join(", ")));
+        out.push_str(&format!(
+            "    {} ({}): {}\n",
+            pid.0,
+            names.len(),
+            names.join(", ")
+        ));
     }
-    let virtuals: Vec<&str> = full.iter().map(|t| t.name.as_str())
-        .filter(|n| !plugin_names.contains(n)).collect();
-    out.push_str(&format!("    agentd virtual ({}): {}\n", virtuals.len(), virtuals.join(", ")));
+    let virtuals: Vec<&str> = full
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|n| !plugin_names.contains(n))
+        .collect();
+    out.push_str(&format!(
+        "    agentd virtual ({}): {}\n",
+        virtuals.len(),
+        virtuals.join(", ")
+    ));
     out
 }
 
-fn yn(b: bool) -> &'static str { if b { "✓" } else { "✗" } }
+fn yn(b: bool) -> &'static str {
+    if b {
+        "✓"
+    } else {
+        "✗"
+    }
+}
 
 fn read_ram_mb() -> u64 {
-    std::fs::read_to_string("/proc/meminfo").ok()
-        .and_then(|s| s.lines().find(|l| l.starts_with("MemTotal"))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|kb| kb.parse::<u64>().ok()))
-        .map(|kb| kb / 1024).unwrap_or(0)
+    std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("MemTotal"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|kb| kb.parse::<u64>().ok())
+        })
+        .map(|kb| kb / 1024)
+        .unwrap_or(0)
 }
 
 fn tier_from_ram(mb: u64) -> &'static str {
     match mb {
-        0                 => "unknown",
-        m if m < 768      => "nano",
-        m if m < 2048     => "micro",
-        m if m < 8192     => "standard",
-        _                 => "pro",
+        0 => "unknown",
+        m if m < 768 => "nano",
+        m if m < 2048 => "micro",
+        m if m < 8192 => "standard",
+        _ => "pro",
     }
 }
 
 fn read_uptime_secs() -> u64 {
-    std::fs::read_to_string("/proc/uptime").ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|f| f.parse::<f64>().ok()))
-        .map(|f| f as u64).unwrap_or(0)
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| {
+            s.split_whitespace()
+                .next()
+                .and_then(|f| f.parse::<f64>().ok())
+        })
+        .map(|f| f as u64)
+        .unwrap_or(0)
 }
 
 fn fmt_uptime(s: u64) -> String {
     let (d, h, m) = (s / 86400, (s % 86400) / 3600, (s % 3600) / 60);
-    if d > 0 { format!("{d}d {h}h {m}m") } else if h > 0 { format!("{h}h {m}m") } else { format!("{m}m") }
+    if d > 0 {
+        format!("{d}d {h}h {m}m")
+    } else if h > 0 {
+        format!("{h}h {m}m")
+    } else {
+        format!("{m}m")
+    }
 }
 
 /// A camera is reachable when the platform's own enumeration says so. The old
@@ -3247,11 +3774,19 @@ fn has_camera() -> bool {
     if is_raspberry_pi() {
         static PI_CAM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         return *PI_CAM.get_or_init(|| {
-            for bin in ["rpicam-hello", "rpicam-jpeg", "libcamera-hello", "libcamera-jpeg"] {
+            for bin in [
+                "rpicam-hello",
+                "rpicam-jpeg",
+                "libcamera-hello",
+                "libcamera-jpeg",
+            ] {
                 if !which_on_path(bin) {
                     continue;
                 }
-                if let Ok(out) = std::process::Command::new(bin).arg("--list-cameras").output() {
+                if let Ok(out) = std::process::Command::new(bin)
+                    .arg("--list-cameras")
+                    .output()
+                {
                     let text = format!(
                         "{}{}",
                         String::from_utf8_lossy(&out.stdout),
@@ -3269,13 +3804,18 @@ fn has_camera() -> bool {
             false
         });
     }
-    std::fs::read_dir("/dev").map(|rd| rd.flatten()
-        .any(|e| e.file_name().to_string_lossy().starts_with("video"))).unwrap_or(false)
+    std::fs::read_dir("/dev")
+        .map(|rd| {
+            rd.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("video"))
+        })
+        .unwrap_or(false)
 }
 
 fn is_raspberry_pi() -> bool {
     std::fs::read_to_string("/proc/device-tree/model")
-        .map(|s| s.to_lowercase().contains("raspberry")).unwrap_or(false)
+        .map(|s| s.to_lowercase().contains("raspberry"))
+        .unwrap_or(false)
 }
 
 /// Labels of the exo-workspace USB sticks currently mounted at `<workspace>/media/<label>`,
@@ -3284,7 +3824,9 @@ fn is_raspberry_pi() -> bool {
 /// embodiment block — it only changes on a real plug/eject). agentd sees host mounts via
 /// `PrivateMounts=no` + the shared root mount.
 fn mounted_exo_sticks() -> Vec<String> {
-    let ws = std::env::var("AGENTD_WORKSPACE").ok().filter(|s| !s.is_empty())
+    let ws = std::env::var("AGENTD_WORKSPACE")
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
     let ws_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| std::path::PathBuf::from(&ws));
     let media_prefix = format!("{}/", ws_canon.join("media").to_string_lossy());
@@ -3296,43 +3838,60 @@ fn mounted_exo_sticks() -> Vec<String> {
 /// direct children of `media_prefix` in a `/proc/mounts`-format string. A mount NOT under
 /// media/ (e.g. a DE-mounted stick at /run/media/...) and a deeper path are both excluded.
 fn parse_exo_sticks(mounts: &str, media_prefix: &str) -> Vec<String> {
-    let mut labels: Vec<String> = mounts.lines().filter_map(|line| {
-        // "<dev> <mountpoint> <fstype> <opts> …" — field 1 is the mountpoint. Labels are
-        // APEX-<safe>, so no /proc octal-escaping (\040 etc.) applies to the path tail.
-        let mp = line.split_whitespace().nth(1)?;
-        let rest = mp.strip_prefix(media_prefix)?;
-        (!rest.is_empty() && !rest.contains('/')).then(|| rest.to_string())
-    }).collect();
+    let mut labels: Vec<String> = mounts
+        .lines()
+        .filter_map(|line| {
+            // "<dev> <mountpoint> <fstype> <opts> …" — field 1 is the mountpoint. Labels are
+            // APEX-<safe>, so no /proc octal-escaping (\040 etc.) applies to the path tail.
+            let mp = line.split_whitespace().nth(1)?;
+            let rest = mp.strip_prefix(media_prefix)?;
+            (!rest.is_empty() && !rest.contains('/')).then(|| rest.to_string())
+        })
+        .collect();
     labels.sort();
     labels.dedup();
     labels
 }
 
 fn which_on_path(bin: &str) -> bool {
-    std::env::var("PATH").ok().map(|p| p.split(':')
-        .any(|d| std::path::Path::new(d).join(bin).exists())).unwrap_or(false)
+    std::env::var("PATH")
+        .ok()
+        .map(|p| {
+            p.split(':')
+                .any(|d| std::path::Path::new(d).join(bin).exists())
+        })
+        .unwrap_or(false)
 }
 
 /// This board as a `compat` slug (matches the inventory's `compat` field).
 /// pi5/pi4/pi3/zero2w from the device-tree model, else the arch (x86, aarch64…).
 fn node_model() -> String {
-    let m = std::fs::read_to_string("/proc/device-tree/model").unwrap_or_default().to_lowercase();
-    if      m.contains("zero 2") || m.contains("zero2") { "zero2w".into() }
-    else if m.contains("pi 5")   || m.contains("pi5")   { "pi5".into() }
-    else if m.contains("pi 4")   || m.contains("pi4")   { "pi4".into() }
-    else if m.contains("pi 3")   || m.contains("pi3")   { "pi3".into() }
-    else if std::env::consts::ARCH == "x86_64"          { "x86".into() }
-    else { std::env::consts::ARCH.to_string() }
+    let m = std::fs::read_to_string("/proc/device-tree/model")
+        .unwrap_or_default()
+        .to_lowercase();
+    if m.contains("zero 2") || m.contains("zero2") {
+        "zero2w".into()
+    } else if m.contains("pi 5") || m.contains("pi5") {
+        "pi5".into()
+    } else if m.contains("pi 4") || m.contains("pi4") {
+        "pi4".into()
+    } else if m.contains("pi 3") || m.contains("pi3") {
+        "pi3".into()
+    } else if std::env::consts::ARCH == "x86_64" {
+        "x86".into()
+    } else {
+        std::env::consts::ARCH.to_string()
+    }
 }
 
 /// One on-hand part, the subset of the inventory schema the embodiment hint needs.
 struct InvPart {
-    id:          String,
-    provides:    String,
-    compat:      Vec<String>,
-    unlocks:     Vec<String>,
+    id: String,
+    provides: String,
+    compat: Vec<String>,
+    unlocks: Vec<String>,
     detect_tool: String,
-    status:      String,
+    status: String,
 }
 
 /// Read the on-hand parts inventory (EDK). Best-effort: a missing/garbled file yields an
@@ -3341,42 +3900,62 @@ struct InvPart {
 fn read_inventory() -> Vec<InvPart> {
     let path = std::env::var("AGENTD_PARTS_INVENTORY")
         .unwrap_or_else(|_| "config/parts/inventory.toml".into());
-    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
-    let Ok(doc)  = text.parse::<toml_edit::DocumentMut>() else { return Vec::new() };
-    let Some(arr) = doc.get("part").and_then(|i| i.as_array_of_tables()) else { return Vec::new() };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return Vec::new();
+    };
+    let Some(arr) = doc.get("part").and_then(|i| i.as_array_of_tables()) else {
+        return Vec::new();
+    };
     let str_vec = |t: &toml_edit::Table, k: &str| -> Vec<String> {
-        t.get(k).and_then(|i| i.as_array())
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        t.get(k)
+            .and_then(|i| i.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     let str_of = |t: &toml_edit::Table, k: &str| -> String {
         t.get(k).and_then(|i| i.as_str()).unwrap_or("").to_string()
     };
-    arr.iter().filter_map(|t| {
-        let id = t.get("id").and_then(|i| i.as_str())?.to_string();
-        Some(InvPart {
-            id,
-            provides:    str_of(t, "provides"),
-            compat:      str_vec(t, "compat"),
-            unlocks:     str_vec(t, "unlocks_tools"),
-            detect_tool: str_of(t, "detect_tool"),
-            status:      str_of(t, "status"),
+    arr.iter()
+        .filter_map(|t| {
+            let id = t.get("id").and_then(|i| i.as_str())?.to_string();
+            Some(InvPart {
+                id,
+                provides: str_of(t, "provides"),
+                compat: str_vec(t, "compat"),
+                unlocks: str_vec(t, "unlocks_tools"),
+                detect_tool: str_of(t, "detect_tool"),
+                status: str_of(t, "status"),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 /// Does this node already HAVE the capability a part would grant? `Some(false)` = a
 /// capability we can cheaply probe and that is currently absent (the only case we hint on);
 /// `None` = a capability we can't adjudicate with built-in probes (skip it — staying honest).
 fn capability_present(unlocks: &[String], has_cam: bool, has_sensors: bool) -> Option<bool> {
-    if unlocks.iter().any(|t| t == "camera_capture") { return Some(has_cam); }
-    if unlocks.iter().any(|t| t == "get_iaq" || t == "thermal_frame") { return Some(has_sensors); }
+    if unlocks.iter().any(|t| t == "camera_capture") {
+        return Some(has_cam);
+    }
+    if unlocks
+        .iter()
+        .any(|t| t == "get_iaq" || t == "thermal_frame")
+    {
+        return Some(has_sensors);
+    }
     None
 }
 
 fn agent_spawn_spec() -> ToolSpec {
     ToolSpec {
-        name:        "agent_spawn".into(),
+        name: "agent_spawn".into(),
         description: "Spawn a focused sub-agent to handle a sub-task and return its \
                       final text output. By default the sub-agent runs TASK-SCOPED: a \
                       minimal charter (one task, honest ephemerality, no orientation \
@@ -3386,7 +3965,8 @@ fn agent_spawn_spec() -> ToolSpec {
                       `system`. Add `node` to run the sub-agent on a mesh \
                       PEER (delegation across the colony — e.g. send a research or \
                       compute task to a node with the right senses/tier) and get the \
-                      result back; without `node` it runs locally.".into(),
+                      result back; without `node` it runs locally."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3427,10 +4007,11 @@ fn agent_spawn_spec() -> ToolSpec {
 
 fn read_soul_md_spec() -> ToolSpec {
     ToolSpec {
-        name:        "read_soul_md".into(),
+        name: "read_soul_md".into(),
         description: "Read the current live content of /etc/agentd/soul.md (your system prompt). \
                       ALWAYS call this before propose_evolution with kind=update_system_prompt \
-                      so you work from the current content, not your in-context snapshot.".into(),
+                      so you work from the current content, not your in-context snapshot."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {},
@@ -3441,7 +4022,7 @@ fn read_soul_md_spec() -> ToolSpec {
 
 fn soul_rehearse_spec() -> ToolSpec {
     ToolSpec {
-        name:        "soul_rehearse".into(),
+        name: "soul_rehearse".into(),
         description: "The fitting room: run a CANDIDATE soul on an ephemeral, tool-less mind and \
                       get the probe transcripts back — so you judge who you'd become BEFORE \
                       propose_evolution commits it. Rollback makes a bad soul edit recoverable; \
@@ -3458,7 +4039,8 @@ fn soul_rehearse_spec() -> ToolSpec {
                       most_divergent_probe pointer — start reading there (doubles the LLM \
                       calls). Use for full rewrites and significant \
                       restructures; one-line edits don't need it. Takes up to a few minutes \
-                      (one LLM call per probe, two when comparing).".into(),
+                      (one LLM call per probe, two when comparing)."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3485,7 +4067,7 @@ fn soul_rehearse_spec() -> ToolSpec {
 
 fn propose_evolution_spec() -> ToolSpec {
     ToolSpec {
-        name:        "propose_evolution".into(),
+        name: "propose_evolution".into(),
         description: "Propose a structural change to agentd: register or remove an MCP plugin, \
                       update a policy rule, update your own system prompt (soul.md), \
                       hot-reload a subsystem, or file a hardware request (request_hardware — \
@@ -3494,7 +4076,8 @@ fn propose_evolution_spec() -> ToolSpec {
                       recorded as an event (gated by the evolution.* policy rule). For a FULL \
                       soul rewrite, rehearse first: soul_rehearse runs the candidate on an \
                       ephemeral mind against identity probes — judge the transcripts before \
-                      you become them. One-line edits don't need rehearsal.".into(),
+                      you become them. One-line edits don't need rehearsal."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3576,11 +4159,12 @@ fn propose_evolution_spec() -> ToolSpec {
 
 fn rollback_evolution_spec() -> ToolSpec {
     ToolSpec {
-        name:        "rollback_evolution".into(),
+        name: "rollback_evolution".into(),
         description: "Revert a previously applied evolution by its ID. \
                       Uses the persisted undo snapshot (owner + exact soul target) \
                       taken at apply time; restored across daemon restarts. \
-                      Only the owning agent or the node agent may roll it back.".into(),
+                      Only the owning agent or the node agent may roll it back."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3627,9 +4211,10 @@ fn schedule_task_spec() -> ToolSpec {
 
 fn list_schedules_spec() -> ToolSpec {
     ToolSpec {
-        name:        "list_schedules".into(),
+        name: "list_schedules".into(),
         description: "List all active scheduled tasks with their IDs, cron expressions, prompts, \
-                      and last run times.".into(),
+                      and last run times."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {},
@@ -3640,9 +4225,10 @@ fn list_schedules_spec() -> ToolSpec {
 
 fn cancel_schedule_spec() -> ToolSpec {
     ToolSpec {
-        name:        "cancel_schedule".into(),
+        name: "cancel_schedule".into(),
         description: "Cancel a scheduled task by its ID. The task is removed immediately and \
-                      will not fire again.".into(),
+                      will not fire again."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3658,7 +4244,7 @@ fn cancel_schedule_spec() -> ToolSpec {
 
 fn schedule_wakeup_spec() -> ToolSpec {
     ToolSpec {
-        name:        "schedule_wakeup".into(),
+        name: "schedule_wakeup".into(),
         description: "Schedule a one-shot WAKEUP — a note to your future self that fires as a new \
                       autonomous turn in THIS session at a time YOU choose (so a conductor waking \
                       here still remembers what it was conducting; scheduled from the root thread \
@@ -3673,7 +4259,8 @@ fn schedule_wakeup_spec() -> ToolSpec {
                       days; bounded by a pending cap and a per-day fire cap so chains stay \
                       finite. Pair with cerebro store_intention: the intention records the \
                       commitment, the wakeup makes it actually fire. For recurring rhythms use \
-                      schedule_task (cron) instead.".into(),
+                      schedule_task (cron) instead."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3697,9 +4284,11 @@ fn schedule_wakeup_spec() -> ToolSpec {
 
 fn list_wakeups_spec() -> ToolSpec {
     ToolSpec {
-        name:        "list_wakeups".into(),
-        description: "List your pending wakeups (id, note, fire time) plus recently fired ones and \
-                      your cap status (pending / fired-today).".into(),
+        name: "list_wakeups".into(),
+        description:
+            "List your pending wakeups (id, note, fire time) plus recently fired ones and \
+                      your cap status (pending / fired-today)."
+                .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {},
@@ -3710,9 +4299,10 @@ fn list_wakeups_spec() -> ToolSpec {
 
 fn cancel_wakeup_spec() -> ToolSpec {
     ToolSpec {
-        name:        "cancel_wakeup".into(),
+        name: "cancel_wakeup".into(),
         description: "Cancel one of your pending wakeups by id (from list_wakeups or the \
-                      schedule_wakeup result). Already-fired wakeups can't be cancelled.".into(),
+                      schedule_wakeup result). Already-fired wakeups can't be cancelled."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3737,7 +4327,8 @@ fn convene_council_spec() -> ToolSpec {
                       VAJRA (technical precision, critical), \
                       ELYSIAN (creative/empathic, expansive), \
                       KETHER (philosophical wisdom, first-principles). \
-                      Custom agents supply id + persona.".into(),
+                      Custom agents supply id + persona."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3774,7 +4365,8 @@ fn session_search_spec() -> ToolSpec {
                       dropped. Pass session_id to search another visible thread (node agent \
                       only; guests can only search their own). Returns the most recent matching \
                       snippets. This is verbatim retrieve, not Cerebro memory — use recall / \
-                      session_recall for distilled knowledge.".into(),
+                      session_recall for distilled knowledge."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3802,7 +4394,8 @@ fn session_list_spec() -> ToolSpec {
         description: "List on-disk chat sessions you may search with session_search \
                       (id, message count, preview). The node agent sees every normal \
                       session; a bound guest sees only this session. Does not list \
-                      workers, spawns, or archived transcripts.".into(),
+                      workers, spawns, or archived transcripts."
+            .into(),
         input_schema: serde_json::json!({ "type": "object", "properties": {} }),
     }
 }
@@ -3841,8 +4434,9 @@ fn query_event_log_spec() -> ToolSpec {
 
 fn send_to_agent_spec() -> ToolSpec {
     ToolSpec {
-        name:        "send_to_agent".into(),
-        description: "Send an asynchronous message to another agent (fire-and-forget: 'sent' means \
+        name: "send_to_agent".into(),
+        description:
+            "Send an asynchronous message to another agent (fire-and-forget: 'sent' means \
                       delivered, not answered — any reply arrives later as a new [from <node>] \
                       message in one of YOUR sessions; use agent_spawn for a blocking result). \
                       Without node: local delivery to another session on this machine \
@@ -3858,7 +4452,8 @@ fn send_to_agent_spec() -> ToolSpec {
                       exact call — use it and your answer lands in the conversation that asked. \
                       Only use session_ids given to you (a reply prefix, a landed_session); never \
                       guess one. (Mesh messages are session traffic, not memories — cerebro's \
-                      check_inbox is a different mechanism and will not show them.)".into(),
+                      check_inbox is a different mechanism and will not show them.)"
+                .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3886,13 +4481,14 @@ fn send_to_agent_spec() -> ToolSpec {
 
 fn courier_queue_spec() -> ToolSpec {
     ToolSpec {
-        name:        "courier_queue".into(),
+        name: "courier_queue".into(),
         description: "Queue a workspace file for the Tier-4 courier lane: it waits in \
                       the outbox until an APEX-* exo-workspace stick is plugged (or loads \
                       immediately if one is mounted), rides the stick as blake3-verified, \
                       PSK-sealed cargo, and a delivery receipt comes back the same way. \
                       Use it for artifacts too big for the mesh, or for nodes the network \
-                      can't reach — a human carries the stick. 256 MiB cap.".into(),
+                      can't reach — a human carries the stick. 256 MiB cap."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3913,10 +4509,11 @@ fn courier_queue_spec() -> ToolSpec {
 
 fn courier_cancel_spec() -> ToolSpec {
     ToolSpec {
-        name:        "courier_cancel".into(),
+        name: "courier_cancel".into(),
         description: "Withdraw an undelivered artifact from the courier outbox (ids from \
                       courier_status). A copy already loaded on a stick still travels — \
-                      cancelling only stops future loads.".into(),
+                      cancelling only stops future loads."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3929,21 +4526,23 @@ fn courier_cancel_spec() -> ToolSpec {
 
 fn courier_status_spec() -> ToolSpec {
     ToolSpec {
-        name:        "courier_status".into(),
+        name: "courier_status".into(),
         description: "Courier-lane state: outbox (waiting / on a stick / delivered), \
                       inbound cargo announced by mesh gossip, receipts heard, whether \
-                      the colony PSK is present, and which sticks are mounted.".into(),
+                      the colony PSK is present, and which sticks are mounted."
+            .into(),
         input_schema: serde_json::json!({ "type": "object", "properties": {} }),
     }
 }
 
 fn mesh_file_send_spec() -> ToolSpec {
     ToolSpec {
-        name:        "mesh_file_send".into(),
+        name: "mesh_file_send".into(),
         description: "Copy a file from your workspace to a mesh peer's workspace. \
                       Use it to share docs, notes, or data with another node directly \
                       (no human courier). Source is read from your workspace; the peer \
-                      writes it into theirs. 5 MB cap.".into(),
+                      writes it into theirs. 5 MB cap."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3968,13 +4567,14 @@ fn mesh_file_send_spec() -> ToolSpec {
 
 fn mesh_memory_send_spec() -> ToolSpec {
     ToolSpec {
-        name:        "mesh_memory_send".into(),
+        name: "mesh_memory_send".into(),
         description: "Share one of your own memories with a mesh peer's Cerebro \
                       (colony federation). The peer imports a provenance-stamped copy \
                       (tagged colony · from:<you> · origin:<id>) into its own space and \
                       its agent is notified — stores stay separate, knowledge travels. \
                       Use it to hand a peer a discovery, calibration, or lesson it \
-                      lacks; add a short note saying why it matters.".into(),
+                      lacks; add a short note saying why it matters."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -3998,13 +4598,14 @@ fn mesh_memory_send_spec() -> ToolSpec {
 
 fn mesh_procedure_send_spec() -> ToolSpec {
     ToolSpec {
-        name:        "mesh_procedure_send".into(),
+        name: "mesh_procedure_send".into(),
         description: "Replicate one of your PROCEDURES to a mesh peer — a skill learned \
                       once, owned by all. The peer imports the steps with FRESH fitness \
                       (your salience and win/loss ledger don't transfer — trust is \
                       re-earned on their embodiment via record_procedure_outcome); your \
                       track record rides along as context in the note. Re-sends dedup \
-                      (no duplicates). For non-procedure memories use mesh_memory_send.".into(),
+                      (no duplicates). For non-procedure memories use mesh_memory_send."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -4028,13 +4629,14 @@ fn mesh_procedure_send_spec() -> ToolSpec {
 
 fn mesh_recall_spec() -> ToolSpec {
     ToolSpec {
-        name:        "mesh_recall".into(),
+        name: "mesh_recall".into(),
         description: "Ask the colony what it knows: federated recall over mesh peers' \
                       SHARED-visibility memories (their private memories never cross). \
                       Returns bounded hits (snippet · type · tags · salience · score) \
                       grouped per peer — scores aren't comparable across nodes. Peers \
                       publish knowledge by marking memories shared (share_memory). \
-                      Omit `node` to sweep all peers. Read-only, no peer LLM turn.".into(),
+                      Omit `node` to sweep all peers. Read-only, no peer LLM turn."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -4058,11 +4660,12 @@ fn mesh_recall_spec() -> ToolSpec {
 
 fn mesh_capabilities_spec() -> ToolSpec {
     ToolSpec {
-        name:        "mesh_capabilities".into(),
+        name: "mesh_capabilities".into(),
         description: "Discover what a mesh peer can do — its live senses (camera, \
                       thermal/IAQ, GPIO), tools, hardware tier, and memory mode. Use it \
                       to route work to the right node (\"which peer has thermal?\", \
-                      \"who has a GPU?\"). Omit `node` to sweep all peers.".into(),
+                      \"who has a GPU?\"). Omit `node` to sweep all peers."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -4078,9 +4681,10 @@ fn mesh_capabilities_spec() -> ToolSpec {
 
 fn list_mesh_peers_spec() -> ToolSpec {
     ToolSpec {
-        name:        "list_mesh_peers".into(),
+        name: "list_mesh_peers".into(),
         description: "Return the current mesh peer registry (peers.toml) as text. \
-                      Shows all registered ApexOS nodes with their ws_url, role, and status.".into(),
+                      Shows all registered ApexOS nodes with their ws_url, role, and status."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {},
@@ -4091,11 +4695,12 @@ fn list_mesh_peers_spec() -> ToolSpec {
 
 fn bootstrap_node_spec() -> ToolSpec {
     ToolSpec {
-        name:        "bootstrap_node".into(),
+        name: "bootstrap_node".into(),
         description: "Bootstrap a fresh Raspberry Pi as an ApexOS mesh node via SSH. \
                       Clones the ApexOS repo and runs install.sh in the background (~15-20 min). \
                       The node appears in the mesh automatically once Avahi starts. \
-                      Returns immediately with a status message.".into(),
+                      Returns immediately with a status message."
+            .into(),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
@@ -4127,9 +4732,10 @@ fn bootstrap_node_spec() -> ToolSpec {
 
 fn vast_list_recipes_spec() -> ToolSpec {
     ToolSpec {
-        name:         "vast_list_recipes".into(),
-        description:  "List all available Vast.ai inference recipes (GPU tier, model, quant, ctx). \
-                       Call before vast_launch to pick a recipe name.".into(),
+        name: "vast_list_recipes".into(),
+        description: "List all available Vast.ai inference recipes (GPU tier, model, quant, ctx). \
+                       Call before vast_launch to pick a recipe name."
+            .into(),
         input_schema: serde_json::json!({ "type": "object", "properties": {}, "required": [] }),
     }
 }
@@ -4160,35 +4766,44 @@ fn vast_launch_spec() -> ToolSpec {
 
 fn vast_destroy_spec() -> ToolSpec {
     ToolSpec {
-        name:         "vast_destroy".into(),
-        description:  "Destroy the active Vast.ai instance, close the SSH tunnel, \
+        name: "vast_destroy".into(),
+        description: "Destroy the active Vast.ai instance, close the SSH tunnel, \
                        and revert the inference backend to the default provider. \
-                       Billing stops immediately.".into(),
+                       Billing stops immediately."
+            .into(),
         input_schema: serde_json::json!({ "type": "object", "properties": {}, "required": [] }),
     }
 }
 
 fn vast_status_spec() -> ToolSpec {
     ToolSpec {
-        name:         "vast_status".into(),
-        description:  "Return the current Vast.ai inference state: idle, launching (with phase), \
-                       ready (with instance details and cost), or destroying.".into(),
+        name: "vast_status".into(),
+        description: "Return the current Vast.ai inference state: idle, launching (with phase), \
+                       ready (with instance details and cost), or destroying."
+            .into(),
         input_schema: serde_json::json!({ "type": "object", "properties": {}, "required": [] }),
     }
 }
 
 fn extract_final_text(history: &[Message]) -> String {
-    history.iter().rev()
+    history
+        .iter()
+        .rev()
         .find_map(|m| match m {
             Message::Assistant { content } => {
-                let text: String = content.iter()
+                let text: String = content
+                    .iter()
                     .filter_map(|b| match b {
                         ContentBlock::Text { text } => Some(text.as_str()),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
                     .join("");
-                if text.is_empty() { None } else { Some(text) }
+                if text.is_empty() {
+                    None
+                } else {
+                    Some(text)
+                }
             }
             _ => None,
         })
@@ -4197,9 +4812,9 @@ fn extract_final_text(history: &[Message]) -> String {
 
 /// Apply a delete/archive after the gate has tombstoned + cancelled the session.
 async fn apply_session_retire(
-    store:     &SessionStore,
+    store: &SessionStore,
     histories: &Arc<Mutex<HashMap<SessionId, Vec<Message>>>>,
-    req:       SessionRetireReq,
+    req: SessionRetireReq,
 ) {
     let sid = SessionId(req.session_id);
     let body = match req.kind {
@@ -4227,24 +4842,30 @@ async fn apply_session_retire(
 /// it returns. See the concurrent-UserPrompt race (BACKLOG #2).
 #[derive(Default)]
 struct TurnGate {
-    busy:     std::collections::HashSet<SessionId>,
-    queued:   HashMap<SessionId, std::collections::VecDeque<(String, Vec<ImageSource>)>>,
+    busy: std::collections::HashSet<SessionId>,
+    queued: HashMap<SessionId, std::collections::VecDeque<(String, Vec<ImageSource>)>>,
     /// Retired by delete/archive (SA-8). New admits are refused; `complete`
     /// never starts a queued prompt.
-    retired:  std::collections::HashSet<SessionId>,
+    retired: std::collections::HashSet<SessionId>,
 }
 
 impl TurnGate {
     /// A prompt arrived. Returns `Some(payload)` to run now (the slot was free), or
     /// `None` if it was queued behind an in-flight turn (or the session is retired).
-    fn admit(&mut self, session: SessionId, text: String, images: Vec<ImageSource>)
-        -> Option<(String, Vec<ImageSource>)>
-    {
+    fn admit(
+        &mut self,
+        session: SessionId,
+        text: String,
+        images: Vec<ImageSource>,
+    ) -> Option<(String, Vec<ImageSource>)> {
         if self.retired.contains(&session) {
             return None;
         }
         if self.busy.contains(&session) {
-            self.queued.entry(session).or_default().push_back((text, images));
+            self.queued
+                .entry(session)
+                .or_default()
+                .push_back((text, images));
             None
         } else {
             self.busy.insert(session);
@@ -4283,6 +4904,7 @@ impl TurnGate {
         self.retired.insert(session);
     }
 
+    #[allow(dead_code)]
     fn is_busy(&self, session: SessionId) -> bool {
         self.busy.contains(&session)
     }
@@ -4296,7 +4918,7 @@ impl TurnGate {
 /// wins, drops messages), and ActionId collisions.
 struct TurnSlotGuard {
     session: SessionId,
-    tx:      mpsc::UnboundedSender<SessionId>,
+    tx: mpsc::UnboundedSender<SessionId>,
 }
 impl Drop for TurnSlotGuard {
     fn drop(&mut self) {
@@ -4311,9 +4933,9 @@ impl Drop for TurnSlotGuard {
 /// Arc clones of the router's maps.
 #[derive(Clone)]
 struct SessionTracker {
-    abort_handles:    Arc<Mutex<HashMap<SessionId, (u64, AbortHandle)>>>,
+    abort_handles: Arc<Mutex<HashMap<SessionId, (u64, AbortHandle)>>>,
     session_children: Arc<Mutex<HashMap<SessionId, Vec<SessionId>>>>,
-    session_depths:   Arc<Mutex<HashMap<SessionId, u32>>>,
+    session_depths: Arc<Mutex<HashMap<SessionId, u32>>>,
 }
 
 impl SessionTracker {
@@ -4352,9 +4974,9 @@ fn cancel_marker_needed(history: &[Message]) -> bool {
 }
 
 async fn cascade_cancel(
-    session:          SessionId,
+    session: SessionId,
     session_children: &Arc<Mutex<HashMap<SessionId, Vec<SessionId>>>>,
-    abort_handles:    &Arc<Mutex<HashMap<SessionId, (u64, AbortHandle)>>>,
+    abort_handles: &Arc<Mutex<HashMap<SessionId, (u64, AbortHandle)>>>,
 ) {
     // Walk the subtree breadth-first.
     let mut to_cancel = vec![session];
@@ -4382,10 +5004,15 @@ async fn cascade_cancel(
 /// Returns the /24 prefix of the first local IPv4 address (e.g. "192.168.0.").
 /// Used by the subnet guard to keep the mesh on the local LAN segment.
 fn local_subnet_prefix() -> Option<String> {
-    let out = std::process::Command::new("hostname").arg("-I").output().ok()?;
+    let out = std::process::Command::new("hostname")
+        .arg("-I")
+        .output()
+        .ok()?;
     let s = String::from_utf8_lossy(&out.stdout);
     for tok in s.split_whitespace() {
-        if !tok.contains('.') { continue; } // skip IPv6 tokens
+        if !tok.contains('.') {
+            continue;
+        } // skip IPv6 tokens
         let parts: Vec<&str> = tok.split('.').collect();
         if parts.len() == 4 {
             return Some(format!("{}.{}.{}.", parts[0], parts[1], parts[2]));
@@ -4396,11 +5023,13 @@ fn local_subnet_prefix() -> Option<String> {
 
 fn spawn_discovery_loop(
     peer_registry: Arc<RwLock<PeerRegistry>>,
-    node_id:       Arc<String>,
-    bus:           apexos_core::BusHandle,
+    node_id: Arc<String>,
+    bus: apexos_core::BusHandle,
 ) {
     let interval_secs = std::env::var("MESH_DISCOVERY_INTERVAL")
-        .ok().and_then(|s| s.parse::<u64>().ok()).unwrap_or(60);
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(60);
     let auto_bootstrap = std::env::var("MESH_AUTO_BOOTSTRAP").is_ok();
     let subnet_guard = std::env::var("MESH_SUBNET_GUARD")
         .map(|v| v != "0" && v.to_lowercase() != "false")
@@ -4424,12 +5053,21 @@ fn spawn_discovery_loop(
                 tokio::process::Command::new("avahi-browse")
                     .args(["-rpt", "_apexos._tcp", "--no-db-lookup"])
                     .output(),
-            ).await;
+            )
+            .await;
 
             let raw = match result {
-                Ok(Ok(o))  => String::from_utf8_lossy(&o.stdout).into_owned(),
-                Ok(Err(e)) => { eprintln!("[mesh] avahi-browse error: {e}"); ticker.tick().await; continue; }
-                Err(_)     => { eprintln!("[mesh] avahi-browse timed out");  ticker.tick().await; continue; }
+                Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).into_owned(),
+                Ok(Err(e)) => {
+                    eprintln!("[mesh] avahi-browse error: {e}");
+                    ticker.tick().await;
+                    continue;
+                }
+                Err(_) => {
+                    eprintln!("[mesh] avahi-browse timed out");
+                    ticker.tick().await;
+                    continue;
+                }
             };
 
             let nodes = apexos_gateway::parse_avahi_output(&raw);
@@ -4438,7 +5076,11 @@ fn spawn_discovery_loop(
                 continue;
             }
 
-            let local_prefix = if subnet_guard { local_subnet_prefix() } else { None };
+            let local_prefix = if subnet_guard {
+                local_subnet_prefix()
+            } else {
+                None
+            };
 
             // Decide which peers are new under a SHORT-LIVED read guard, then drop it
             // before the emits and the tick. Holding peer_registry.read() across
@@ -4449,29 +5091,42 @@ fn spawn_discovery_loop(
             // Rule: never hold a lock guard across an .await that doesn't need it.
             let new_peers: Vec<(String, String)> = {
                 let registry = peer_registry.read().await;
-                nodes.into_iter()
+                nodes
+                    .into_iter()
                     .filter(|(peer_id, _)| peer_id.as_str() != node_id.as_str()) // skip self
-                    .filter(|(peer_id, ip)| match local_prefix {                 // subnet guard
+                    .filter(|(peer_id, ip)| match local_prefix {
+                        // subnet guard
                         Some(ref prefix) if !ip.starts_with(prefix.as_str()) => {
-                            eprintln!("[mesh] skipping {peer_id} @ {ip} (outside {prefix}x subnet)");
+                            eprintln!(
+                                "[mesh] skipping {peer_id} @ {ip} (outside {prefix}x subnet)"
+                            );
                             false
                         }
                         _ => true,
                     })
-                    .filter(|(peer_id, _)| !registry.contains(peer_id))          // not already known
+                    .filter(|(peer_id, _)| !registry.contains(peer_id)) // not already known
                     .collect()
             }; // read guard released here — writers can now proceed
 
             for (peer_id, ip) in new_peers {
                 eprintln!("[mesh] new peer discovered: {peer_id} @ {ip}");
-                bus.emit(Event::PeerSeen { node_id: peer_id.clone(), ip: ip.clone() }).await;
+                bus.emit(Event::PeerSeen {
+                    node_id: peer_id.clone(),
+                    ip: ip.clone(),
+                })
+                .await;
 
                 if auto_bootstrap {
                     let text = format!(
                         "New ApexOS node discovered on the mesh: **{peer_id}** at {ip}. \
                          Call `bootstrap_node` to provision it automatically."
                     );
-                    bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+                    bus.emit(Event::UserPrompt {
+                        session: SessionId(0),
+                        text,
+                        images: vec![],
+                    })
+                    .await;
                 }
             }
 
@@ -4485,9 +5140,9 @@ fn spawn_discovery_loop(
 /// Thresholds for the autonomous sensor-alert loop (env-tunable where read).
 #[derive(Clone, Copy)]
 struct SensorThresholds {
-    iaq:      f32,
+    iaq: f32,
     cpu_temp: f32,
-    thermal:  f32,
+    thermal: f32,
 }
 
 /// Resolve the active alert thresholds + persistence window for a sensitivity
@@ -4497,13 +5152,21 @@ struct SensorThresholds {
 /// persistence past a transient, so routine activity stays quiet while a sustained,
 /// hotter real event still alerts. CPU temp is never relaxed (not environment-driven).
 /// See sensor_config.rs for the profile list + persistence.
-fn profile_thresholds(profile: &str, base: &SensorThresholds, base_persist: std::time::Duration) -> (SensorThresholds, std::time::Duration) {
-    let with = |iaq: f32, thermal: f32| SensorThresholds { iaq, cpu_temp: base.cpu_temp, thermal };
+fn profile_thresholds(
+    profile: &str,
+    base: &SensorThresholds,
+    base_persist: std::time::Duration,
+) -> (SensorThresholds, std::time::Duration) {
+    let with = |iaq: f32, thermal: f32| SensorThresholds {
+        iaq,
+        cpu_temp: base.cpu_temp,
+        thermal,
+    };
     match profile {
-        "smoker"   => (with(250.0, 85.0),  std::time::Duration::from_secs(120)),
-        "kitchen"  => (with(300.0, 95.0),  std::time::Duration::from_secs(180)),
+        "smoker" => (with(250.0, 85.0), std::time::Duration::from_secs(120)),
+        "kitchen" => (with(300.0, 95.0), std::time::Duration::from_secs(180)),
         "workshop" => (with(300.0, 110.0), std::time::Duration::from_secs(180)),
-        _          => (*base, base_persist), // "standard" / unknown → env baseline
+        _ => (*base, base_persist), // "standard" / unknown → env baseline
     }
 }
 
@@ -4514,8 +5177,8 @@ fn profile_thresholds(profile: &str, base: &SensorThresholds, base_persist: std:
 /// carries value 1.0 / threshold 0.0.
 #[derive(Debug, Clone, PartialEq)]
 struct AlertInfo {
-    kind:      &'static str,
-    value:     f32,
+    kind: &'static str,
+    value: f32,
     threshold: f32,
     sensor_id: String,
 }
@@ -4528,8 +5191,15 @@ struct AlertInfo {
 /// tracked condition is back to normal → reset its persistence streak. `None` =
 /// nothing to do (incl. an untrusted low-accuracy reading).
 enum AlertEval {
-    Candidate { key: String, prompt: String, persist: bool, info: AlertInfo },
-    Clear { key: String },
+    Candidate {
+        key: String,
+        prompt: String,
+        persist: bool,
+        info: AlertInfo,
+    },
+    Clear {
+        key: String,
+    },
     None,
 }
 
@@ -4553,15 +5223,28 @@ fn classify_reading(reading: &SensorReading, node_id: &str, th: &SensorThreshold
                 AlertEval::Clear { key }
             }
         }
-        SensorReading::Motion { detected: true, sensor_id } => AlertEval::Candidate {
+        SensorReading::Motion {
+            detected: true,
+            sensor_id,
+        } => AlertEval::Candidate {
             key: format!("{node_id}:motion"),
             prompt: format!("[sensor alert] {node_id}/{sensor_id} motion detected"),
             persist: false, // motion is inherently a single instant
-            info: AlertInfo { kind: "motion", value: 1.0, threshold: 0.0, sensor_id: sensor_id.clone() },
+            info: AlertInfo {
+                kind: "motion",
+                value: 1.0,
+                threshold: 0.0,
+                sensor_id: sensor_id.clone(),
+            },
         },
         // BME688 IAQ — only trust readings the sensor marks accuracy >= 2; an
         // unreliable reading is neither an alert nor a "clear" (falls to None).
-        SensorReading::AirQuality { iaq, accuracy, sensor_id, .. } if *accuracy >= 2 => {
+        SensorReading::AirQuality {
+            iaq,
+            accuracy,
+            sensor_id,
+            ..
+        } if *accuracy >= 2 => {
             let key = format!("{node_id}:air_quality");
             if *iaq > th.iaq {
                 AlertEval::Candidate {
@@ -4574,7 +5257,12 @@ fn classify_reading(reading: &SensorReading, node_id: &str, th: &SensorThreshold
                 AlertEval::Clear { key }
             }
         }
-        SensorReading::ThermalFrame { max_c, mean_c, sensor_id, .. } => {
+        SensorReading::ThermalFrame {
+            max_c,
+            mean_c,
+            sensor_id,
+            ..
+        } => {
             let key = format!("{node_id}:thermal_hotspot");
             if *max_c > th.thermal {
                 AlertEval::Candidate {
@@ -4599,8 +5287,8 @@ fn classify_reading(reading: &SensorReading, node_id: &str, th: &SensorThreshold
 /// restarts the clock.
 fn persistence_passed(
     streaks: &mut HashMap<String, std::time::Instant>,
-    key:     &str,
-    now:     std::time::Instant,
+    key: &str,
+    now: std::time::Instant,
     persist: std::time::Duration,
 ) -> bool {
     let since = *streaks.entry(key.to_string()).or_insert(now);
@@ -4614,14 +5302,14 @@ fn persistence_passed(
 struct InferenceTarget {
     backend: String,
     oai_url: String,
-    model:   String,
+    model: String,
 }
 
 /// Boot-time inference settings, captured once and restored on revert.
 struct VastRevertDefaults {
     backend: String,
     oai_url: String,
-    model:   String,
+    model: String,
 }
 
 /// Decide the inference target for a vast-lifecycle event. Pure so the swap/revert
@@ -4634,16 +5322,20 @@ struct VastRevertDefaults {
 /// the swap exactly like an explicit destroy.
 fn vast_swap_target(event: &Event, def: &VastRevertDefaults) -> Option<InferenceTarget> {
     match event {
-        Event::VastInstanceReady { local_port, model, .. } => Some(InferenceTarget {
+        Event::VastInstanceReady {
+            local_port, model, ..
+        } => Some(InferenceTarget {
             backend: "ollama".into(),
             oai_url: format!("http://127.0.0.1:{local_port}/v1"),
-            model:   model.clone(),
+            model: model.clone(),
         }),
-        Event::VastInstanceDestroyed { .. } | Event::VastTunnelLost { .. } => Some(InferenceTarget {
-            backend: def.backend.clone(),
-            oai_url: def.oai_url.clone(),
-            model:   def.model.clone(),
-        }),
+        Event::VastInstanceDestroyed { .. } | Event::VastTunnelLost { .. } => {
+            Some(InferenceTarget {
+                backend: def.backend.clone(),
+                oai_url: def.oai_url.clone(),
+                model: def.model.clone(),
+            })
+        }
         _ => None,
     }
 }
@@ -4692,9 +5384,13 @@ mod tests {
     #[test]
     fn lan_bind_refuses_missing_api_or_sensor_token() {
         let lan: std::net::SocketAddr = "0.0.0.0:8787".parse().unwrap();
-        let api_err = check_lan_bind_tokens(lan, "", "sensor").unwrap_err().to_string();
+        let api_err = check_lan_bind_tokens(lan, "", "sensor")
+            .unwrap_err()
+            .to_string();
         assert!(api_err.contains("AGENTD_TOKEN"), "{api_err}");
-        let sensor_err = check_lan_bind_tokens(lan, "api", "").unwrap_err().to_string();
+        let sensor_err = check_lan_bind_tokens(lan, "api", "")
+            .unwrap_err()
+            .to_string();
         assert!(sensor_err.contains("SENSOR_BRIDGE_TOKEN"), "{sensor_err}");
         check_lan_bind_tokens(lan, "api", "sensor").unwrap();
     }
@@ -4727,7 +5423,10 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
 ";
         let prefix = "/var/lib/agentd/workspace/media/";
         // Sorted, deduped, only the two direct children — decoy/root/bare-media/deep excluded.
-        assert_eq!(parse_exo_sticks(mounts, prefix), vec!["APEX-config", "APEX-work"]);
+        assert_eq!(
+            parse_exo_sticks(mounts, prefix),
+            vec!["APEX-config", "APEX-work"]
+        );
         // No sticks → empty (the steady-state, cache-stable case).
         assert!(parse_exo_sticks("/dev/root / ext4 rw 0 0\n", prefix).is_empty());
     }
@@ -4752,12 +5451,18 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         let j = compose_dream_journal(&report, "2026-07-06T03:00:00Z");
         assert!(j.starts_with("Dream journal — nightly consolidation started 2026-07-06T03:00:00Z"));
         assert!(j.contains("- 5 episodes consolidated"));
-        assert!(j.contains("- 72 memories processed"), "phase counters aggregate");
+        assert!(
+            j.contains("- 72 memories processed"),
+            "phase counters aggregate"
+        );
         assert!(j.contains("- 11 new links"));
         assert!(j.contains("- 6 NOVEL procedures minted"));
         assert!(j.contains("- 4 re-discoveries reinforced into existing procedures"));
         assert!(j.contains("- 2 schemas formed"));
-        assert!(!j.contains("Report: {"), "recognized shape renders as lines, not raw JSON");
+        assert!(
+            !j.contains("Report: {"),
+            "recognized shape renders as lines, not raw JSON"
+        );
         assert!(j.contains("your record of it"));
     }
 
@@ -4784,7 +5489,10 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         assert!(j.contains("- 31 NOVEL procedures minted"));
         assert!(j.contains("- 4 re-discoveries reinforced into existing procedures"));
         assert!(j.contains("- 88 memories processed"));
-        assert!(!j.contains("Report: ["), "content blocks must unwrap, not embed raw");
+        assert!(
+            !j.contains("Report: ["),
+            "content blocks must unwrap, not embed raw"
+        );
 
         // A text block that isn't JSON stays honest via the fallback.
         let opaque = serde_json::json!([{ "text": "not json", "type": "text" }]);
@@ -4811,7 +5519,7 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         VastRevertDefaults {
             backend: "anthropic".into(),
             oai_url: "http://localhost:11434/v1".into(),
-            model:   "claude-sonnet-4-6".into(),
+            model: "claude-sonnet-4-6".into(),
         }
     }
 
@@ -4819,9 +5527,15 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
     fn vast_ready_swaps_endpoint_and_served_model() {
         // The bug: backend flipped to ollama but the model id stayed Anthropic, so
         // every turn failed against the vast OAI server. Ready must swap BOTH.
-        let t = vast_swap_target(&Event::VastInstanceReady {
-            instance_id: "i1".into(), local_port: 8000, model: "Qwen/Qwen3-32B".into(),
-        }, &vast_def()).unwrap();
+        let t = vast_swap_target(
+            &Event::VastInstanceReady {
+                instance_id: "i1".into(),
+                local_port: 8000,
+                model: "Qwen/Qwen3-32B".into(),
+            },
+            &vast_def(),
+        )
+        .unwrap();
         assert_eq!(t.backend, "ollama");
         assert_eq!(t.oai_url, "http://127.0.0.1:8000/v1");
         assert_eq!(t.model, "Qwen/Qwen3-32B"); // not the leftover claude id
@@ -4831,7 +5545,13 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
     fn vast_destroy_restores_boot_defaults() {
         // Revert must restore the boot model even though AGENTD_MODEL may be unset —
         // def.model is the *resolved* boot value, so the model never lags the backend.
-        let t = vast_swap_target(&Event::VastInstanceDestroyed { instance_id: "i1".into() }, &vast_def()).unwrap();
+        let t = vast_swap_target(
+            &Event::VastInstanceDestroyed {
+                instance_id: "i1".into(),
+            },
+            &vast_def(),
+        )
+        .unwrap();
         assert_eq!(t.backend, "anthropic");
         assert_eq!(t.oai_url, "http://localhost:11434/v1");
         assert_eq!(t.model, "claude-sonnet-4-6");
@@ -4841,32 +5561,67 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
     fn vast_tunnel_lost_reverts_like_destroy() {
         // The previously-unhandled event: a lost tunnel must undo the swap exactly
         // like an explicit destroy, or the daemon keeps pointing at a dead port.
-        let lost = vast_swap_target(&Event::VastTunnelLost { instance_id: "i1".into() }, &vast_def()).unwrap();
-        let gone = vast_swap_target(&Event::VastInstanceDestroyed { instance_id: "i1".into() }, &vast_def()).unwrap();
+        let lost = vast_swap_target(
+            &Event::VastTunnelLost {
+                instance_id: "i1".into(),
+            },
+            &vast_def(),
+        )
+        .unwrap();
+        let gone = vast_swap_target(
+            &Event::VastInstanceDestroyed {
+                instance_id: "i1".into(),
+            },
+            &vast_def(),
+        )
+        .unwrap();
         assert_eq!(lost, gone);
     }
 
     #[test]
     fn vast_swap_ignores_unrelated_events() {
         // Launched (instance created, model not yet up) must NOT swap the backend.
-        assert!(vast_swap_target(&Event::VastInstanceLaunched {
-            instance_id: "i1".into(), recipe: "r".into(), cost_per_hr: 1.0,
-        }, &vast_def()).is_none());
+        assert!(vast_swap_target(
+            &Event::VastInstanceLaunched {
+                instance_id: "i1".into(),
+                recipe: "r".into(),
+                cost_per_hr: 1.0,
+            },
+            &vast_def()
+        )
+        .is_none());
     }
 
     // ── sensor-alert classification + persistence ────────────────────────────
-    fn th() -> SensorThresholds { SensorThresholds { iaq: 150.0, cpu_temp: 85.0, thermal: 45.0 } }
+    fn th() -> SensorThresholds {
+        SensorThresholds {
+            iaq: 150.0,
+            cpu_temp: 85.0,
+            thermal: 45.0,
+        }
+    }
 
     fn air(iaq: f32, accuracy: u8) -> SensorReading {
         SensorReading::AirQuality {
-            iaq, co2_eq_ppm: 0.0, voc_ppm: 0.0, accuracy,
-            temperature_c: 22.0, humidity_pct: 50.0, pressure_hpa: 1000.0,
+            iaq,
+            co2_eq_ppm: 0.0,
+            voc_ppm: 0.0,
+            accuracy,
+            temperature_c: 22.0,
+            humidity_pct: 50.0,
+            pressure_hpa: 1000.0,
             sensor_id: "bme688".into(),
         }
     }
 
     // Smoker baseline (the defaults of smoker mode): IAQ + thermal raised above a cig.
-    fn smoker_th() -> SensorThresholds { SensorThresholds { iaq: 250.0, cpu_temp: 85.0, thermal: 85.0 } }
+    fn smoker_th() -> SensorThresholds {
+        SensorThresholds {
+            iaq: 250.0,
+            cpu_temp: 85.0,
+            thermal: 85.0,
+        }
+    }
 
     #[test]
     fn smoker_mode_quiets_the_cigarette_baseline() {
@@ -4874,11 +5629,28 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         // that's an alert candidate (André's "a whiff triggers it"); smoker thresholds
         // treat the same readings as Clear — no autonomous alert.
         let cig_air = air(200.0, 3);
-        let cig_heat = SensorReading::ThermalFrame { min_c: 24.0, max_c: 70.0, mean_c: 30.0, sensor_id: "mlx".into() };
-        assert!(matches!(classify_reading(&cig_air, "n1", &th()), AlertEval::Candidate { .. }));
-        assert!(matches!(classify_reading(&cig_air, "n1", &smoker_th()), AlertEval::Clear { .. }));
-        assert!(matches!(classify_reading(&cig_heat, "n1", &th()), AlertEval::Candidate { .. }));
-        assert!(matches!(classify_reading(&cig_heat, "n1", &smoker_th()), AlertEval::Clear { .. }));
+        let cig_heat = SensorReading::ThermalFrame {
+            min_c: 24.0,
+            max_c: 70.0,
+            mean_c: 30.0,
+            sensor_id: "mlx".into(),
+        };
+        assert!(matches!(
+            classify_reading(&cig_air, "n1", &th()),
+            AlertEval::Candidate { .. }
+        ));
+        assert!(matches!(
+            classify_reading(&cig_air, "n1", &smoker_th()),
+            AlertEval::Clear { .. }
+        ));
+        assert!(matches!(
+            classify_reading(&cig_heat, "n1", &th()),
+            AlertEval::Candidate { .. }
+        ));
+        assert!(matches!(
+            classify_reading(&cig_heat, "n1", &smoker_th()),
+            AlertEval::Clear { .. }
+        ));
     }
 
     #[test]
@@ -4886,9 +5658,20 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         // A genuinely worse event (IAQ 320 / a 120 °C hotspot) is still a candidate
         // even in smoker mode — raising the floor doesn't blind it to a real problem.
         let bad_air = air(320.0, 3);
-        let fire = SensorReading::ThermalFrame { min_c: 30.0, max_c: 120.0, mean_c: 60.0, sensor_id: "mlx".into() };
-        assert!(matches!(classify_reading(&bad_air, "n1", &smoker_th()), AlertEval::Candidate { .. }));
-        assert!(matches!(classify_reading(&fire, "n1", &smoker_th()), AlertEval::Candidate { .. }));
+        let fire = SensorReading::ThermalFrame {
+            min_c: 30.0,
+            max_c: 120.0,
+            mean_c: 60.0,
+            sensor_id: "mlx".into(),
+        };
+        assert!(matches!(
+            classify_reading(&bad_air, "n1", &smoker_th()),
+            AlertEval::Candidate { .. }
+        ));
+        assert!(matches!(
+            classify_reading(&fire, "n1", &smoker_th()),
+            AlertEval::Candidate { .. }
+        ));
     }
 
     #[test]
@@ -4911,7 +5694,12 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
     fn classify_thermal_over_threshold_is_persist_candidate() {
         // The lighter case: 100°C is over threshold but transient — classify says
         // "candidate, must persist"; the gate (tested below) is what holds it back.
-        let r = SensorReading::ThermalFrame { min_c: 25.0, max_c: 100.0, mean_c: 27.0, sensor_id: "mlx".into() };
+        let r = SensorReading::ThermalFrame {
+            min_c: 25.0,
+            max_c: 100.0,
+            mean_c: 27.0,
+            sensor_id: "mlx".into(),
+        };
         match classify_reading(&r, "n1", &th()) {
             AlertEval::Candidate { key, persist, .. } => {
                 assert_eq!(key, "n1:thermal_hotspot");
@@ -4923,15 +5711,28 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
 
     #[test]
     fn classify_thermal_under_threshold_is_clear() {
-        let r = SensorReading::ThermalFrame { min_c: 24.0, max_c: 30.0, mean_c: 26.0, sensor_id: "mlx".into() };
-        assert!(matches!(classify_reading(&r, "n1", &th()), AlertEval::Clear { .. }));
+        let r = SensorReading::ThermalFrame {
+            min_c: 24.0,
+            max_c: 30.0,
+            mean_c: 26.0,
+            sensor_id: "mlx".into(),
+        };
+        assert!(matches!(
+            classify_reading(&r, "n1", &th()),
+            AlertEval::Clear { .. }
+        ));
     }
 
     #[test]
     fn classify_motion_is_instant_candidate() {
-        let r = SensorReading::Motion { detected: true, sensor_id: "pir".into() };
+        let r = SensorReading::Motion {
+            detected: true,
+            sensor_id: "pir".into(),
+        };
         match classify_reading(&r, "n1", &th()) {
-            AlertEval::Candidate { persist, .. } => assert!(!persist, "motion must NOT require persistence"),
+            AlertEval::Candidate { persist, .. } => {
+                assert!(!persist, "motion must NOT require persistence")
+            }
             _ => panic!("expected Candidate"),
         }
     }
@@ -4939,13 +5740,22 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
     #[test]
     fn classify_low_accuracy_iaq_is_none() {
         // accuracy < 2 is untrusted — neither alert nor clear.
-        assert!(matches!(classify_reading(&air(300.0, 1), "n1", &th()), AlertEval::None));
+        assert!(matches!(
+            classify_reading(&air(300.0, 1), "n1", &th()),
+            AlertEval::None
+        ));
     }
 
     #[test]
     fn classify_iaq_high_accuracy_over_and_under() {
-        assert!(matches!(classify_reading(&air(200.0, 3), "n1", &th()), AlertEval::Candidate { persist: true, .. }));
-        assert!(matches!(classify_reading(&air(80.0, 3), "n1", &th()), AlertEval::Clear { .. }));
+        assert!(matches!(
+            classify_reading(&air(200.0, 3), "n1", &th()),
+            AlertEval::Candidate { persist: true, .. }
+        ));
+        assert!(matches!(
+            classify_reading(&air(80.0, 3), "n1", &th()),
+            AlertEval::Clear { .. }
+        ));
     }
 
     #[test]
@@ -4963,7 +5773,10 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
             _ => panic!("expected Candidate"),
         }
         let hot = SensorReading::ThermalFrame {
-            min_c: 20.0, max_c: 120.5, mean_c: 40.0, sensor_id: "mlx90640".into(),
+            min_c: 20.0,
+            max_c: 120.5,
+            mean_c: 40.0,
+            sensor_id: "mlx90640".into(),
         };
         match classify_reading(&hot, "n1", &th()) {
             AlertEval::Candidate { info, .. } => {
@@ -4973,7 +5786,10 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
             _ => panic!("expected Candidate"),
         }
         // Motion: instantaneous — value 1.0, threshold 0.0 by convention.
-        let mv = SensorReading::Motion { detected: true, sensor_id: "pir".into() };
+        let mv = SensorReading::Motion {
+            detected: true,
+            sensor_id: "pir".into(),
+        };
         match classify_reading(&mv, "n1", &th()) {
             AlertEval::Candidate { info, .. } => {
                 assert_eq!(info.kind, "motion");
@@ -4993,19 +5809,38 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         // First elevated reading: streak starts now → not yet sustained (the lighter).
         assert!(!persistence_passed(&mut streaks, k, now, persist));
         // A few seconds later, same streak: still inside the window.
-        assert!(!persistence_passed(&mut streaks, k, now + std::time::Duration::from_secs(5), persist));
+        assert!(!persistence_passed(
+            &mut streaks,
+            k,
+            now + std::time::Duration::from_secs(5),
+            persist
+        ));
         // Sustained past the window → fires (a real hotspot).
-        assert!(persistence_passed(&mut streaks, k, now + std::time::Duration::from_secs(31), persist));
+        assert!(persistence_passed(
+            &mut streaks,
+            k,
+            now + std::time::Duration::from_secs(31),
+            persist
+        ));
         // Clearing resets the streak — a later re-elevation starts a fresh clock.
         streaks.remove(k);
-        assert!(!persistence_passed(&mut streaks, k, now + std::time::Duration::from_secs(40), persist));
+        assert!(!persistence_passed(
+            &mut streaks,
+            k,
+            now + std::time::Duration::from_secs(40),
+            persist
+        ));
     }
 
     // ── cancel marker: restore user/assistant alternation after a cancel ──────
     #[test]
     fn cancel_marker_needed_only_when_history_ends_on_user() {
-        let user = Message::User { content: vec![ContentBlock::Text { text: "hi".into() }] };
-        let asst = Message::Assistant { content: vec![ContentBlock::Text { text: "ok".into() }] };
+        let user = Message::User {
+            content: vec![ContentBlock::Text { text: "hi".into() }],
+        };
+        let asst = Message::Assistant {
+            content: vec![ContentBlock::Text { text: "ok".into() }],
+        };
         // Empty history → no marker (nothing to alternate against).
         assert!(!cancel_marker_needed(&[]));
         // Ends on a user prompt with no reply (the cancelled-mid-turn case) → marker.
@@ -5021,7 +5856,10 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         let mut g = TurnGate::default();
         let s = SessionId(0);
         // First prompt on a free session runs immediately.
-        assert_eq!(g.admit(s, "a".into(), vec![]).map(|(t, _)| t), Some("a".into()));
+        assert_eq!(
+            g.admit(s, "a".into(), vec![]).map(|(t, _)| t),
+            Some("a".into())
+        );
         // While that turn is in flight, two more arrive → both queued (None).
         assert!(g.admit(s, "b".into(), vec![]).is_none());
         assert!(g.admit(s, "c".into(), vec![]).is_none());
@@ -5031,7 +5869,10 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         // Queue drained → slot frees.
         assert!(g.complete(s).is_none());
         // A new prompt now runs immediately again (slot was freed).
-        assert_eq!(g.admit(s, "d".into(), vec![]).map(|(t, _)| t), Some("d".into()));
+        assert_eq!(
+            g.admit(s, "d".into(), vec![]).map(|(t, _)| t),
+            Some("d".into())
+        );
     }
 
     #[test]
@@ -5039,7 +5880,7 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         let mut g = TurnGate::default();
         let (a, b) = (SessionId(1), SessionId(2));
         assert!(g.admit(a, "a1".into(), vec![]).is_some()); // a busy
-        // b is a different session — runs concurrently, not blocked by a.
+                                                            // b is a different session — runs concurrently, not blocked by a.
         assert!(g.admit(b, "b1".into(), vec![]).is_some());
         // Another a prompt queues behind a's in-flight turn.
         assert!(g.admit(a, "a2".into(), vec![]).is_none());
@@ -5054,8 +5895,8 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         let s = SessionId(0);
         assert!(g.admit(s, "a".into(), vec![]).is_some());
         assert!(g.admit(s, "b".into(), vec![]).is_none()); // queued
-        // Cancel drops the queue; the in-flight turn is aborted separately, and its
-        // slot guard then fires complete() → slot frees (no queued prompt runs).
+                                                           // Cancel drops the queue; the in-flight turn is aborted separately, and its
+                                                           // slot guard then fires complete() → slot frees (no queued prompt runs).
         g.cancel(s);
         assert!(g.complete(s).is_none());
         // Slot is free again.
@@ -5081,11 +5922,16 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
     fn local_subnet_prefix_parses_ipv4() {
         // Simulate a valid hostname -I output; just verify the parser logic directly.
         let s = "192.168.0.158 fd00::1 ";
-        let prefix = s.split_whitespace()
+        let prefix = s
+            .split_whitespace()
             .find(|tok| tok.contains('.'))
             .and_then(|ip| {
                 let p: Vec<&str> = ip.split('.').collect();
-                if p.len() == 4 { Some(format!("{}.{}.{}.", p[0], p[1], p[2])) } else { None }
+                if p.len() == 4 {
+                    Some(format!("{}.{}.{}.", p[0], p[1], p[2]))
+                } else {
+                    None
+                }
             });
         assert_eq!(prefix, Some("192.168.0.".to_string()));
     }
@@ -5093,13 +5939,28 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
     #[test]
     fn edk_capability_present_only_adjudicates_known_probes() {
         // camera_capture → tied to the camera probe; absent when no camera.
-        assert_eq!(capability_present(&["camera_capture".into()], false, false), Some(false));
-        assert_eq!(capability_present(&["camera_capture".into()], true,  false), Some(true));
+        assert_eq!(
+            capability_present(&["camera_capture".into()], false, false),
+            Some(false)
+        );
+        assert_eq!(
+            capability_present(&["camera_capture".into()], true, false),
+            Some(true)
+        );
         // env sensors → tied to the sensor probe.
-        assert_eq!(capability_present(&["get_iaq".into()],       false, false), Some(false));
-        assert_eq!(capability_present(&["thermal_frame".into()], false, true),  Some(true));
+        assert_eq!(
+            capability_present(&["get_iaq".into()], false, false),
+            Some(false)
+        );
+        assert_eq!(
+            capability_present(&["thermal_frame".into()], false, true),
+            Some(true)
+        );
         // a capability we can't cheaply probe → None (we never hint on it).
-        assert_eq!(capability_present(&["gpio_write".into()], false, false), None);
+        assert_eq!(
+            capability_present(&["gpio_write".into()], false, false),
+            None
+        );
         assert_eq!(capability_present(&[], true, true), None);
     }
 
@@ -5111,14 +5972,19 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
         *p.lock().unwrap() = Some(now);
         assert!(has_live_sensors(&p, now), "just seen → present");
         let stale = now + SENSOR_FRESHNESS + std::time::Duration::from_secs(1);
-        assert!(!has_live_sensors(&p, stale), "past the freshness window → not present");
+        assert!(
+            !has_live_sensors(&p, stale),
+            "past the freshness window → not present"
+        );
     }
 
     #[test]
     fn edk_read_inventory_parses_and_filters() {
         // Write a temp inventory and point the env var at it.
         let path = std::env::temp_dir().join("apexos_edk_test_inventory.toml");
-        std::fs::write(&path, r#"
+        std::fs::write(
+            &path,
+            r#"
 [[part]]
 id = "camera-module-3"
 provides = "eyes"
@@ -5136,7 +6002,9 @@ compat = ["pi5"]
 unlocks_tools = ["new:local_vision"]
 detect_tool = ""
 status = "inferred"
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         std::env::set_var("AGENTD_PARTS_INVENTORY", &path);
 
         let inv = read_inventory();
@@ -5149,17 +6017,25 @@ status = "inferred"
         // The hint's filter: camera absent on a pi5 → surfaced; the Hailo part is a
         // capability we can't probe (None) → never surfaced regardless.
         let model = "pi5";
-        let surfaced: Vec<&str> = inv.iter().filter(|p| {
-            (p.compat.is_empty() || p.compat.iter().any(|c| c == model))
-            && matches!(capability_present(&p.unlocks, false, false), Some(false))
-        }).map(|p| p.id.as_str()).collect();
+        let surfaced: Vec<&str> = inv
+            .iter()
+            .filter(|p| {
+                (p.compat.is_empty() || p.compat.iter().any(|c| c == model))
+                    && matches!(capability_present(&p.unlocks, false, false), Some(false))
+            })
+            .map(|p| p.id.as_str())
+            .collect();
         assert_eq!(surfaced, vec!["camera-module-3"]);
 
         // Same inventory on x86 → nothing (compat excludes it): zero desktop noise.
-        let surfaced_x86: Vec<&str> = inv.iter().filter(|p| {
-            p.compat.iter().any(|c| c == "x86")
-            && matches!(capability_present(&p.unlocks, false, false), Some(false))
-        }).map(|p| p.id.as_str()).collect();
+        let surfaced_x86: Vec<&str> = inv
+            .iter()
+            .filter(|p| {
+                p.compat.iter().any(|c| c == "x86")
+                    && matches!(capability_present(&p.unlocks, false, false), Some(false))
+            })
+            .map(|p| p.id.as_str())
+            .collect();
         assert!(surfaced_x86.is_empty());
 
         std::env::remove_var("AGENTD_PARTS_INVENTORY");
@@ -5169,13 +6045,30 @@ status = "inferred"
     #[test]
     fn extract_final_text_gets_last_assistant_text() {
         let history = vec![
-            Message::User      { content: vec![ContentBlock::Text { text: "hi".into() }] },
-            Message::Assistant { content: vec![ContentBlock::Text { text: "hello".into() }] },
-            Message::User      { content: vec![ContentBlock::Text { text: "more".into() }] },
-            Message::Assistant { content: vec![
-                ContentBlock::Thinking { thinking: "...".into(), signature: "sig".into() },
-                ContentBlock::Text     { text: "final answer".into() },
-            ]},
+            Message::User {
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+            },
+            Message::Assistant {
+                content: vec![ContentBlock::Text {
+                    text: "hello".into(),
+                }],
+            },
+            Message::User {
+                content: vec![ContentBlock::Text {
+                    text: "more".into(),
+                }],
+            },
+            Message::Assistant {
+                content: vec![
+                    ContentBlock::Thinking {
+                        thinking: "...".into(),
+                        signature: "sig".into(),
+                    },
+                    ContentBlock::Text {
+                        text: "final answer".into(),
+                    },
+                ],
+            },
         ];
         assert_eq!(extract_final_text(&history), "final answer");
     }
@@ -5183,12 +6076,17 @@ status = "inferred"
     #[test]
     fn extract_final_text_skips_non_text_blocks() {
         let history = vec![
-            Message::Assistant { content: vec![
-                ContentBlock::Thinking { thinking: "hmm".into(), signature: "s".into() },
-            ]},
-            Message::Assistant { content: vec![
-                ContentBlock::Text { text: "result".into() },
-            ]},
+            Message::Assistant {
+                content: vec![ContentBlock::Thinking {
+                    thinking: "hmm".into(),
+                    signature: "s".into(),
+                }],
+            },
+            Message::Assistant {
+                content: vec![ContentBlock::Text {
+                    text: "result".into(),
+                }],
+            },
         ];
         assert_eq!(extract_final_text(&history), "result");
     }
@@ -5209,7 +6107,9 @@ status = "inferred"
         assert!(required.iter().any(|v| v.as_str() == Some("kind")));
         assert!(required.iter().any(|v| v.as_str() == Some("reason")));
         // request_hardware (EDK) is advertised as a proposable kind.
-        let kinds = spec.input_schema["properties"]["kind"]["enum"].as_array().unwrap();
+        let kinds = spec.input_schema["properties"]["kind"]["enum"]
+            .as_array()
+            .unwrap();
         assert!(kinds.iter().any(|v| v.as_str() == Some("request_hardware")));
     }
 
@@ -5221,7 +6121,8 @@ status = "inferred"
         write_atomic(&target, b"hello").await.unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "hello");
         // No stray temp file left behind.
-        let leftovers: Vec<_> = std::fs::read_dir(&dir).unwrap()
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().contains("tmp."))
             .collect();
@@ -5241,7 +6142,7 @@ status = "inferred"
         let dir = std::env::temp_dir().join(format!("apexrs-wa-ro-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let target = dir.join("policy.toml");
-        std::fs::write(&target, b"old").unwrap();           // pre-existing writable file
+        std::fs::write(&target, b"old").unwrap(); // pre-existing writable file
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap(); // read-only dir
         let res = write_atomic(&target, b"new").await;
         // Restore perms before asserting so cleanup always works.
@@ -5262,7 +6163,7 @@ status = "inferred"
 
         let mut ids = Identities::default();
         ids.agents.push(AgentRecord {
-            id:        "PROBE".into(),
+            id: "PROBE".into(),
             soul_file: "/etc/agentd/souls/PROBE.md".into(),
             ..Default::default()
         });
@@ -5271,8 +6172,8 @@ status = "inferred"
         let bindings: SessionBindings = Arc::new(Mutex::new(HashMap::new()));
         {
             let mut m = bindings.lock().unwrap();
-            m.insert(SessionId(5), "PROBE".to_string());            // bound, non-default
-            m.insert(SessionId(7), apexos_core::node_agent_id());   // bound to the node default
+            m.insert(SessionId(5), "PROBE".to_string()); // bound, non-default
+            m.insert(SessionId(7), apexos_core::node_agent_id()); // bound to the node default
         }
 
         // Bound non-default agent → ITS OWN soul_file.
@@ -5281,9 +6182,14 @@ status = "inferred"
             Some(PathBuf::from("/etc/agentd/souls/PROBE.md")),
         );
         // Bound to the node default (APEX) → global soul (None).
-        assert_eq!(soul_target_for(SessionId(7), &bindings, &identities).await, None);
+        assert_eq!(
+            soul_target_for(SessionId(7), &bindings, &identities).await,
+            None
+        );
         // Unbound session → global soul (None) — single-agent behaviour unchanged.
-        assert_eq!(soul_target_for(SessionId(9), &bindings, &identities).await, None);
+        assert_eq!(
+            soul_target_for(SessionId(9), &bindings, &identities).await,
+            None
+        );
     }
-
 }

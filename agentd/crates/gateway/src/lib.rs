@@ -1,13 +1,13 @@
 use axum::{
-    Json, Router, middleware,
     extract::{
-        ConnectInfo, Path, Query, Request, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, Path, Query, Request, State,
     },
-    Extension,
     http::{header, StatusCode},
+    middleware,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
+    Extension, Json, Router,
 };
 pub mod backend_config;
 pub mod history_config;
@@ -23,34 +23,34 @@ pub use beacon::{new_liveness_map, spawn_beacon_loop, LivenessMap};
 pub mod session_auth;
 pub use session_auth::{AuthRole, RequestAuth, SessionAuth, SessionStore};
 mod sensor_ingress;
+use apexos_core::{ActionId, BusHandle, ClientEvent, Event, Message as CoreMessage, SessionId};
+use apexos_plugins::{
+    load_recipes, policy_toml_set_mode, PolicyEngine, PolicyMode, Rule, VastPhase, VastState,
+};
+use futures_util::{SinkExt, StreamExt};
 use sensor_ingress::SensorIngress;
 use serde::{Deserialize, Serialize};
-use futures_util::{SinkExt, StreamExt};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::{broadcast, Mutex, RwLock};
-use apexos_core::{ActionId, BusHandle, ClientEvent, Event, Message as CoreMessage, SessionId};
-use apexos_plugins::{
-    policy_toml_set_mode, load_recipes, PolicyEngine, PolicyMode, Rule, VastPhase, VastState,
-};
+use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc;
+use tokio::sync::{broadcast, Mutex, RwLock};
 
 /// Lightweight record of a council session, served by `GET /api/council[/:id]`.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CouncilRecord {
-    pub id:        String,
-    pub topic:     String,
-    pub agents:    Vec<apexos_core::CouncilAgentDef>,
-    pub status:    String,   // "running" | "complete"
-    pub rounds:    u32,
+    pub id: String,
+    pub topic: String,
+    pub agents: Vec<apexos_core::CouncilAgentDef>,
+    pub status: String, // "running" | "complete"
+    pub rounds: u32,
     pub synthesis: String,
 }
 
 /// Map council_id → live butt-in sender. Entry removed when council completes.
-pub type CouncilButtInMap  = Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>;
+pub type CouncilButtInMap = Arc<Mutex<HashMap<String, mpsc::Sender<String>>>>;
 /// Ordered list of all sessions (running + complete) for this daemon run.
 pub type CouncilSessionsMap = Arc<Mutex<Vec<CouncilRecord>>>;
 
@@ -60,18 +60,21 @@ pub type CouncilSessionsMap = Arc<Mutex<Vec<CouncilRecord>>>;
 /// HTTP handler returns (`{ok, memory_id?, summary?}` or `{ok:false, error}`).
 pub struct ConsolidateReq {
     pub session_id: u64,
-    pub reply:      tokio::sync::oneshot::Sender<serde_json::Value>,
+    pub reply: tokio::sync::oneshot::Sender<serde_json::Value>,
 }
 
 /// Delete or archive a session (SA-8). Serialized through the agentd turn
 /// gate so an in-flight persist cannot recreate the JSONL.
 #[derive(Debug, Clone, Copy)]
-pub enum SessionRetireKind { Delete, Archive }
+pub enum SessionRetireKind {
+    Delete,
+    Archive,
+}
 
 pub struct SessionRetireReq {
     pub session_id: u64,
-    pub kind:       SessionRetireKind,
-    pub reply:      tokio::sync::oneshot::Sender<serde_json::Value>,
+    pub kind: SessionRetireKind,
+    pub reply: tokio::sync::oneshot::Sender<serde_json::Value>,
 }
 
 /// A federation Cerebro call (colony-federation Slices 1+2): the gateway's
@@ -82,8 +85,8 @@ pub struct SessionRetireReq {
 /// Cerebro tool to run (`remember` for an import, `recall` for a federated
 /// query); `reply` carries the tool's JSON on success, or an error string.
 pub struct MeshMemoryReq {
-    pub tool:  String,
-    pub args:  serde_json::Value,
+    pub tool: String,
+    pub args: serde_json::Value,
     pub reply: tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>,
 }
 
@@ -91,12 +94,12 @@ pub struct MeshMemoryReq {
 /// `/api/spawn` handler sends this to the agentd spawn worker (which owns the turn
 /// engine); `reply` carries the result JSON (`{ok, output}` or `{ok:false, error}`).
 pub struct SpawnReq {
-    pub prompt:    String,
-    pub system:    Option<String>,
+    pub prompt: String,
+    pub system: Option<String>,
     pub timeout_s: u64,
     /// Inbound `x-mesh-hops` after [`apexos_core::parse_mesh_hops`].
-    pub hops:      u32,
-    pub reply:     tokio::sync::oneshot::Sender<serde_json::Value>,
+    pub hops: u32,
+    pub reply: tokio::sync::oneshot::Sender<serde_json::Value>,
 }
 
 /// W2 mesh workers: a peer-originated worker-tier request. `Fanout`/`Query`/
@@ -107,159 +110,164 @@ pub struct SpawnReq {
 /// resolve the sender's a2a landing session for fanouts (the minted batch's
 /// parent), and forward here; `reply` carries the JSON returned verbatim.
 pub struct WorkerMeshReq {
-    pub kind:   WorkerMeshKind,
-    pub from:   String,
-    pub body:   serde_json::Value,
+    pub kind: WorkerMeshKind,
+    pub from: String,
+    pub body: serde_json::Value,
     /// Fanout only: the sender-peer's a2a landing session on THIS node.
     pub parent: Option<SessionId>,
     /// Inbound mesh hops (fanout). Other worker kinds leave this 0.
-    pub hops:   u32,
-    pub reply:  tokio::sync::oneshot::Sender<serde_json::Value>,
+    pub hops: u32,
+    pub reply: tokio::sync::oneshot::Sender<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkerMeshKind { Fanout, Query, Cancel, Report }
+pub enum WorkerMeshKind {
+    Fanout,
+    Query,
+    Cancel,
+    Report,
+}
 
 #[derive(Clone)]
 pub struct GatewayState {
-    pub bus:                   BusHandle,
-    pub bcast:                 broadcast::Sender<Event>,
+    pub bus: BusHandle,
+    pub bcast: broadcast::Sender<Event>,
     /// Anthropic API key — set via env or browser UI key-entry flow
-    pub api_key:               Arc<RwLock<String>>,
+    pub api_key: Arc<RwLock<String>>,
     /// OAI-compatible key (OpenRouter / Together / etc.) — separate from Anthropic key
     /// OpenAI-compat key ring (oai / openrouter / xai slots — coexist, no first-wins).
-    pub oai_keys:              Arc<RwLock<apexos_agent::OaiKeyRing>>,
-    pub model:                 Arc<RwLock<String>>,
+    pub oai_keys: Arc<RwLock<apexos_agent::OaiKeyRing>>,
+    pub model: Arc<RwLock<String>>,
     /// Prompt-cache policy (Anthropic) — live-tunable from the Settings UI via /api/cache.
-    pub cache:                 Arc<RwLock<apexos_agent::CacheConfig>>,
+    pub cache: Arc<RwLock<apexos_agent::CacheConfig>>,
     /// Active inference backend — live-swappable: "anthropic" | "openrouter" | "xai" | "ollama" | "vllm" | "oai"
-    pub backend:               Arc<RwLock<String>>,
+    pub backend: Arc<RwLock<String>>,
     /// Base URL for OAI-compatible backends — live-swappable
-    pub oai_base_url:          Arc<RwLock<String>>,
-    pub policy_mode:           Arc<RwLock<String>>,
+    pub oai_base_url: Arc<RwLock<String>>,
+    pub policy_mode: Arc<RwLock<String>>,
     /// Send a mode string ("suggest" | "auto-edit" | "yolo") to live-update the PolicyEngine.
-    pub policy_set_tx:         mpsc::Sender<String>,
-    pub ui_dir:                PathBuf,
-    pub events_dir:            PathBuf,
-    pub sessions_dir:          PathBuf,
-    pub histories:             Arc<Mutex<HashMap<SessionId, Vec<CoreMessage>>>>,
-    pub next_session_id:       Arc<AtomicU64>,
+    pub policy_set_tx: mpsc::Sender<String>,
+    pub ui_dir: PathBuf,
+    pub events_dir: PathBuf,
+    pub sessions_dir: PathBuf,
+    pub histories: Arc<Mutex<HashMap<SessionId, Vec<CoreMessage>>>>,
+    pub next_session_id: Arc<AtomicU64>,
     /// Per-session history window budget (rough tokens; 0 = trimming off) —
     /// live-tunable from Settings via /api/history, read by the router per turn.
-    pub history_budget:        Arc<std::sync::atomic::AtomicUsize>,
+    pub history_budget: Arc<std::sync::atomic::AtomicUsize>,
     /// Idle JSONL gzip TTL in days (`0` = off). Live-tunable via `/api/session-rag`.
     pub session_idle_gzip_days: Arc<std::sync::atomic::AtomicU32>,
     /// Vacuum must not auto-delete when true (`docs/session-rag.md` S3).
-    pub session_never_delete:   Arc<std::sync::atomic::AtomicBool>,
+    pub session_never_delete: Arc<std::sync::atomic::AtomicBool>,
     /// Shared secret for /sensor-bridge WS connections. Empty = no auth
     /// (loopback bench only). A non-loopback bind refuses to start if empty.
-    pub sensor_bridge_token:   Arc<String>,
+    pub sensor_bridge_token: Arc<String>,
     /// Shared secret for /mesh-bridge WS connections (ApexNET P5c). Empty =
     /// no auth required, matching the sensor-bridge convention.
-    pub mesh_bridge_token:     Arc<String>,
+    pub mesh_bridge_token: Arc<String>,
     /// The radio lane's seam (docs/apexnet.md §6.1). Present whether or not a
     /// bridge ever connects — no bridge simply reads as "lane down".
-    pub mesh_link:             mesh_link::MeshLink,
+    pub mesh_link: mesh_link::MeshLink,
     /// Bearer token for all other API + WS routes. Empty = auth disabled.
     /// Set via AGENTD_TOKEN env var; clients pass as "Authorization: Bearer <token>"
     /// or as "?token=<token>" query param (for WebSocket upgrades).
-    pub api_token:             Arc<String>,
-    pub soul_path:             PathBuf,
-    pub policy_arc:            Arc<RwLock<PolicyEngine>>,
+    pub api_token: Arc<String>,
+    pub soul_path: PathBuf,
+    pub policy_arc: Arc<RwLock<PolicyEngine>>,
     /// Council: start a new council session (shared with supervisor for agent-tool calls)
-    pub council_start_tx:  mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
+    pub council_start_tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
     /// Council: live butt-in senders, keyed by council_id
-    pub council_butt_in:   CouncilButtInMap,
+    pub council_butt_in: CouncilButtInMap,
     /// Council: session records for listing/detail
-    pub council_sessions:  CouncilSessionsMap,
+    pub council_sessions: CouncilSessionsMap,
     /// Council: counter for gateway-initiated council IDs (prefix "gw")
-    pub council_next_id:   Arc<std::sync::atomic::AtomicU64>,
+    pub council_next_id: Arc<std::sync::atomic::AtomicU64>,
     /// Mesh peer registry — peers.toml backed, hot-reloadable
-    pub peer_registry:     Arc<RwLock<PeerRegistry>>,
+    pub peer_registry: Arc<RwLock<PeerRegistry>>,
     /// Per-peer active-liveness, written by the downtime beacon loop and folded into
     /// `GET /api/mesh/peers` so the UI shows each node alive/dark + last-seen.
-    pub liveness:          LivenessMap,
+    pub liveness: LivenessMap,
     /// Sensor-alert sensitivity PROFILE (standard / smoker / kitchen / workshop), shared
     /// with the agentd sensor-alert loop, which reads it per reading. `POST
     /// /api/sensors/config` sets it + persists; agentd seeds it from the same file at
     /// startup. See agentd `sensor_config.rs`.
-    pub sensor_profile:    Arc<std::sync::RwLock<String>>,
+    pub sensor_profile: Arc<std::sync::RwLock<String>>,
     /// Where the sensitivity profile persists (`<log_dir>/sensor_config.json`).
     pub sensor_config_path: PathBuf,
     /// Active mesh pairing offer (in-memory only, never persisted). See mesh::Pairing.
-    pub pairing:           Arc<std::sync::Mutex<Option<mesh::Pairing>>>,
+    pub pairing: Arc<std::sync::Mutex<Option<mesh::Pairing>>>,
     /// In-flight redeem (nonce + claimed URL). `pair/confirm` must echo the nonce.
-    pub redeem_flight:     Arc<std::sync::Mutex<Option<mesh::RedeemFlight>>>,
+    pub redeem_flight: Arc<std::sync::Mutex<Option<mesh::RedeemFlight>>>,
     /// Own node_id (hostname) — used by discovery loop to avoid self-bootstrap
-    pub node_id:           Arc<String>,
+    pub node_id: Arc<String>,
     /// Mesh a2a routing: peer node_id → the session on THIS node that holds that
     /// peer's conversation thread. Allocated once (from `next_session_id`) on a
     /// peer's first inbound message so each peer's a2a stays in its own session
     /// instead of flooding root session 0 / the user's active chat. Persisted to
     /// `mesh_sessions_path` so the thread survives a restart. See
     /// `session_message_handler` + `mesh_session_for`.
-    pub mesh_sessions:      Arc<std::sync::Mutex<HashMap<String, SessionId>>>,
+    pub mesh_sessions: Arc<std::sync::Mutex<HashMap<String, SessionId>>>,
     /// On-disk JSON backing for `mesh_sessions` (`<log_dir>/mesh_sessions.json`).
     pub mesh_sessions_path: PathBuf,
     /// Per-peer-thread unread counts (session id → state), bumped on each inbound
     /// a2a and persisted so the UI's inbox unread survives a restart. See
     /// `mesh_inbox_handler` / `mesh_inbox_read_handler`.
-    pub mesh_unread:        MeshInbox,
+    pub mesh_unread: MeshInbox,
     /// On-disk JSON backing for `mesh_unread` (`<log_dir>/mesh_unread.json`).
-    pub mesh_unread_path:   PathBuf,
+    pub mesh_unread_path: PathBuf,
     /// Federation observability counters (principle 6, receiver-side v1):
     /// peer node_id → inbound memories/duplicates/recall stats. Bumped by
     /// `mesh_memory_handler` + `mesh_recall_handler`, folded into
     /// `GET /api/mesh/peers`, persisted to `<log_dir>/mesh_fed_stats.json`.
-    pub fed_stats:          FedStats,
-    pub fed_stats_path:     PathBuf,
+    pub fed_stats: FedStats,
+    pub fed_stats_path: PathBuf,
     /// Session-consolidation requests → the agentd-side worker (which owns the LLM
     /// provider + Cerebro ToolProxy, unavailable here at GatewayState build time).
     /// The handler sends a `ConsolidateReq` and awaits its oneshot reply. See
     /// `session_consolidate_handler` + `consolidate::run` (agentd).
-    pub consolidate_tx:     tokio::sync::mpsc::Sender<ConsolidateReq>,
+    pub consolidate_tx: tokio::sync::mpsc::Sender<ConsolidateReq>,
     /// Session delete/archive → the agentd router (owns TurnGate + SessionStore).
     /// The handler sends a `SessionRetireReq` and awaits its oneshot reply.
-    pub session_retire_tx:  tokio::sync::mpsc::Sender<SessionRetireReq>,
+    pub session_retire_tx: tokio::sync::mpsc::Sender<SessionRetireReq>,
     /// Blocking cross-node spawn requests → the agentd spawn worker (which owns the
     /// turn engine). The `/api/spawn` handler sends a `SpawnReq` and awaits its
     /// oneshot reply. See `spawn_handler` + the worker in `spawn_agent_router`.
-    pub spawn_tx:           tokio::sync::mpsc::Sender<SpawnReq>,
+    pub spawn_tx: tokio::sync::mpsc::Sender<SpawnReq>,
     /// W2 mesh workers: peer worker-tier requests → the agentd worker driver's
     /// mesh arm (fanout/query/cancel on the hosting side, report-home on the
     /// conducting side). See `worker_fanout_handler` and friends.
-    pub worker_mesh_tx:     tokio::sync::mpsc::Sender<WorkerMeshReq>,
+    pub worker_mesh_tx: tokio::sync::mpsc::Sender<WorkerMeshReq>,
     /// W2 kill switch (`AGENTD_MESH_WORKERS`, boot-read; default on): when off,
     /// every `/api/worker/*` mesh endpoint refuses — and the driver refuses
     /// `task_fanout{node}` symmetrically.
     pub mesh_workers_enabled: bool,
     /// Federated memory imports → the agentd-side worker owning the Cerebro
     /// ToolProxy (colony-federation Slice 1). See `mesh_memory_handler`.
-    pub mesh_memory_tx:     tokio::sync::mpsc::Sender<MeshMemoryReq>,
+    pub mesh_memory_tx: tokio::sync::mpsc::Sender<MeshMemoryReq>,
     /// This node's structured capability snapshot (senses/tools/tier), refreshed by
     /// agentd's embodiment loop and served at `GET /api/capabilities` for mesh
     /// capability discovery (colony-mesh Slice 2).
-    pub capabilities:       Arc<RwLock<serde_json::Value>>,
+    pub capabilities: Arc<RwLock<serde_json::Value>>,
     /// Vast.ai instance + tunnel state — shared with supervisor for virtual tools
-    pub vast_state:        VastState,
+    pub vast_state: VastState,
     /// Per-session agent bindings (multi-agent runtime). A `hello` frame may bind
     /// its session to an agent; the supervisor stamp + CCBS boot resolve identity
     /// here. See docs/agent-identity.md (slice 3b).
-    pub session_bindings:  apexos_core::SessionBindings,
+    pub session_bindings: apexos_core::SessionBindings,
     /// Per-session active persona/skin (ui-glowup G5 tier-2). The UI sends the chosen
     /// persona over the WS (`set_persona` frame / a `persona` field on `hello`); the
     /// router reads it to append the matching response-style fragment.
-    pub persona_sessions:  apexos_core::PersonaSessions,
+    pub persona_sessions: apexos_core::PersonaSessions,
     /// The identity registry (users + agents). The API mutates it; the router
     /// reads it for per-agent souls. See docs/agent-identity.md (slice 3a/3c).
-    pub identities:        Arc<RwLock<apexos_core::Identities>>,
+    pub identities: Arc<RwLock<apexos_core::Identities>>,
     /// In-memory PIN guess-lockout, keyed by user id (never persisted).
-    pub pin_lockouts:      Arc<std::sync::Mutex<HashMap<String, PinLockout>>>,
+    pub pin_lockouts: Arc<std::sync::Mutex<HashMap<String, PinLockout>>>,
     /// In-memory human-login session tokens (agent-identity.md slice 3e). Minted by
     /// `/api/auth/login`, accepted by `require_token` alongside the admin token, and
     /// cleared on restart — never persisted. Lets the desktop UI / PWA authenticate
     /// without the shared `AGENTD_TOKEN`.
-    pub sessions:          Arc<std::sync::Mutex<SessionStore>>,
+    pub sessions: Arc<std::sync::Mutex<SessionStore>>,
 }
 
 /// Per-user PIN guess-lockout: N consecutive failures locks verification for a
@@ -267,7 +275,7 @@ pub struct GatewayState {
 /// pairing lockout). A 4–6 digit PIN's real protection is this, not hash strength.
 #[derive(Default)]
 pub struct PinLockout {
-    fails:        u32,
+    fails: u32,
     locked_until: Option<std::time::Instant>,
 }
 
@@ -310,7 +318,8 @@ async fn require_token(
         req.extensions_mut().insert(RequestAuth::Admin);
         return next.run(req).await;
     }
-    let from_header = req.headers()
+    let from_header = req
+        .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
@@ -320,12 +329,14 @@ async fn require_token(
         return next.run(req).await;
     }
     // URL-decode the ?token= value so percent-encoded tokens compare correctly.
-    let from_query_raw = req.uri().query().unwrap_or("")
+    let from_query_raw = req
+        .uri()
+        .query()
+        .unwrap_or("")
         .split('&')
         .find_map(|p| p.strip_prefix("token="))
         .unwrap_or("");
-    let from_query = percent_encoding::percent_decode_str(from_query_raw)
-        .decode_utf8_lossy();
+    let from_query = percent_encoding::percent_decode_str(from_query_raw).decode_utf8_lossy();
     if tokens_match(&from_query, token) {
         req.extensions_mut().insert(RequestAuth::Admin);
         return next.run(req).await;
@@ -337,7 +348,9 @@ async fn require_token(
         let now = std::time::Instant::now();
         let session = {
             let s = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
-            s.verify(from_header, now).cloned().or_else(|| s.verify(from_query.as_ref(), now).cloned())
+            s.verify(from_header, now)
+                .cloned()
+                .or_else(|| s.verify(from_query.as_ref(), now).cloned())
         };
         if let Some(auth) = session {
             req.extensions_mut().insert(RequestAuth::Session(auth));
@@ -348,13 +361,17 @@ async fn require_token(
 }
 
 fn bearer_from_req(req: &Request) -> (String, String) {
-    let from_header = req.headers()
+    let from_header = req
+        .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("")
         .to_string();
-    let from_query_raw = req.uri().query().unwrap_or("")
+    let from_query_raw = req
+        .uri()
+        .query()
+        .unwrap_or("")
         .split('&')
         .find_map(|p| p.strip_prefix("token="))
         .unwrap_or("");
@@ -398,10 +415,7 @@ async fn require_mesh_or_admin(
 ) -> Response {
     let token = state.api_token.as_str();
     let (from_header, from_query) = bearer_from_req(&req);
-    if token.is_empty()
-        || tokens_match(&from_header, token)
-        || tokens_match(&from_query, token)
-    {
+    if token.is_empty() || tokens_match(&from_header, token) || tokens_match(&from_query, token) {
         let mut req = req;
         req.extensions_mut().insert(RequestAuth::Admin);
         return next.run(req).await;
@@ -409,15 +423,24 @@ async fn require_mesh_or_admin(
     let now = std::time::Instant::now();
     let session = {
         let s = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        s.verify(&from_header, now).cloned().or_else(|| s.verify(&from_query, now).cloned())
+        s.verify(&from_header, now)
+            .cloned()
+            .or_else(|| s.verify(&from_query, now).cloned())
     };
     if let Some(auth) = session {
         let mut req = req;
         req.extensions_mut().insert(RequestAuth::Session(auth));
         return next.run(req).await;
     }
-    let presented = if !from_header.is_empty() { from_header.as_str() } else { from_query.as_str() };
-    let peer = state.peer_registry.try_read().ok()
+    let presented = if !from_header.is_empty() {
+        from_header.as_str()
+    } else {
+        from_query.as_str()
+    };
+    let peer = state
+        .peer_registry
+        .try_read()
+        .ok()
         .and_then(|reg| reg.peer_id_for_inbound_token(presented));
     if let Some(node_id) = peer {
         let mut req = req;
@@ -442,114 +465,130 @@ fn tokens_match(provided: &str, expected: &str) -> bool {
 pub fn router(state: GatewayState) -> Router {
     // Human-session routes: any valid admin or session token.
     let user_gated = Router::new()
-        .route("/ws",              get(ws_handler))
-        .route("/api/status",      get(status_handler))
-        .route("/api/model",       get(get_model_handler))
-        .route("/api/models",      get(get_models_handler))
-        .route("/api/cache",       get(get_cache_handler))
-        .route("/api/history",     get(get_history_handler))
+        .route("/ws", get(ws_handler))
+        .route("/api/status", get(status_handler))
+        .route("/api/model", get(get_model_handler))
+        .route("/api/models", get(get_models_handler))
+        .route("/api/cache", get(get_cache_handler))
+        .route("/api/history", get(get_history_handler))
         .route("/api/session-rag", get(get_session_rag_handler))
-        .route("/api/usage",       get(get_usage_handler))
+        .route("/api/usage", get(get_usage_handler))
         .route("/api/thermal/frame", get(thermal_frame_handler))
-        .route("/api/backend",     get(get_backend_handler))
-        .route("/api/soul",           get(get_soul_handler))
-        .route("/api/evolution/history",  get(evolution_history_handler))
-        .route("/api/evolution/stats",    get(evolution_stats_handler))
-        .route("/api/sessions",           get(sessions_handler))
-        .route("/api/sessions/active",    get(active_sessions_handler))
-        .route("/api/events/recent",      get(events_recent_handler))
-        .route("/api/sessions/{id}",            delete(session_delete_handler))
-        .route("/api/sessions/{id}/archive",     post(session_archive_handler))
-        .route("/api/sessions/{id}/consolidate", post(session_consolidate_handler))
-        .route("/api/sessions/{id}/image",   post(session_image_handler))
-        .route("/api/workspace/images",      get(workspace_images_handler))
-        .route("/api/workspace/texts",       get(workspace_texts_handler))
-        .route("/api/workspace/list",        get(workspace_list_handler))
-        .route("/api/workspace/read",        get(workspace_read_handler))
-        .route("/api/workspace/download",    get(workspace_download_handler))
-        .route("/api/workspace/upload",      post(workspace_upload_handler).layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)))
-        .route("/api/workspace/mkdir",       post(workspace_mkdir_handler))
-        .route("/api/workspace/delete",      post(workspace_delete_handler))
-        .route("/api/workspace/rename",      post(workspace_rename_handler))
-        .route("/api/workspace/move",        post(workspace_move_handler))
-        .route("/api/workspace/copy",        post(workspace_copy_handler))
-        .route("/api/media/candidates",   get(media_candidates_handler))
-        .route("/api/snapshot",           get(snapshot_handler))
-        .route("/api/sonus/files",        get(sonus_files_handler))
-        .route("/api/sonus/stream",       get(sonus_stream_handler))
-        .route("/api/sonus/play",         post(sonus_play_handler))
-        .route("/api/sonus/stop",         post(sonus_stop_handler))
-        .route("/api/transcribe",         post(transcribe_handler).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)))
-        .route("/api/record/start",       post(record_start_handler))
-        .route("/api/record/stop",        post(record_stop_handler))
-        .route("/api/wake",               post(wake_handler))
-        .route("/api/speak",              post(speak_handler))
-        .route("/api/tts",                post(tts_handler))
-        .route("/api/council",               get(council_list_handler))
-        .route("/api/council/{id}",          get(council_detail_handler))
-        .route("/api/capabilities",       get(capabilities_handler))
-        .route("/api/sensors/config",     get(sensor_config_get_handler))
-        .route("/api/voice",              get(get_voice_handler))
-        .route("/api/imaginarium",        get(imaginarium_reach_handler))
-        .route("/api/courier/status",     get(courier_status_handler))
-        .route("/api/mesh/nodes",         get(mesh_nodes_handler))
-        .route("/api/mesh/peers",         get(mesh_peers_get_handler))
-        .route("/api/mesh/inbox",         get(mesh_inbox_handler))
-        .route("/api/mesh/inbox/read",    post(mesh_inbox_read_handler))
-        .route("/api/mesh/pair/status",   get(pair_status_handler))
-        .route("/api/vast/recipes",       get(vast_recipes_handler))
-        .route("/api/vast/status",        get(vast_status_handler))
-        .route("/api/vast/offers",        get(vast_offers_handler))
-        .route("/api/vast/hf-search",     get(vast_hf_search_handler))
-        .route("/api/audio/files",        get(audio_files_handler))
-        .route("/api/audio/analyze",      post(audio_analyze_handler))
-        .route("/api/audio/waveform",     post(audio_waveform_handler))
-        .route("/api/audio/process",      post(audio_process_handler))
-        .route("/api/notes",              get(notes_list_handler))
-        .route("/api/notes/read",         post(notes_read_handler))
-        .route("/api/notes/write",        post(notes_write_handler))
-        .route("/api/sketch",             post(sketch_save_handler))
-        .route("/api/sketch/latest",      get(sketch_latest_handler))
-        .route("/api/auth/logout",        post(auth_logout_handler))
-        .route("/api/auth/me",            get(auth_me_handler))
+        .route("/api/backend", get(get_backend_handler))
+        .route("/api/soul", get(get_soul_handler))
+        .route("/api/evolution/history", get(evolution_history_handler))
+        .route("/api/evolution/stats", get(evolution_stats_handler))
+        .route("/api/sessions", get(sessions_handler))
+        .route("/api/sessions/active", get(active_sessions_handler))
+        .route("/api/events/recent", get(events_recent_handler))
+        .route("/api/sessions/{id}", delete(session_delete_handler))
+        .route("/api/sessions/{id}/archive", post(session_archive_handler))
+        .route(
+            "/api/sessions/{id}/consolidate",
+            post(session_consolidate_handler),
+        )
+        .route("/api/sessions/{id}/image", post(session_image_handler))
+        .route("/api/workspace/images", get(workspace_images_handler))
+        .route("/api/workspace/texts", get(workspace_texts_handler))
+        .route("/api/workspace/list", get(workspace_list_handler))
+        .route("/api/workspace/read", get(workspace_read_handler))
+        .route("/api/workspace/download", get(workspace_download_handler))
+        .route(
+            "/api/workspace/upload",
+            post(workspace_upload_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)),
+        )
+        .route("/api/workspace/mkdir", post(workspace_mkdir_handler))
+        .route("/api/workspace/delete", post(workspace_delete_handler))
+        .route("/api/workspace/rename", post(workspace_rename_handler))
+        .route("/api/workspace/move", post(workspace_move_handler))
+        .route("/api/workspace/copy", post(workspace_copy_handler))
+        .route("/api/media/candidates", get(media_candidates_handler))
+        .route("/api/snapshot", get(snapshot_handler))
+        .route("/api/sonus/files", get(sonus_files_handler))
+        .route("/api/sonus/stream", get(sonus_stream_handler))
+        .route("/api/sonus/play", post(sonus_play_handler))
+        .route("/api/sonus/stop", post(sonus_stop_handler))
+        .route(
+            "/api/transcribe",
+            post(transcribe_handler).layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/api/record/start", post(record_start_handler))
+        .route("/api/record/stop", post(record_stop_handler))
+        .route("/api/wake", post(wake_handler))
+        .route("/api/speak", post(speak_handler))
+        .route("/api/tts", post(tts_handler))
+        .route("/api/council", get(council_list_handler))
+        .route("/api/council/{id}", get(council_detail_handler))
+        .route("/api/capabilities", get(capabilities_handler))
+        .route("/api/sensors/config", get(sensor_config_get_handler))
+        .route("/api/voice", get(get_voice_handler))
+        .route("/api/imaginarium", get(imaginarium_reach_handler))
+        .route("/api/courier/status", get(courier_status_handler))
+        .route("/api/mesh/nodes", get(mesh_nodes_handler))
+        .route("/api/mesh/peers", get(mesh_peers_get_handler))
+        .route("/api/mesh/inbox", get(mesh_inbox_handler))
+        .route("/api/mesh/inbox/read", post(mesh_inbox_read_handler))
+        .route("/api/mesh/pair/status", get(pair_status_handler))
+        .route("/api/vast/recipes", get(vast_recipes_handler))
+        .route("/api/vast/status", get(vast_status_handler))
+        .route("/api/vast/offers", get(vast_offers_handler))
+        .route("/api/vast/hf-search", get(vast_hf_search_handler))
+        .route("/api/audio/files", get(audio_files_handler))
+        .route("/api/audio/analyze", post(audio_analyze_handler))
+        .route("/api/audio/waveform", post(audio_waveform_handler))
+        .route("/api/audio/process", post(audio_process_handler))
+        .route("/api/notes", get(notes_list_handler))
+        .route("/api/notes/read", post(notes_read_handler))
+        .route("/api/notes/write", post(notes_write_handler))
+        .route("/api/sketch", post(sketch_save_handler))
+        .route("/api/sketch/latest", get(sketch_latest_handler))
+        .route("/api/auth/logout", post(auth_logout_handler))
+        .route("/api/auth/me", get(auth_me_handler))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
 
     // Privileged REST: AGENTD_TOKEN or an Owner-role session. Guest tokens 403.
     // Layers: require_token (outer) then require_admin.
     let admin_gated = Router::new()
-        .route("/terminal-ws",     get(terminal_ws_handler))
-        .route("/api/key",         post(set_key_handler))
-        .route("/api/keys",        get(get_keys_handler).post(set_keys_handler))
-        .route("/api/model",       post(set_model_handler))
-        .route("/api/cache",       post(set_cache_handler))
-        .route("/api/history",     post(set_history_handler))
+        .route("/terminal-ws", get(terminal_ws_handler))
+        .route("/api/key", post(set_key_handler))
+        .route("/api/keys", get(get_keys_handler).post(set_keys_handler))
+        .route("/api/model", post(set_model_handler))
+        .route("/api/cache", post(set_cache_handler))
+        .route("/api/history", post(set_history_handler))
         .route("/api/session-rag", post(set_session_rag_handler))
-        .route("/api/backend",     post(set_backend_handler))
+        .route("/api/backend", post(set_backend_handler))
         .route("/api/compute/discover", get(compute_discover_handler))
-        .route("/api/policy",         post(set_policy_handler))
-        .route("/api/policy/rules",   get(get_policy_rules_handler))
-        .route("/api/soul",           post(set_soul_handler))
-        .route("/api/power",              post(power_handler))
-        .route("/api/sessions/export",    post(session_export_handler))
-        .route("/api/media/eject",        post(media_eject_handler))
-        .route("/api/media/plugged",      post(media_plugged_handler))
-        .route("/api/media/prep",         post(media_prep_handler))
-        .route("/api/run",                post(run_command_handler))
-        .route("/api/council",               post(council_start_handler))
-        .route("/api/council/{id}/butt-in",  post(council_butt_in_handler))
-        .route("/api/sensors/config",     post(sensor_config_post_handler))
-        .route("/api/voice",              post(set_voice_handler))
-        .route("/api/mesh/peers",         post(mesh_peers_post_handler))
-        .route("/api/mesh/peers/{id}",    delete(mesh_peers_delete_handler))
-        .route("/api/mesh/pair/start",    post(pair_start_handler))
-        .route("/api/mesh/pair/redeem",   post(pair_redeem_handler))
-        .route("/api/mesh/gossip",        post(mesh_gossip_handler))
-        .route("/api/vast/recipes",       post(vast_recipes_save_handler))
-        .route("/api/identities",         get(identities_list_handler))
-        .route("/api/identities/user",    post(identities_create_user_handler))
-        .route("/api/identities/agent",   post(identities_create_agent_handler))
-        .route("/api/identities/verify",  post(identities_verify_pin_handler))
-        .route("/api/auth/default",       post(auth_default_handler))
+        .route("/api/policy", post(set_policy_handler))
+        .route("/api/policy/rules", get(get_policy_rules_handler))
+        .route("/api/soul", post(set_soul_handler))
+        .route("/api/power", post(power_handler))
+        .route("/api/sessions/export", post(session_export_handler))
+        .route("/api/media/eject", post(media_eject_handler))
+        .route("/api/media/plugged", post(media_plugged_handler))
+        .route("/api/media/prep", post(media_prep_handler))
+        .route("/api/run", post(run_command_handler))
+        .route("/api/council", post(council_start_handler))
+        .route("/api/council/{id}/butt-in", post(council_butt_in_handler))
+        .route("/api/sensors/config", post(sensor_config_post_handler))
+        .route("/api/voice", post(set_voice_handler))
+        .route("/api/mesh/peers", post(mesh_peers_post_handler))
+        .route("/api/mesh/peers/{id}", delete(mesh_peers_delete_handler))
+        .route("/api/mesh/pair/start", post(pair_start_handler))
+        .route("/api/mesh/pair/redeem", post(pair_redeem_handler))
+        .route("/api/mesh/gossip", post(mesh_gossip_handler))
+        .route("/api/vast/recipes", post(vast_recipes_save_handler))
+        .route("/api/identities", get(identities_list_handler))
+        .route("/api/identities/user", post(identities_create_user_handler))
+        .route(
+            "/api/identities/agent",
+            post(identities_create_agent_handler),
+        )
+        .route(
+            "/api/identities/verify",
+            post(identities_verify_pin_handler),
+        )
+        .route("/api/auth/default", post(auth_default_handler))
         .route_layer(middleware::from_fn(require_admin))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
 
@@ -557,24 +596,37 @@ pub fn router(state: GatewayState) -> Router {
     // Mesh tokens are NOT valid on `gated` (so they cannot hit /api/run).
     let mesh_in = Router::new()
         .route("/api/sessions/{id}/message", post(session_message_handler))
-        .route("/api/spawn",              post(spawn_handler))
-        .route("/api/worker/fanout",      post(worker_fanout_handler))
-        .route("/api/worker/query",       post(worker_query_handler))
-        .route("/api/worker/cancel",      post(worker_cancel_mesh_handler))
-        .route("/api/worker/report",      post(worker_report_mesh_handler).layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)))
-        .route("/api/mesh/file",          post(mesh_file_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)))
-        .route("/api/courier/manifest",   post(courier_manifest_handler))
-        .route("/api/courier/receipt",    post(courier_receipt_handler))
-        .route("/api/mesh/memory",        post(mesh_memory_handler).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)))
-        .route("/api/mesh/recall",        post(mesh_recall_handler))
-        .route_layer(middleware::from_fn_with_state(state.clone(), require_mesh_or_admin));
+        .route("/api/spawn", post(spawn_handler))
+        .route("/api/worker/fanout", post(worker_fanout_handler))
+        .route("/api/worker/query", post(worker_query_handler))
+        .route("/api/worker/cancel", post(worker_cancel_mesh_handler))
+        .route(
+            "/api/worker/report",
+            post(worker_report_mesh_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
+        .route(
+            "/api/mesh/file",
+            post(mesh_file_handler).layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/api/courier/manifest", post(courier_manifest_handler))
+        .route("/api/courier/receipt", post(courier_receipt_handler))
+        .route(
+            "/api/mesh/memory",
+            post(mesh_memory_handler).layer(axum::extract::DefaultBodyLimit::max(256 * 1024)),
+        )
+        .route("/api/mesh/recall", post(mesh_recall_handler))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            require_mesh_or_admin,
+        ));
 
     Router::new()
         .merge(user_gated)
         .merge(admin_gated)
         .merge(mesh_in)
-        .route("/sensor-bridge",   get(sensor_bridge_ws_handler))
-        .route("/mesh-bridge",     get(mesh_bridge_ws_handler))
+        .route("/sensor-bridge", get(sensor_bridge_ws_handler))
+        .route("/mesh-bridge", get(mesh_bridge_ws_handler))
         // UNgated: the pairing claim is authenticated by the short-lived code itself,
         // not the api_token (the whole point is the caller doesn't have our token yet).
         .route("/api/mesh/pair/claim", post(pair_claim_handler))
@@ -629,16 +681,17 @@ fn resolve_req_auth(state: &GatewayState, headers: &axum::http::HeaderMap) -> Op
 /// credential — Some only for a valid *session* token (a logged-in human), None
 /// for the admin token or a token-less node. Mirrors `require_token`'s extraction.
 fn resolve_ws_auth(
-    state:   &GatewayState,
+    state: &GatewayState,
     headers: axum::http::HeaderMap,
-    query:   Option<&str>,
+    query: Option<&str>,
 ) -> Option<SessionAuth> {
     let from_header = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    let from_query_raw = query.unwrap_or("")
+    let from_query_raw = query
+        .unwrap_or("")
         .split('&')
         .find_map(|p| p.strip_prefix("token="))
         .unwrap_or("");
@@ -660,17 +713,17 @@ fn resolve_ws_auth(
 /// supervisor subscribes to the bus on its own, so this never affects routing.
 fn event_session(event: &Event) -> Option<SessionId> {
     match event {
-        Event::AgentText      { session, .. }
-        | Event::AgentThinking  { session, .. }
-        | Event::ToolRequested  { session, .. }
-        | Event::TurnComplete   { session }
-        | Event::ToolResult     { session, .. }
+        Event::AgentText { session, .. }
+        | Event::AgentThinking { session, .. }
+        | Event::ToolRequested { session, .. }
+        | Event::TurnComplete { session }
+        | Event::ToolResult { session, .. }
         | Event::ApprovalPending { session, .. }
-        | Event::UserPrompt     { session, .. }
-        | Event::UserApproval   { session, .. }
-        | Event::UserCancel     { session } => Some(*session),
-        Event::SubAgentStarted  { parent, .. } => Some(*parent),
-        Event::Error            { session, .. } => *session, // already Option<SessionId>
+        | Event::UserPrompt { session, .. }
+        | Event::UserApproval { session, .. }
+        | Event::UserCancel { session } => Some(*session),
+        Event::SubAgentStarted { parent, .. } => Some(*parent),
+        Event::Error { session, .. } => *session, // already Option<SessionId>
         // Sensors, council, mesh/peers, plugins, vast, evolution, a2a — global
         // status; broadcast to every client (current behaviour).
         _ => None,
@@ -698,7 +751,12 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
     // belongs in /api/sessions/active, and a later `hello{resume}` of a
     // never-prompted id must find its (empty) entry instead of silently keeping
     // the old session. (First UserPrompt used to be the only creator.)
-    state.histories.lock().await.entry(SessionId(session_id)).or_default();
+    state
+        .histories
+        .lock()
+        .await
+        .entry(SessionId(session_id))
+        .or_default();
     if let Some(a) = &auth {
         session_auth::write_session_owner(&state.sessions_dir, session_id, &a.user_id);
     }
@@ -710,7 +768,10 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
     if let Some(a) = &auth {
         let owned: Vec<String> = {
             let ids = state.identities.read().await;
-            ids.agents_for(&a.user_id).iter().map(|ag| ag.id.clone()).collect()
+            ids.agents_for(&a.user_id)
+                .iter()
+                .map(|ag| ag.id.clone())
+                .collect()
         };
         if let Some(agent) = session_auth::gate_agent_bind(a, "", &owned) {
             if let Ok(mut m) = state.session_bindings.lock() {
@@ -725,7 +786,7 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
     // The socket's current session, shared with the write task so it can drop
     // session-scoped events belonging to OTHER sessions. The read task updates it
     // on a `hello` resume (a client switching sessions). Lock-free atomic.
-    let sock_session   = Arc::new(AtomicU64::new(session_id));
+    let sock_session = Arc::new(AtomicU64::new(session_id));
     let sock_session_w = sock_session.clone();
 
     // Send initial session_init (empty history — new session) before write task starts.
@@ -759,18 +820,18 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
 
     // Read task: decode ClientEvent only (prompt/approval/cancel/hello/persona).
     // The full Event enum is outbound; a client cannot mint ToolRequested etc.
-    let bus      = state.bus.clone();
+    let bus = state.bus.clone();
     let histories = state.histories.clone();
     let session_bindings = state.session_bindings.clone();
-    let persona_sessions = state.persona_sessions.clone();  // G5 tier-2 — per-session persona
-    let next_session_id = state.next_session_id.clone();   // for `hello{new:true}` (start a fresh chat)
-    let identities = state.identities.clone();              // slice 3e — agent-bind gate
-    let sessions_dir = state.sessions_dir.clone();          // finding 2 — resume ownership
-    let conn_auth = auth.clone();                           // this socket's human session (if any)
+    let persona_sessions = state.persona_sessions.clone(); // G5 tier-2 — per-session persona
+    let next_session_id = state.next_session_id.clone(); // for `hello{new:true}` (start a fresh chat)
+    let identities = state.identities.clone(); // slice 3e — agent-bind gate
+    let sessions_dir = state.sessions_dir.clone(); // finding 2 — resume ownership
+    let conn_auth = auth.clone(); // this socket's human session (if any)
     let bound_w = bound_sessions.clone();
     let read = tokio::spawn(async move {
-        let mut stream   = stream;
-        let mut session_id = session_id;   // mutable — updated by hello
+        let mut stream = stream;
+        let mut session_id = session_id; // mutable — updated by hello
 
         while let Some(Ok(msg)) = stream.next().await {
             let Message::Text(text) = msg else { continue };
@@ -794,13 +855,17 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
                             Some(s) if lock.contains_key(&s) => {
                                 let allowed = match &conn_auth {
                                     None => true,
-                                    Some(a) => session_auth::session_visible_to(&sessions_dir, s.0, a),
+                                    Some(a) => {
+                                        session_auth::session_visible_to(&sessions_dir, s.0, a)
+                                    }
                                 };
                                 if allowed {
                                     session_id = s.0;
                                     lock.get(&s).cloned().unwrap_or_default()
                                 } else {
-                                    lock.get(&SessionId(session_id)).cloned().unwrap_or_default()
+                                    lock.get(&SessionId(session_id))
+                                        .cloned()
+                                        .unwrap_or_default()
                                 }
                             }
                             _ if want_new => {
@@ -809,7 +874,11 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
                                 session_id = next_session_id.fetch_add(1, Ordering::SeqCst);
                                 lock.insert(SessionId(session_id), Vec::new());
                                 if let Some(a) = &conn_auth {
-                                    session_auth::write_session_owner(&sessions_dir, session_id, &a.user_id);
+                                    session_auth::write_session_owner(
+                                        &sessions_dir,
+                                        session_id,
+                                        &a.user_id,
+                                    );
                                 }
                                 vec![]
                             }
@@ -841,7 +910,10 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
                         Some(a) => {
                             let owned: Vec<String> = {
                                 let ids = identities.read().await;
-                                ids.agents_for(&a.user_id).iter().map(|ag| ag.id.clone()).collect()
+                                ids.agents_for(&a.user_id)
+                                    .iter()
+                                    .map(|ag| ag.id.clone())
+                                    .collect()
                             };
                             let to_bind = session_auth::gate_agent_bind(a, requested, &owned);
                             if let Ok(mut m) = session_bindings.lock() {
@@ -932,7 +1004,10 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
     // stale identity. Sessions never reuse ids, so this only drops this socket's own.
     let bound = bound_sessions.lock().unwrap_or_else(|e| e.into_inner());
     if !bound.is_empty() {
-        let mut binds = state.session_bindings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut binds = state
+            .session_bindings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for sid in bound.iter() {
             binds.remove(sid);
         }
@@ -942,17 +1017,18 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
 // ── Sensor bridge WS ─────────────────────────────────────────────────────────
 
 async fn sensor_bridge_ws_handler(
-    ws:              WebSocketUpgrade,
-    headers:         axum::http::HeaderMap,
-    Query(params):   Query<HashMap<String, String>>,
-    State(state):    State<GatewayState>,
+    ws: WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+    State(state): State<GatewayState>,
 ) -> Response {
     let expected = state.sensor_bridge_token.as_str();
     if !expected.is_empty() {
         // Prefer the Authorization header (the token stays out of the URL → out of
         // logs); fall back to ?token= for a not-yet-updated sensor-bridge during a
         // rolling apexos-update.
-        let from_header = headers.get(header::AUTHORIZATION)
+        let from_header = headers
+            .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer "))
             .unwrap_or("");
@@ -962,7 +1038,7 @@ async fn sensor_bridge_ws_handler(
         }
     }
     ws.on_upgrade(move |socket| handle_sensor_bridge(socket, state))
-       .into_response()
+        .into_response()
 }
 
 /// `/mesh-bridge` — where `apexos-mesh-bridge` connects in (ApexNET P5c).
@@ -971,14 +1047,15 @@ async fn sensor_bridge_ws_handler(
 /// the serial port and dials agentd, so agentd never holds a device open and
 /// a node without radio hardware simply never sees a connection.
 async fn mesh_bridge_ws_handler(
-    ws:              WebSocketUpgrade,
-    headers:         axum::http::HeaderMap,
-    Query(params):   Query<HashMap<String, String>>,
-    State(state):    State<GatewayState>,
+    ws: WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+    State(state): State<GatewayState>,
 ) -> Response {
     let expected = state.mesh_bridge_token.as_str();
     if !expected.is_empty() {
-        let from_header = headers.get(header::AUTHORIZATION)
+        let from_header = headers
+            .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer "))
             .unwrap_or("");
@@ -987,7 +1064,8 @@ async fn mesh_bridge_ws_handler(
             return (StatusCode::UNAUTHORIZED, "invalid mesh bridge token").into_response();
         }
     }
-    ws.on_upgrade(move |socket| handle_mesh_bridge(socket, state)).into_response()
+    ws.on_upgrade(move |socket| handle_mesh_bridge(socket, state))
+        .into_response()
 }
 
 async fn handle_mesh_bridge(socket: WebSocket, state: GatewayState) {
@@ -1021,7 +1099,9 @@ async fn handle_mesh_bridge(socket: WebSocket, state: GatewayState) {
     // the exception (docs/apexnet.md §6.1).
     let mut seen = SeenCache::new(512);
     while let Some(Ok(msg)) = stream.next().await {
-        let Message::Binary(bytes) = msg else { continue };
+        let Message::Binary(bytes) = msg else {
+            continue;
+        };
         let Ok(frame) = apexos_mesh_proto::decode_datagram(&bytes) else {
             state.mesh_link.note_decode_fail();
             continue;
@@ -1135,7 +1215,13 @@ fn absorb_mesh_frame(state: &GatewayState, frame: &apexos_mesh_proto::MeshFrame)
         state.mesh_link.note_decode_fail();
         return;
     };
-    if let Payload::BrainstemStatus { node_id, queued, neighbors, ctr_hw } = packet.payload {
+    if let Payload::BrainstemStatus {
+        node_id,
+        queued,
+        neighbors,
+        ctr_hw,
+    } = packet.payload
+    {
         // The board is the thing with the antenna; this is the only view
         // agentd has of the air, and it is second-hand on purpose.
         state.mesh_link.set_brainstem(mesh_link::BrainstemView {
@@ -1156,7 +1242,12 @@ async fn handle_sensor_bridge(socket: WebSocket, state: GatewayState) {
             match SensorIngress::parse(&text) {
                 Ok(ingress) => {
                     let event = ingress.into_event();
-                    if let Event::SensorReading { ref node_id, ref reading, .. } = event {
+                    if let Event::SensorReading {
+                        ref node_id,
+                        ref reading,
+                        ..
+                    } = event
+                    {
                         eprintln!("[sensor-bridge] {node_id}: {reading:?}");
                     }
                     state.bus.emit(event).await;
@@ -1179,10 +1270,7 @@ fn make_session_init(session_id: u64, history: &[CoreMessage]) -> String {
 
 // ── Static file handler ───────────────────────────────────────────────────────
 
-async fn static_handler(
-    State(state): State<GatewayState>,
-    uri: axum::http::Uri,
-) -> Response {
+async fn static_handler(State(state): State<GatewayState>, uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let file_name = match path {
         "" => "index.html",
@@ -1196,22 +1284,26 @@ async fn static_handler(
     }
 
     let content_type: &'static str = if file_name.starts_with("lib/") {
-        if file_name.ends_with(".js")  { "application/javascript; charset=utf-8" }
-        else if file_name.ends_with(".css") { "text/css; charset=utf-8" }
-        else { return StatusCode::NOT_FOUND.into_response(); }
+        if file_name.ends_with(".js") {
+            "application/javascript; charset=utf-8"
+        } else if file_name.ends_with(".css") {
+            "text/css; charset=utf-8"
+        } else {
+            return StatusCode::NOT_FOUND.into_response();
+        }
     } else {
         match file_name {
-            "index.html"        => "text/html; charset=utf-8",
-            "desktop.html"      => "text/html; charset=utf-8",
-            "mobile.html"       => "text/html; charset=utf-8",
-            "style.css"         => "text/css; charset=utf-8",
+            "index.html" => "text/html; charset=utf-8",
+            "desktop.html" => "text/html; charset=utf-8",
+            "mobile.html" => "text/html; charset=utf-8",
+            "style.css" => "text/css; charset=utf-8",
             "desktop-style.css" => "text/css; charset=utf-8",
-            "app.js"            => "application/javascript; charset=utf-8",
-            "desktop-app.js"    => "application/javascript; charset=utf-8",
-            "sw.js"             => "application/javascript; charset=utf-8",
-            "manifest.json"     => "application/manifest+json; charset=utf-8",
-            "icon.svg"          => "image/svg+xml; charset=utf-8",
-            _                   => return StatusCode::NOT_FOUND.into_response(),
+            "app.js" => "application/javascript; charset=utf-8",
+            "desktop-app.js" => "application/javascript; charset=utf-8",
+            "sw.js" => "application/javascript; charset=utf-8",
+            "manifest.json" => "application/manifest+json; charset=utf-8",
+            "icon.svg" => "image/svg+xml; charset=utf-8",
+            _ => return StatusCode::NOT_FOUND.into_response(),
         }
     };
 
@@ -1221,7 +1313,8 @@ async fn static_handler(
             StatusCode::OK,
             [(header::CONTENT_TYPE, content_type)],
             bytes,
-        ).into_response(),
+        )
+            .into_response(),
         Err(e) => {
             eprintln!("[gateway] static {file_name}: {e}");
             StatusCode::NOT_FOUND.into_response()
@@ -1266,8 +1359,8 @@ fn policy_toml_path() -> PathBuf {
 /// Validate + atomically persist `mode` into policy.toml. RAM is not the commit.
 fn persist_policy_mode(mode: PolicyMode) -> Result<(), String> {
     let path = policy_toml_path();
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    let text =
+        std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let (new_toml, _) = policy_toml_set_mode(&text, mode).map_err(|e| e.to_string())?;
     apexos_core::write_config_atomic(&path, new_toml.as_bytes())
         .map_err(|e| format!("persist {}: {e}", path.display()))?;
@@ -1294,7 +1387,7 @@ async fn set_policy_handler(
 async fn get_soul_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     match tokio::fs::read_to_string(&state.soul_path).await {
         Ok(text) => Json(serde_json::json!({ "ok": true, "content": text })),
-        Err(e)   => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
     }
 }
 
@@ -1304,10 +1397,10 @@ async fn set_soul_handler(
 ) -> impl IntoResponse {
     let content = match body["content"].as_str() {
         Some(s) => s.to_string(),
-        None    => return Json(serde_json::json!({ "ok": false, "error": "missing content" })),
+        None => return Json(serde_json::json!({ "ok": false, "error": "missing content" })),
     };
     match tokio::fs::write(&state.soul_path, content).await {
-        Ok(_)  => Json(serde_json::json!({ "ok": true })),
+        Ok(_) => Json(serde_json::json!({ "ok": true })),
         Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
     }
 }
@@ -1322,8 +1415,8 @@ async fn set_key_handler(
     }
     *state.api_key.write().await = key.clone();
 
-    let persist_path = std::env::var("AGENTD_KEY_FILE")
-        .unwrap_or_else(|_| "/var/lib/agentd/.api_key".into());
+    let persist_path =
+        std::env::var("AGENTD_KEY_FILE").unwrap_or_else(|_| "/var/lib/agentd/.api_key".into());
     if let Err(e) = write_secret_file(&persist_path, &key) {
         // The key IS live in memory for this run; surface the persistence failure
         // so the caller knows it won't survive a restart (was silently swallowed).
@@ -1459,9 +1552,9 @@ fn anthropic_fallback_models() -> serde_json::Value {
 /// access privileges the org holds. Static current-family fallback when offline or
 /// key-less. For OAI backends: proxies to {base_url}/models.
 async fn get_models_handler(State(state): State<GatewayState>) -> impl IntoResponse {
-    let current     = state.model.read().await.clone();
-    let backend     = state.backend.read().await.clone();
-    let oai_base    = state.oai_base_url.read().await.clone();
+    let current = state.model.read().await.clone();
+    let backend = state.backend.read().await.clone();
+    let oai_base = state.oai_base_url.read().await.clone();
 
     // Shared across calls so repeated /api/models probes don't each rebuild a TLS
     // client (function-local — only this handler needs it).
@@ -1556,7 +1649,7 @@ async fn get_models_handler(State(state): State<GatewayState>) -> impl IntoRespo
 /// when there's no SensorHead (non-sensor node, or dashboard down).
 async fn thermal_frame_handler() -> impl IntoResponse {
     let base = std::env::var("SENSORHEAD_URL").unwrap_or_else(|_| "http://localhost:8080".into());
-    let url  = format!("{}/api/thermal/data", base.trim_end_matches('/'));
+    let url = format!("{}/api/thermal/data", base.trim_end_matches('/'));
     static THERMAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     let client = THERMAL_CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -1567,11 +1660,17 @@ async fn thermal_frame_handler() -> impl IntoResponse {
     match client.get(&url).send().await {
         Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
             Ok(body) => Json(body).into_response(),
-            Err(_)   => (StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": "bad thermal payload", "frame": [] }))).into_response(),
+            Err(_) => (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": "bad thermal payload", "frame": [] })),
+            )
+                .into_response(),
         },
-        _ => (StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": "no thermal sensor", "frame": [] }))).into_response(),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": "no thermal sensor", "frame": [] })),
+        )
+            .into_response(),
     }
 }
 
@@ -1602,7 +1701,10 @@ async fn get_backend_handler(State(state): State<GatewayState>) -> impl IntoResp
 /// Default ON; `AGENTD_SWAP_NOTIFY_AGENT=0/false/off` silences it.
 pub async fn notify_substrate_change(bus: &BusHandle, backend: &str, model: &str, reason: &str) {
     let notify = std::env::var("AGENTD_SWAP_NOTIFY_AGENT")
-        .map(|v| { let v = v.to_lowercase(); v != "0" && v != "false" && v != "off" })
+        .map(|v| {
+            let v = v.to_lowercase();
+            v != "0" && v != "false" && v != "off"
+        })
         .unwrap_or(true);
     if !notify {
         return;
@@ -1613,7 +1715,12 @@ pub async fn notify_substrate_change(bus: &BusHandle, backend: &str, model: &str
          capability, style, and speed may differ from the substrate you were just running on. \
          If it matters to ongoing work, note the change in memory; otherwise a brief acknowledgement is enough."
     );
-    bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+    bus.emit(Event::UserPrompt {
+        session: SessionId(0),
+        text,
+        images: vec![],
+    })
+    .await;
 }
 
 /// Snapshot the three arcs and persist as the operator's steady-state choice
@@ -1622,8 +1729,8 @@ pub async fn notify_substrate_change(bus: &BusHandle, backend: &str, model: &str
 /// does NOT persist (a rented GPU is transient, never a boot default).
 async fn persist_backend_snapshot(state: &GatewayState) {
     let cfg = backend_config::BackendConfig {
-        backend:      state.backend.read().await.clone(),
-        model:        state.model.read().await.clone(),
+        backend: state.backend.read().await.clone(),
+        model: state.model.read().await.clone(),
         oai_base_url: state.oai_base_url.read().await.clone(),
     };
     backend_config::persist(&cfg);
@@ -1635,7 +1742,8 @@ async fn set_backend_handler(
 ) -> impl IntoResponse {
     let backend = body["backend"].as_str().unwrap_or("").trim().to_lowercase();
     if backend.is_empty() {
-        return Json(serde_json::json!({ "ok": false, "error": "missing backend" })).into_response();
+        return Json(serde_json::json!({ "ok": false, "error": "missing backend" }))
+            .into_response();
     }
     // Reject unknowns: RoutingProvider's `_ => anthropic` arm would otherwise turn a
     // typo into a silent wrong-backend node.
@@ -1644,7 +1752,8 @@ async fn set_backend_handler(
             "ok": false,
             "error": format!("unknown backend '{backend}' (known: {})",
                 backend_config::KNOWN_BACKENDS.join(", ")),
-        })).into_response();
+        }))
+        .into_response();
     }
 
     let explicit_url = body["oai_base_url"]
@@ -1655,9 +1764,7 @@ async fn set_backend_handler(
     // without an explicit URL must not leave the arc at ollama's localhost default.
     let url = match (&explicit_url, backend.as_str()) {
         (Some(u), _) => Some(u.clone()),
-        (None, "openrouter" | "xai") => {
-            Some(backend_config::default_url_for(&backend).to_string())
-        }
+        (None, "openrouter" | "xai") => Some(backend_config::default_url_for(&backend).to_string()),
         (None, _) => None,
     };
 
@@ -1834,7 +1941,7 @@ async fn set_session_rag_handler(
     }
     let cfg = session_rag_config::SessionRagConfig {
         idle_gzip_days: state.session_idle_gzip_days.load(Ordering::Relaxed),
-        never_delete:   state.session_never_delete.load(Ordering::Relaxed),
+        never_delete: state.session_never_delete.load(Ordering::Relaxed),
     };
     let persisted = session_rag_config::persist(&cfg);
     Json(serde_json::json!({
@@ -1849,10 +1956,15 @@ async fn set_session_rag_handler(
 /// Pricing drifts — this is a labelled estimate for the tokenomics readout, not billing.
 fn anthropic_pricing(model: &str) -> (f64, f64) {
     let m = model.to_ascii_lowercase();
-    if m.contains("haiku") { (1.0, 5.0) }
-    else if m.contains("sonnet") { (3.0, 15.0) }
-    else if m.contains("fable") || m.contains("mythos") { (10.0, 50.0) }
-    else { (5.0, 25.0) } // opus-tier default
+    if m.contains("haiku") {
+        (1.0, 5.0)
+    } else if m.contains("sonnet") {
+        (3.0, 15.0)
+    } else if m.contains("fable") || m.contains("mythos") {
+        (10.0, 50.0)
+    } else {
+        (5.0, 25.0)
+    } // opus-tier default
 }
 
 /// Cumulative token + cache accounting since daemon boot, plus the "cache bank"
@@ -1867,14 +1979,17 @@ async fn get_usage_handler(State(state): State<GatewayState>) -> impl IntoRespon
     // Anthropic input billing tiers: full × input, 1.25× × cache-creation, 0.1× × cache-read.
     let spent = (u.input_tokens as f64
         + u.cache_creation_tokens as f64 * 1.25
-        + u.cache_read_tokens as f64 * 0.10) / m * in_price
+        + u.cache_read_tokens as f64 * 0.10)
+        / m
+        * in_price
         + u.output_tokens as f64 / m * out_price;
     // Baseline if caching were off: every input token (incl. what's now cached) at full price.
     let uncached = u.total_input() as f64 / m * in_price + u.output_tokens as f64 / m * out_price;
     let saved = uncached - spent;
     // The "cache bank": net input-token-equivalents kept off the bill (reads at 0.9× discount
     // minus the 0.25× write premium). The headline number for the cache-banking insight.
-    let banked_tokens = (u.cache_read_tokens as f64 * 0.90) - (u.cache_creation_tokens as f64 * 0.25);
+    let banked_tokens =
+        (u.cache_read_tokens as f64 * 0.90) - (u.cache_creation_tokens as f64 * 0.25);
 
     Json(serde_json::json!({
         "turns": u.turns,
@@ -1899,7 +2014,7 @@ async fn power_handler(
 ) -> impl IntoResponse {
     let action = body["action"].as_str().unwrap_or("");
     let cmd = match action {
-        "reboot"   => "reboot",
+        "reboot" => "reboot",
         "shutdown" => "poweroff",
         _ => return Json(serde_json::json!({ "ok": false, "error": "unknown action" })),
     };
@@ -1940,11 +2055,17 @@ async fn evolution_history_handler(State(state): State<GatewayState>) -> impl In
     files.sort();
 
     for path in files {
-        let Ok(text) = tokio::fs::read_to_string(&path).await else { continue };
+        let Ok(text) = tokio::fs::read_to_string(&path).await else {
+            continue;
+        };
         for line in text.lines() {
             let line = line.trim();
-            if line.is_empty() { continue }
-            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
             if val.get("type").and_then(|t| t.as_str()) == Some("evolution_applied") {
                 entries.push(val);
             }
@@ -1955,7 +2076,7 @@ async fn evolution_history_handler(State(state): State<GatewayState>) -> impl In
 }
 
 async fn evolution_stats_handler(State(state): State<GatewayState>) -> impl IntoResponse {
-    let mut applied_total:  u64 = 0;
+    let mut applied_total: u64 = 0;
     let mut rolledback_total: u64 = 0;
     let mut by_kind: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
 
@@ -1976,15 +2097,22 @@ async fn evolution_stats_handler(State(state): State<GatewayState>) -> impl Into
     files.sort();
 
     for path in files {
-        let Ok(text) = tokio::fs::read_to_string(&path).await else { continue };
+        let Ok(text) = tokio::fs::read_to_string(&path).await else {
+            continue;
+        };
         for line in text.lines() {
             let line = line.trim();
-            if line.is_empty() { continue }
-            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
             match val.get("type").and_then(|t| t.as_str()) {
                 Some("evolution_applied") => {
                     applied_total += 1;
-                    let kind = val.get("proposal")
+                    let kind = val
+                        .get("proposal")
                         .and_then(|p| p.get("kind"))
                         .and_then(|k| k.as_str())
                         .unwrap_or("unknown")
@@ -2022,16 +2150,21 @@ async fn active_sessions_handler(
     Extension(auth): Extension<RequestAuth>,
 ) -> impl IntoResponse {
     let histories = state.histories.lock().await;
-    let mut sessions: Vec<serde_json::Value> = histories.iter()
+    let mut sessions: Vec<serde_json::Value> = histories
+        .iter()
         .filter(|(sid, _)| session_ok(&state.sessions_dir, sid.0, &auth))
-        .map(|(sid, hist)| serde_json::json!({
-            "session_id":    sid.0,
-            "message_count": hist.len(),
-        }))
+        .map(|(sid, hist)| {
+            serde_json::json!({
+                "session_id":    sid.0,
+                "message_count": hist.len(),
+            })
+        })
         .collect();
     drop(histories);
     sessions.sort_by(|a, b| {
-        b["session_id"].as_u64().unwrap_or(0)
+        b["session_id"]
+            .as_u64()
+            .unwrap_or(0)
             .cmp(&a["session_id"].as_u64().unwrap_or(0))
     });
     Json(serde_json::json!(sessions))
@@ -2063,7 +2196,10 @@ fn mesh_session_alloc(
 
 fn mesh_session_for(state: &GatewayState, peer: &str) -> SessionId {
     let (sid, snapshot) = {
-        let mut map = state.mesh_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = state
+            .mesh_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let (sid, fresh) = mesh_session_alloc(&mut map, &state.next_session_id, peer);
         if !fresh {
             return sid;
@@ -2093,7 +2229,7 @@ fn mesh_session_for(state: &GatewayState, peer: &str) -> SessionId {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct MeshUnread {
     pub node_id: String,
-    pub unread:  u32,
+    pub unread: u32,
     pub preview: String,
     pub last_ts: i64, // epoch seconds
 }
@@ -2103,10 +2239,16 @@ pub struct MeshUnread {
 pub type MeshInbox = Arc<std::sync::Mutex<HashMap<u64, MeshUnread>>>;
 
 /// Bump a peer thread's unread on an inbound a2a message (pure; caller persists).
-fn mesh_unread_bump(map: &mut HashMap<u64, MeshUnread>, session: u64, node_id: &str, preview: &str, now: i64) {
+fn mesh_unread_bump(
+    map: &mut HashMap<u64, MeshUnread>,
+    session: u64,
+    node_id: &str,
+    preview: &str,
+    now: i64,
+) {
     let e = map.entry(session).or_default();
     e.node_id = node_id.to_string();
-    e.unread  = e.unread.saturating_add(1);
+    e.unread = e.unread.saturating_add(1);
     e.preview = preview.to_string();
     e.last_ts = now;
 }
@@ -2114,7 +2256,10 @@ fn mesh_unread_bump(map: &mut HashMap<u64, MeshUnread>, session: u64, node_id: &
 /// Zero a peer thread's unread (the user opened it). Returns true if it changed.
 fn mesh_unread_clear(map: &mut HashMap<u64, MeshUnread>, session: u64) -> bool {
     match map.get_mut(&session) {
-        Some(e) if e.unread != 0 => { e.unread = 0; true }
+        Some(e) if e.unread != 0 => {
+            e.unread = 0;
+            true
+        }
         _ => false,
     }
 }
@@ -2140,10 +2285,10 @@ fn persist_mesh_unread(path: &std::path::Path, map: &HashMap<u64, MeshUnread>) {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PeerFedStats {
     pub memories_received: u64, // imports stored (manual sends · dream digests · procedures)
-    pub duplicates:        u64, // re-sends answered `duplicate:true` (origin dedup)
-    pub recall_served:     u64, // federated recall queries answered for this peer
-    pub recall_hits:       u64, // total hits returned across those queries
-    pub last_ts:           i64, // epoch secs of this peer's last federation touch
+    pub duplicates: u64,        // re-sends answered `duplicate:true` (origin dedup)
+    pub recall_served: u64,     // federated recall queries answered for this peer
+    pub recall_hits: u64,       // total hits returned across those queries
+    pub last_ts: i64,           // epoch secs of this peer's last federation touch
 }
 
 /// Peer node_id → inbound counters.
@@ -2192,25 +2337,34 @@ async fn mesh_inbox_handler(State(state): State<GatewayState>) -> impl IntoRespo
     let map = state.mesh_unread.lock().unwrap_or_else(|e| e.into_inner());
     let mut rows: Vec<MeshUnread> = Vec::with_capacity(map.len());
     let mut sessions: Vec<u64> = Vec::with_capacity(map.len());
-    for (sid, e) in map.iter() { sessions.push(*sid); rows.push(e.clone()); }
+    for (sid, e) in map.iter() {
+        sessions.push(*sid);
+        rows.push(e.clone());
+    }
     drop(map);
-    let mut threads: Vec<serde_json::Value> = sessions.into_iter().zip(rows).map(|(sid, e)| {
-        serde_json::json!({
-            "session": sid, "node_id": e.node_id,
-            "unread": e.unread, "preview": e.preview, "last_ts": e.last_ts,
+    let mut threads: Vec<serde_json::Value> = sessions
+        .into_iter()
+        .zip(rows)
+        .map(|(sid, e)| {
+            serde_json::json!({
+                "session": sid, "node_id": e.node_id,
+                "unread": e.unread, "preview": e.preview, "last_ts": e.last_ts,
+            })
         })
-    }).collect();
+        .collect();
     threads.sort_by(|a, b| b["last_ts"].as_i64().cmp(&a["last_ts"].as_i64()));
     Json(serde_json::json!({ "threads": threads }))
 }
 
 #[derive(Deserialize)]
-struct InboxReadBody { session: u64 }
+struct InboxReadBody {
+    session: u64,
+}
 
 /// POST /api/mesh/inbox/read — zero a peer thread's unread (the user opened it).
 async fn mesh_inbox_read_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<InboxReadBody>,
+    Json(body): Json<InboxReadBody>,
 ) -> impl IntoResponse {
     let snapshot = {
         let mut map = state.mesh_unread.lock().unwrap_or_else(|e| e.into_inner());
@@ -2234,7 +2388,7 @@ fn a2a_prompt_text(from: Option<&str>, origin_session: Option<u64>, message: &st
             "[from {peer} — to reply: send_to_agent(node=\"{peer}\", session_id={o})]: {message}"
         ),
         (Some(peer), None) => format!("[from {peer}]: {message}"),
-        (None, _)          => message.to_string(),
+        (None, _) => message.to_string(),
     }
 }
 
@@ -2257,8 +2411,8 @@ async fn session_message_handler(
     State(state): State<GatewayState>,
     mesh_peer: Option<Extension<mesh::MeshPeerAuth>>,
     auth: Option<Extension<RequestAuth>>,
-    Path(id):     Path<u64>,
-    Json(body):   Json<serde_json::Value>,
+    Path(id): Path<u64>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     // Mesh peers may inject a2a (session 0 or an explicit reply id). Human
     // callers still cannot write into someone else's session.
@@ -2280,7 +2434,11 @@ async fn session_message_handler(
     let from = if let Some(Extension(auth)) = mesh_peer {
         Some(auth.node_id)
     } else {
-        match body["from"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        match body["from"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             Some(f) if state.peer_registry.read().await.contains(f) => Some(f.to_string()),
             _ => None,
         }
@@ -2299,12 +2457,26 @@ async fn session_message_handler(
     // (only meaningful from a registered peer — ignored otherwise).
     let origin = body["origin_session"].as_u64().filter(|o| *o != 0);
     let text = a2a_prompt_text(from.as_deref(), origin, &message);
-    state.bus.emit(Event::UserPrompt { session, text, images: vec![] }).await;
+    state
+        .bus
+        .emit(Event::UserPrompt {
+            session,
+            text,
+            images: vec![],
+        })
+        .await;
 
     // Global notification so it surfaces regardless of the user's active session.
     if let Some(peer) = from {
         let preview: String = message.chars().take(140).collect();
-        state.bus.emit(Event::MeshMessage { from_node: peer.clone(), session, preview: preview.clone() }).await;
+        state
+            .bus
+            .emit(Event::MeshMessage {
+                from_node: peer.clone(),
+                session,
+                preview: preview.clone(),
+            })
+            .await;
         // Durable unread (survives a restart): bump + persist this peer's thread.
         let snapshot = {
             let mut map = state.mesh_unread.lock().unwrap_or_else(|e| e.into_inner());
@@ -2319,7 +2491,8 @@ async fn session_message_handler(
 
 fn workspace_dir() -> Result<std::path::PathBuf, String> {
     let ws = std::env::var("AGENTD_WORKSPACE")
-        .ok().filter(|s| !s.is_empty())
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
     let _ = std::fs::create_dir_all(&ws);
     std::fs::canonicalize(&ws).map_err(|e| format!("workspace {ws}: {e}"))
@@ -2374,7 +2547,9 @@ fn resolve_workspace_write_path(path: &str) -> Result<std::path::PathBuf, String
     if p.components().any(|c| c == std::path::Component::ParentDir) {
         return Err("path traversal (..) is not allowed".to_string());
     }
-    let name = p.file_name().ok_or_else(|| format!("no file name in {path}"))?;
+    let name = p
+        .file_name()
+        .ok_or_else(|| format!("no file name in {path}"))?;
     if name == "." || name == ".." {
         return Err("path traversal (..) is not allowed".to_string());
     }
@@ -2395,12 +2570,16 @@ fn resolve_workspace_write_path(path: &str) -> Result<std::path::PathBuf, String
     })
 }
 
-fn workspace_write_rel(path: &str) -> Result<(apexos_confine::Beneath, std::path::PathBuf), String> {
+fn workspace_write_rel(
+    path: &str,
+) -> Result<(apexos_confine::Beneath, std::path::PathBuf), String> {
     let p = std::path::Path::new(path);
     if p.components().any(|c| c == std::path::Component::ParentDir) {
         return Err("path traversal (..) is not allowed".to_string());
     }
-    let name = p.file_name().ok_or_else(|| format!("no file name in {path}"))?;
+    let name = p
+        .file_name()
+        .ok_or_else(|| format!("no file name in {path}"))?;
     if name == "." || name == ".." {
         return Err("path traversal (..) is not allowed".to_string());
     }
@@ -2426,11 +2605,7 @@ fn workspace_write_rel(path: &str) -> Result<(apexos_confine::Beneath, std::path
 /// traversal token, no separator. The agent FS tools confine the same way
 /// (`apexos-confine`); this is the gateway-side gate for the Explorer's write ops.
 fn safe_component(name: &str) -> bool {
-    !name.is_empty()
-        && name != "."
-        && name != ".."
-        && !name.contains('/')
-        && !name.contains('\0')
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
 }
 
 /// Recursively copy `src` → `dst` through a [`apexos_confine::Beneath`] root.
@@ -2469,7 +2644,14 @@ fn copy_beneath(
 fn resolve_move_target(
     src: &str,
     dest: &str,
-) -> Result<(apexos_confine::Beneath, std::path::PathBuf, std::path::PathBuf), String> {
+) -> Result<
+    (
+        apexos_confine::Beneath,
+        std::path::PathBuf,
+        std::path::PathBuf,
+    ),
+    String,
+> {
     if src.trim().is_empty() {
         return Err("no source".to_string());
     }
@@ -2515,10 +2697,21 @@ async fn prepare_user_images(raw: &[serde_json::Value]) -> Vec<apexos_core::Imag
         let prepared = if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
             match (workspace_beneath(), workspace_rel(p)) {
                 (Ok(root), Ok(rel)) => match root.read(&rel) {
-                    Ok(bytes) => tokio::task::spawn_blocking(move || apexos_core::vision::prepare_image(&bytes)).await,
-                    Err(e) => { eprintln!("[vision] user image read failed: {e}"); continue; }
+                    Ok(bytes) => {
+                        tokio::task::spawn_blocking(move || {
+                            apexos_core::vision::prepare_image(&bytes)
+                        })
+                        .await
+                    }
+                    Err(e) => {
+                        eprintln!("[vision] user image read failed: {e}");
+                        continue;
+                    }
                 },
-                (Err(e), _) | (_, Err(e)) => { eprintln!("[vision] user image path rejected: {e}"); continue; }
+                (Err(e), _) | (_, Err(e)) => {
+                    eprintln!("[vision] user image path rejected: {e}");
+                    continue;
+                }
             }
         } else if let Some(b64) = item.get("b64").and_then(|v| v.as_str()) {
             let b64 = b64.to_string();
@@ -2528,11 +2721,17 @@ async fn prepare_user_images(raw: &[serde_json::Value]) -> Vec<apexos_core::Imag
         };
         match prepared {
             Ok(Ok(p)) => {
-                eprintln!("[vision] user image prepared {}x{} ~{} tokens", p.width, p.height, p.est_tokens);
-                out.push(apexos_core::ImageSource { media_type: p.media_type, data: p.b64 });
+                eprintln!(
+                    "[vision] user image prepared {}x{} ~{} tokens",
+                    p.width, p.height, p.est_tokens
+                );
+                out.push(apexos_core::ImageSource {
+                    media_type: p.media_type,
+                    data: p.b64,
+                });
             }
             Ok(Err(e)) => eprintln!("[vision] user image prepare failed: {e}"),
-            Err(e)      => eprintln!("[vision] user image task join error: {e}"),
+            Err(e) => eprintln!("[vision] user image task join error: {e}"),
         }
     }
     out
@@ -2545,8 +2744,8 @@ async fn prepare_user_images(raw: &[serde_json::Value]) -> Vec<apexos_core::Imag
 async fn session_image_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
-    Path(id):     Path<u64>,
-    Json(body):   Json<serde_json::Value>,
+    Path(id): Path<u64>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     if !session_ok(&state.sessions_dir, id, &auth) {
         return Json(serde_json::json!({ "ok": false, "error": "not your session" }));
@@ -2561,10 +2760,19 @@ async fn session_image_handler(
     };
     let images = prepare_user_images(&raw).await;
     if images.is_empty() {
-        return Json(serde_json::json!({ "ok": false, "error": "no usable image (need path|b64)" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "no usable image (need path|b64)" }),
+        );
     }
     let n = images.len();
-    state.bus.emit(Event::UserPrompt { session: SessionId(id), text, images }).await;
+    state
+        .bus
+        .emit(Event::UserPrompt {
+            session: SessionId(id),
+            text,
+            images,
+        })
+        .await;
     Json(serde_json::json!({ "ok": true, "session_id": id, "images": n }))
 }
 
@@ -2583,27 +2791,50 @@ async fn sessions_handler(
 
     while let Ok(Some(entry)) = rd.next_entry().await {
         let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") { continue; }
-        let id: u64 = match path.file_stem().and_then(|s| s.to_str())
-            .and_then(|s| s.parse().ok()) { Some(n) => n, None => continue };
-        if !session_ok(&state.sessions_dir, id, &auth) { continue; }
+        if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let id: u64 = match path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse().ok())
+        {
+            Some(n) => n,
+            None => continue,
+        };
+        if !session_ok(&state.sessions_dir, id, &auth) {
+            continue;
+        }
 
-        let last_active = entry.metadata().await.ok()
+        let last_active = entry
+            .metadata()
+            .await
+            .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let text = match fs::read_to_string(&path).await { Ok(t) => t, Err(_) => continue };
+        let text = match fs::read_to_string(&path).await {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
         let message_count = text.lines().filter(|l| !l.trim().is_empty()).count();
-        if message_count == 0 { continue; }
+        if message_count == 0 {
+            continue;
+        }
 
-        let preview: String = text.lines()
+        let preview: String = text
+            .lines()
             .filter_map(|line| serde_json::from_str::<Message>(line).ok())
             .find_map(|msg| {
                 if let Message::User { content } = msg {
                     content.into_iter().find_map(|b| {
-                        if let ContentBlock::Text { text } = b { Some(text) } else { None }
+                        if let ContentBlock::Text { text } = b {
+                            Some(text)
+                        } else {
+                            None
+                        }
                     })
                 } else {
                     None
@@ -2651,10 +2882,12 @@ fn session_ok(dir: &std::path::Path, id: u64, auth: &RequestAuth) -> bool {
 async fn session_delete_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
-    Path(id):     Path<u64>,
+    Path(id): Path<u64>,
 ) -> impl IntoResponse {
     if id == 0 {
-        return Json(serde_json::json!({ "ok": false, "error": "the root session (0) cannot be deleted" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "the root session (0) cannot be deleted" }),
+        );
     }
     if !session_ok(&state.sessions_dir, id, &auth) {
         return Json(serde_json::json!({ "ok": false, "error": "not your session" }));
@@ -2668,10 +2901,12 @@ async fn session_delete_handler(
 async fn session_archive_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
-    Path(id):     Path<u64>,
+    Path(id): Path<u64>,
 ) -> impl IntoResponse {
     if id == 0 {
-        return Json(serde_json::json!({ "ok": false, "error": "the root session (0) cannot be archived" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "the root session (0) cannot be archived" }),
+        );
     }
     if !session_ok(&state.sessions_dir, id, &auth) {
         return Json(serde_json::json!({ "ok": false, "error": "not your session" }));
@@ -2683,19 +2918,30 @@ async fn session_archive_handler(
 /// + file IO run in one place (SA-8).
 async fn retire_session(
     state: &GatewayState,
-    id:    u64,
-    kind:  SessionRetireKind,
+    id: u64,
+    kind: SessionRetireKind,
 ) -> Json<serde_json::Value> {
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    if state.session_retire_tx.send(SessionRetireReq {
-        session_id: id, kind, reply: reply_tx,
-    }).await.is_err() {
-        return Json(serde_json::json!({ "ok": false, "error": "session retire worker unavailable" }));
+    if state
+        .session_retire_tx
+        .send(SessionRetireReq {
+            session_id: id,
+            kind,
+            reply: reply_tx,
+        })
+        .await
+        .is_err()
+    {
+        return Json(
+            serde_json::json!({ "ok": false, "error": "session retire worker unavailable" }),
+        );
     }
     match tokio::time::timeout(std::time::Duration::from_secs(30), reply_rx).await {
-        Ok(Ok(v))  => Json(v),
-        Ok(Err(_)) => Json(serde_json::json!({ "ok": false, "error": "session retire worker dropped the request" })),
-        Err(_)     => Json(serde_json::json!({ "ok": false, "error": "session retire timed out" })),
+        Ok(Ok(v)) => Json(v),
+        Ok(Err(_)) => Json(
+            serde_json::json!({ "ok": false, "error": "session retire worker dropped the request" }),
+        ),
+        Err(_) => Json(serde_json::json!({ "ok": false, "error": "session retire timed out" })),
     }
 }
 
@@ -2708,19 +2954,31 @@ async fn retire_session(
 async fn session_consolidate_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
-    Path(id):     Path<u64>,
+    Path(id): Path<u64>,
 ) -> impl IntoResponse {
     if !session_ok(&state.sessions_dir, id, &auth) {
         return Json(serde_json::json!({ "ok": false, "error": "not your session" }));
     }
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    if state.consolidate_tx.send(ConsolidateReq { session_id: id, reply: reply_tx }).await.is_err() {
-        return Json(serde_json::json!({ "ok": false, "error": "consolidation worker unavailable" }));
+    if state
+        .consolidate_tx
+        .send(ConsolidateReq {
+            session_id: id,
+            reply: reply_tx,
+        })
+        .await
+        .is_err()
+    {
+        return Json(
+            serde_json::json!({ "ok": false, "error": "consolidation worker unavailable" }),
+        );
     }
     match tokio::time::timeout(std::time::Duration::from_secs(120), reply_rx).await {
-        Ok(Ok(v))  => Json(v),
-        Ok(Err(_)) => Json(serde_json::json!({ "ok": false, "error": "consolidation worker dropped the request" })),
-        Err(_)     => Json(serde_json::json!({ "ok": false, "error": "consolidation timed out" })),
+        Ok(Ok(v)) => Json(v),
+        Ok(Err(_)) => Json(
+            serde_json::json!({ "ok": false, "error": "consolidation worker dropped the request" }),
+        ),
+        Err(_) => Json(serde_json::json!({ "ok": false, "error": "consolidation timed out" })),
     }
 }
 
@@ -2745,19 +3003,28 @@ pub fn render_session_markdown(id: u64, jsonl: &str) -> String {
     use apexos_core::{ContentBlock, Message};
     let mut out = format!("# Session {id}\n\n");
     for line in jsonl.lines().filter(|l| !l.trim().is_empty()) {
-        let msg: Message = match serde_json::from_str(line) { Ok(m) => m, Err(_) => continue };
+        let msg: Message = match serde_json::from_str(line) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
         let (label, content) = match &msg {
-            Message::User      { content } => ("You",  content),
+            Message::User { content } => ("You", content),
             Message::Assistant { content } => ("APEX", content),
         };
         let mut parts: Vec<String> = Vec::new();
         for b in content {
             match b {
                 ContentBlock::Text { text } if !text.trim().is_empty() => parts.push(text.clone()),
-                ContentBlock::ToolUse { name, input, .. } =>
-                    parts.push(format!("🔧 `{name}`({})", compact_json(input))),
-                ContentBlock::ToolResult { content, is_error, .. } =>
-                    parts.push(format!("{} {}", if *is_error { "⚠ tool error:" } else { "↳" }, compact_json(content))),
+                ContentBlock::ToolUse { name, input, .. } => {
+                    parts.push(format!("🔧 `{name}`({})", compact_json(input)))
+                }
+                ContentBlock::ToolResult {
+                    content, is_error, ..
+                } => parts.push(format!(
+                    "{} {}",
+                    if *is_error { "⚠ tool error:" } else { "↳" },
+                    compact_json(content)
+                )),
                 ContentBlock::Image { .. } => parts.push("🖼 [image]".into()),
                 _ => {} // thinking blocks are omitted from the transcript
             }
@@ -2775,8 +3042,14 @@ async fn list_session_ids(sessions_dir: &std::path::Path) -> Vec<u64> {
     if let Ok(mut rd) = tokio::fs::read_dir(sessions_dir).await {
         while let Ok(Some(entry)) = rd.next_entry().await {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") { continue; }
-            if let Some(id) = path.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse().ok()) {
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            if let Some(id) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse().ok())
+            {
                 ids.push(id);
             }
         }
@@ -2793,13 +3066,17 @@ async fn list_session_ids(sessions_dir: &std::path::Path) -> Vec<u64> {
 /// surface (kiosk has no browser download; the PWA / file browser / scp can read it).
 async fn session_export_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let format = match body["format"].as_str() { Some("jsonl") => "jsonl", _ => "md" };
+    let format = match body["format"].as_str() {
+        Some("jsonl") => "jsonl",
+        _ => "md",
+    };
     let ids: Vec<u64> = if body["all"].as_bool().unwrap_or(false) {
         list_session_ids(&state.sessions_dir).await
     } else {
-        body["ids"].as_array()
+        body["ids"]
+            .as_array()
             .map(|a| a.iter().filter_map(|v| v.as_u64()).collect())
             .unwrap_or_default()
     };
@@ -2807,7 +3084,9 @@ async fn session_export_handler(
         return Json(serde_json::json!({ "ok": false, "error": "no sessions selected" }));
     }
 
-    let ws = std::env::var("AGENTD_WORKSPACE").ok().filter(|s| !s.is_empty())
+    let ws = std::env::var("AGENTD_WORKSPACE")
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
     let export_dir = PathBuf::from(ws).join("exports");
     if let Err(e) = tokio::fs::create_dir_all(&export_dir).await {
@@ -2820,9 +3099,16 @@ async fn session_export_handler(
             Ok(t) => t,
             Err(_) => continue,
         };
-        let content = if format == "jsonl" { jsonl } else { render_session_markdown(id, &jsonl) };
+        let content = if format == "jsonl" {
+            jsonl
+        } else {
+            render_session_markdown(id, &jsonl)
+        };
         let fname = format!("session-{id}.{format}");
-        if tokio::fs::write(export_dir.join(&fname), content).await.is_ok() {
+        if tokio::fs::write(export_dir.join(&fname), content)
+            .await
+            .is_ok()
+        {
             files.push(fname);
         }
     }
@@ -2840,29 +3126,38 @@ async fn session_export_handler(
 struct EventsQuery {
     hours: Option<u64>,
     types: Option<String>,
-    max:   Option<usize>,
+    max: Option<usize>,
 }
 
 /// GET /api/events/recent — filtered view of the JSONL event log.
 /// Returns a JSON array of raw event objects. Noisy streaming events
 /// (agent_text, tool_result, turn_complete) are excluded by default.
 async fn events_recent_handler(
-    State(state):  State<GatewayState>,
+    State(state): State<GatewayState>,
     Query(params): Query<EventsQuery>,
 ) -> impl IntoResponse {
-    const NOISE: &[&str] = &["agent_text", "agent_thinking", "tool_result", "turn_complete"];
+    const NOISE: &[&str] = &[
+        "agent_text",
+        "agent_thinking",
+        "tool_result",
+        "turn_complete",
+    ];
 
-    let hours      = params.hours.unwrap_or(24).min(168);
+    let hours = params.hours.unwrap_or(24).min(168);
     let max_events = params.max.unwrap_or(500).min(2000);
-    let type_filter: Option<std::collections::HashSet<String>> =
-        params.types.as_deref().map(|s| s.split(',').map(|t| t.trim().to_owned()).collect());
+    let type_filter: Option<std::collections::HashSet<String>> = params
+        .types
+        .as_deref()
+        .map(|s| s.split(',').map(|t| t.trim().to_owned()).collect());
 
     let days_back = ((hours as f64) / 24.0).ceil() as i64 + 1;
     let today = chrono::Local::now().date_naive();
     let mut date_files: Vec<std::path::PathBuf> = Vec::new();
     for d in 0..days_back {
         let date = today - chrono::Duration::days(d);
-        let path = state.events_dir.join(format!("events-{}.jsonl", date.format("%Y-%m-%d")));
+        let path = state
+            .events_dir
+            .join(format!("events-{}.jsonl", date.format("%Y-%m-%d")));
         if tokio::fs::metadata(&path).await.is_ok() {
             date_files.push(path);
         }
@@ -2871,15 +3166,25 @@ async fn events_recent_handler(
 
     let mut events: Vec<serde_json::Value> = Vec::new();
     for path in &date_files {
-        let Ok(text) = tokio::fs::read_to_string(path).await else { continue };
+        let Ok(text) = tokio::fs::read_to_string(path).await else {
+            continue;
+        };
         for line in text.lines() {
             let line = line.trim();
-            if line.is_empty() { continue }
-            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
             let ev_type = val["type"].as_str().unwrap_or("");
-            if NOISE.contains(&ev_type) { continue }
+            if NOISE.contains(&ev_type) {
+                continue;
+            }
             if let Some(ref filter) = type_filter {
-                if !filter.contains(ev_type) { continue }
+                if !filter.contains(ev_type) {
+                    continue;
+                }
             }
             events.push(val);
         }
@@ -2895,9 +3200,7 @@ async fn events_recent_handler(
 
 // ── shell passthrough ─────────────────────────────────────────────────────────
 
-async fn run_command_handler(
-    Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
+async fn run_command_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     let command = match body["command"].as_str() {
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
         _ => return Json(serde_json::json!({ "ok": false, "error": "missing command" })),
@@ -2913,8 +3216,12 @@ async fn run_command_handler(
 
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(30),
-        tokio::process::Command::new("sh").arg("-c").arg(&command).output(),
-    ).await;
+        tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .output(),
+    )
+    .await;
 
     match result {
         Ok(Ok(o)) => Json(serde_json::json!({
@@ -2924,20 +3231,24 @@ async fn run_command_handler(
             "exit_code": o.status.code().unwrap_or(-1),
         })),
         Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        Err(_)     => Json(serde_json::json!({ "ok": false, "error": "timed out (30s)" })),
+        Err(_) => Json(serde_json::json!({ "ok": false, "error": "timed out (30s)" })),
     }
 }
 
 // ── camera snapshot ───────────────────────────────────────────────────────────
 
-async fn snapshot_handler(
-    Query(params): Query<HashMap<String, String>>,
-) -> Response {
-    let night = params.get("night").map(|v| v == "true" || v == "1").unwrap_or(false);
+async fn snapshot_handler(Query(params): Query<HashMap<String, String>>) -> Response {
+    let night = params
+        .get("night")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
     match capture_camera_jpeg(night).await {
-        Ok(bytes) => {
-            (StatusCode::OK, [(header::CONTENT_TYPE, "image/jpeg")], bytes).into_response()
-        }
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "image/jpeg")],
+            bytes,
+        )
+            .into_response(),
         Err(e) => {
             eprintln!("[snapshot] {e}");
             (StatusCode::INTERNAL_SERVER_ERROR, e).into_response()
@@ -2971,7 +3282,9 @@ fn video_nodes() -> Vec<String> {
 async fn capture_camera_jpeg(night: bool) -> Result<Vec<u8>, String> {
     use tokio::process::Command;
     let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros();
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros();
     let out = format!("/tmp/apex_snapshot_{stamp}.jpg");
     let dur = std::time::Duration::from_secs(10);
 
@@ -2991,9 +3304,21 @@ async fn capture_camera_jpeg(night: bool) -> Result<Vec<u8>, String> {
 
     // 1) Pi CSI camera (rpicam-jpeg). `--timeout 3000` = ~3s AE/AWB warmup.
     let mut cmd = Command::new("rpicam-jpeg");
-    cmd.args(["--output", &out, "--timeout", "3000",
-              "--width", "1280", "--height", "720",
-              "--nopreview", "--camera", "0", "-q", "85"]);
+    cmd.args([
+        "--output",
+        &out,
+        "--timeout",
+        "3000",
+        "--width",
+        "1280",
+        "--height",
+        "720",
+        "--nopreview",
+        "--camera",
+        "0",
+        "-q",
+        "85",
+    ]);
     if night {
         cmd.args(["--ev", "2", "--awb", "fluorescent", "--shutter", "100000"]);
     }
@@ -3004,9 +3329,21 @@ async fn capture_camera_jpeg(night: bool) -> Result<Vec<u8>, String> {
     // 2) USB / laptop webcam over V4L2 (ffmpeg), then fswebcam, per node.
     for dev in video_nodes() {
         let mut cmd = Command::new("ffmpeg");
-        cmd.args(["-hide_banner", "-loglevel", "error", "-y",
-                  "-f", "v4l2", "-i", &dev,
-                  "-frames:v", "5", "-update", "1", &out]);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "v4l2",
+            "-i",
+            &dev,
+            "-frames:v",
+            "5",
+            "-update",
+            "1",
+            &out,
+        ]);
         if let Some(bytes) = grab(cmd, &out, dur).await {
             return Ok(bytes);
         }
@@ -3061,15 +3398,29 @@ fn sonus_stop_current() -> bool {
 async fn sonus_play_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     let name = match body["name"].as_str().map(|s| s.trim().to_string()) {
         Some(n) if !n.is_empty() => n,
-        _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"ok": false, "error": "missing name"}))).into_response(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({"ok": false, "error": "missing name"})),
+            )
+                .into_response()
+        }
     };
     // Same path-traversal guard as the stream handler.
     if name.contains('/') || name.contains("..") || name.contains('\\') {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({"ok": false, "error": "invalid name"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"ok": false, "error": "invalid name"})),
+        )
+            .into_response();
     }
     let path = sonus_dir().join(&name);
     if tokio::fs::metadata(&path).await.is_err() {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({"ok": false, "error": "not found"}))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"ok": false, "error": "not found"})),
+        )
+            .into_response();
     }
 
     sonus_stop_current();
@@ -3096,18 +3447,29 @@ async fn sonus_play_handler(Json(body): Json<serde_json::Value>) -> impl IntoRes
             if let Ok(mut guard) = sonus_player().lock() {
                 *guard = Some(child);
             }
-            (StatusCode::OK, Json(serde_json::json!({"ok": true, "playing": name}))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"ok": true, "playing": name})),
+            )
+                .into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-            "ok": false, "error": format!("ffmpeg failed to start: {e}")
-        }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false, "error": format!("ffmpeg failed to start: {e}")
+            })),
+        )
+            .into_response(),
     }
 }
 
 /// POST /api/sonus/stop — stop current playback.
 async fn sonus_stop_handler() -> impl IntoResponse {
     let stopped = sonus_stop_current();
-    (StatusCode::OK, Json(serde_json::json!({"ok": true, "stopped": stopped})))
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({"ok": true, "stopped": stopped})),
+    )
 }
 
 async fn sonus_files_handler() -> impl IntoResponse {
@@ -3118,32 +3480,39 @@ async fn sonus_files_handler() -> impl IntoResponse {
     if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
         while let Ok(Some(entry)) = rd.next_entry().await {
             let name = entry.file_name().to_string_lossy().to_string();
-            let ext  = name.rsplit('.').next().unwrap_or("").to_lowercase();
-            if !AUDIO_EXTS.contains(&ext.as_str()) { continue; }
+            let ext = name.rsplit('.').next().unwrap_or("").to_lowercase();
+            if !AUDIO_EXTS.contains(&ext.as_str()) {
+                continue;
+            }
             let size = entry.metadata().await.map(|m| m.len()).unwrap_or(0);
-            let url  = format!("/api/sonus/stream?name={}", urlencoding_simple(&name));
+            let url = format!("/api/sonus/stream?name={}", urlencoding_simple(&name));
             entries.push(serde_json::json!({ "name": name, "size": size, "url": url }));
         }
     }
 
     entries.sort_by(|a, b| {
-        a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or(""))
+        a["name"]
+            .as_str()
+            .unwrap_or("")
+            .cmp(b["name"].as_str().unwrap_or(""))
     });
 
     Json(serde_json::json!(entries))
 }
 
 fn urlencoding_simple(s: &str) -> String {
-    s.chars().map(|c| match c {
-        'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
-        ' ' => "+".to_string(),
-        _ => format!("%{:02X}", c as u32),
-    }).collect()
+    s.chars()
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
+            ' ' => "+".to_string(),
+            _ => format!("%{:02X}", c as u32),
+        })
+        .collect()
 }
 
 async fn sonus_stream_handler(
-    Query(params):   Query<HashMap<String, String>>,
-    req_headers:     axum::http::HeaderMap,
+    Query(params): Query<HashMap<String, String>>,
+    req_headers: axum::http::HeaderMap,
 ) -> Response {
     let name = match params.get("name").map(|s| s.trim().to_string()) {
         Some(n) if !n.is_empty() => n,
@@ -3153,7 +3522,13 @@ async fn sonus_stream_handler(
         return (StatusCode::BAD_REQUEST, "invalid name").into_response();
     }
 
-    let ct = match name.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+    let ct = match name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_lowercase()
+        .as_str()
+    {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" | "opus" => "audio/ogg",
@@ -3174,19 +3549,32 @@ async fn sonus_stream_handler(
         if let Ok(range_str) = range_hdr.to_str() {
             if let Some(rest) = range_str.strip_prefix("bytes=") {
                 let mut parts = rest.splitn(2, '-');
-                let start = parts.next().and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
-                let end   = parts.next()
-                    .and_then(|s| if s.is_empty() { None } else { s.parse::<usize>().ok() })
+                let start = parts
+                    .next()
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(0);
+                let end = parts
+                    .next()
+                    .and_then(|s| {
+                        if s.is_empty() {
+                            None
+                        } else {
+                            s.parse::<usize>().ok()
+                        }
+                    })
                     .unwrap_or(total.saturating_sub(1))
                     .min(total.saturating_sub(1));
                 if start < total && start <= end {
-                    let body  = bytes[start..=end].to_vec();
-                    let len   = body.len();
+                    let body = bytes[start..=end].to_vec();
+                    let len = body.len();
                     return axum::http::Response::builder()
                         .status(StatusCode::PARTIAL_CONTENT)
                         .header(header::CONTENT_TYPE, ct)
                         .header(header::ACCEPT_RANGES, "bytes")
-                        .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                        .header(
+                            header::CONTENT_RANGE,
+                            format!("bytes {start}-{end}/{total}"),
+                        )
                         .header(header::CONTENT_LENGTH, len)
                         .body(axum::body::Body::from(body))
                         .unwrap();
@@ -3208,24 +3596,34 @@ async fn sonus_stream_handler(
 
 async fn get_policy_rules_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let engine = state.policy_arc.read().await;
-    let rules: HashMap<String, &'static str> = engine.config.rules.iter()
-        .map(|(k, v)| (k.clone(), match v {
-            Rule::Allow     => "allow",
-            Rule::Ask       => "ask",
-            Rule::Workspace => "workspace",
-        }))
+    let rules: HashMap<String, &'static str> = engine
+        .config
+        .rules
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.clone(),
+                match v {
+                    Rule::Allow => "allow",
+                    Rule::Ask => "ask",
+                    Rule::Workspace => "workspace",
+                },
+            )
+        })
         .collect();
     Json(serde_json::json!({ "rules": rules }))
 }
 
 // ── Wake word trigger ─────────────────────────────────────────────────────────
 
-static WAKE_ACTIVE: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static WAKE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 async fn wake_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     // One wake sequence at a time
-    if WAKE_ACTIVE.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+    if WAKE_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return StatusCode::CONFLICT.into_response();
     }
 
@@ -3234,7 +3632,9 @@ async fn wake_handler(State(state): State<GatewayState>) -> impl IntoResponse {
         let model = std::env::var("PIPER_MODEL").unwrap_or_default();
         if !model.is_empty() {
             let stamp = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros();
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_micros();
             let wav = format!("/tmp/apex_wake_ding_{stamp}.wav");
             let wav = wav.as_str();
             if let Ok(mut child) = tokio::process::Command::new("piper")
@@ -3249,7 +3649,8 @@ async fn wake_handler(State(state): State<GatewayState>) -> impl IntoResponse {
                 let _ = child.wait().await;
                 let _ = tokio::process::Command::new("aplay")
                     .args(["-q", wav])
-                    .output().await;
+                    .output()
+                    .await;
                 let _ = tokio::fs::remove_file(wav).await;
             }
         }
@@ -3267,15 +3668,15 @@ async fn wake_handler(State(state): State<GatewayState>) -> impl IntoResponse {
 
 const SERVER_WAV: &str = "/tmp/apex_stt_server.wav";
 
-static SERVER_RECORDER: OnceLock<tokio::sync::Mutex<Option<tokio::process::Child>>> = OnceLock::new();
+static SERVER_RECORDER: OnceLock<tokio::sync::Mutex<Option<tokio::process::Child>>> =
+    OnceLock::new();
 
 fn recorder_lock() -> &'static tokio::sync::Mutex<Option<tokio::process::Child>> {
     SERVER_RECORDER.get_or_init(|| tokio::sync::Mutex::new(None))
 }
 
 async fn record_start_handler() -> impl IntoResponse {
-    let device = std::env::var("ALSA_CAPTURE_DEVICE")
-        .unwrap_or_else(|_| "plughw:2,0".into());
+    let device = std::env::var("ALSA_CAPTURE_DEVICE").unwrap_or_else(|_| "plughw:2,0".into());
 
     // One recording at a time: a concurrent start would clobber the shared WAV
     // path mid-write, so refuse with 409 (mirrors the wake CAS) instead of
@@ -3292,7 +3693,9 @@ async fn record_start_handler() -> impl IntoResponse {
     let _ = tokio::fs::remove_file(SERVER_WAV).await;
 
     match tokio::process::Command::new("arecord")
-        .args(["-D", &device, "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", "30", SERVER_WAV])
+        .args([
+            "-D", &device, "-f", "S16_LE", "-r", "16000", "-c", "1", "-d", "30", SERVER_WAV,
+        ])
         .spawn()
     {
         Ok(child) => {
@@ -3307,7 +3710,9 @@ async fn record_stop_handler() -> impl IntoResponse {
     // Stop the recorder
     {
         let mut guard = recorder_lock().lock().await;
-        if let Some(mut c) = guard.take() { let _ = c.kill().await; }
+        if let Some(mut c) = guard.take() {
+            let _ = c.kill().await;
+        }
     }
     // Small yield so arecord flushes its WAV header
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
@@ -3410,7 +3815,9 @@ async fn stt_local(wav_path: &str) -> Result<String, String> {
 async fn stt_sidecar(wav_path: &str) -> Result<String, String> {
     let url = std::env::var("APEX_STT_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:8771/transcribe".to_string());
-    let bytes = tokio::fs::read(wav_path).await.map_err(|e| format!("read wav: {e}"))?;
+    let bytes = tokio::fs::read(wav_path)
+        .await
+        .map_err(|e| format!("read wav: {e}"))?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
@@ -3425,7 +3832,10 @@ async fn stt_sidecar(wav_path: &str) -> Result<String, String> {
     if !resp.status().is_success() {
         return Err(format!("apex-stt HTTP {}", resp.status()));
     }
-    let v: serde_json::Value = resp.json().await.map_err(|e| format!("apex-stt json: {e}"))?;
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("apex-stt json: {e}"))?;
     Ok(v["text"].as_str().unwrap_or_default().trim().to_string())
 }
 
@@ -3438,7 +3848,16 @@ async fn stt_whispercpp(wav_path: &str) -> Result<String, String> {
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         tokio::process::Command::new(&bin)
-            .args(["-m", &model, "-f", wav_path, "-nt", "-l", "en", "--no-prints"])
+            .args([
+                "-m",
+                &model,
+                "-f",
+                wav_path,
+                "-nt",
+                "-l",
+                "en",
+                "--no-prints",
+            ])
             .output(),
     )
     .await;
@@ -3469,12 +3888,16 @@ async fn stt_cloud_openai(wav_path: &str) -> Result<String, String> {
         .filter(|k| !k.trim().is_empty())
         .ok_or("no OPENAI_API_KEY")?;
     let model = std::env::var("OPENAI_STT_MODEL").unwrap_or_else(|_| "whisper-1".into());
-    let bytes = tokio::fs::read(wav_path).await.map_err(|e| format!("read wav: {e}"))?;
+    let bytes = tokio::fs::read(wav_path)
+        .await
+        .map_err(|e| format!("read wav: {e}"))?;
     let part = reqwest::multipart::Part::bytes(bytes)
         .file_name("audio.wav")
         .mime_str("audio/wav")
         .map_err(|e| e.to_string())?;
-    let form = reqwest::multipart::Form::new().part("file", part).text("model", model);
+    let form = reqwest::multipart::Form::new()
+        .part("file", part)
+        .text("model", model);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
@@ -3500,12 +3923,16 @@ async fn stt_cloud_elevenlabs(wav_path: &str) -> Result<String, String> {
         .filter(|k| !k.trim().is_empty())
         .ok_or("no ELEVENLABS_API_KEY")?;
     let model = std::env::var("ELEVENLABS_STT_MODEL").unwrap_or_else(|_| "scribe_v2".into());
-    let bytes = tokio::fs::read(wav_path).await.map_err(|e| format!("read wav: {e}"))?;
+    let bytes = tokio::fs::read(wav_path)
+        .await
+        .map_err(|e| format!("read wav: {e}"))?;
     let part = reqwest::multipart::Part::bytes(bytes)
         .file_name("audio.wav")
         .mime_str("audio/wav")
         .map_err(|e| e.to_string())?;
-    let form = reqwest::multipart::Form::new().part("file", part).text("model_id", model);
+    let form = reqwest::multipart::Form::new()
+        .part("file", part)
+        .text("model_id", model);
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
@@ -3520,7 +3947,10 @@ async fn stt_cloud_elevenlabs(wav_path: &str) -> Result<String, String> {
     if !resp.status().is_success() {
         return Err(format!("elevenlabs HTTP {}", resp.status()));
     }
-    let v: serde_json::Value = resp.json().await.map_err(|e| format!("elevenlabs json: {e}"))?;
+    let v: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("elevenlabs json: {e}"))?;
     Ok(v["text"].as_str().unwrap_or_default().trim().to_string())
 }
 
@@ -3535,7 +3965,7 @@ async fn transcribe_handler(body: axum::body::Bytes) -> impl IntoResponse {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_micros();
-    let tmp_in  = format!("/tmp/apex_stt_{stamp}.webm");
+    let tmp_in = format!("/tmp/apex_stt_{stamp}.webm");
     let tmp_wav = format!("/tmp/apex_stt_{stamp}.wav");
 
     if let Err(e) = tokio::fs::write(&tmp_in, &body).await {
@@ -3545,7 +3975,8 @@ async fn transcribe_handler(body: axum::body::Bytes) -> impl IntoResponse {
     // Convert to 16kHz mono WAV
     let ff = tokio::process::Command::new("ffmpeg")
         .args(["-y", "-i", &tmp_in, "-ar", "16000", "-ac", "1", &tmp_wav])
-        .output().await;
+        .output()
+        .await;
     let _ = tokio::fs::remove_file(&tmp_in).await;
     if let Err(e) = ff {
         return (StatusCode::INTERNAL_SERVER_ERROR, format!("ffmpeg: {e}")).into_response();
@@ -3554,7 +3985,11 @@ async fn transcribe_handler(body: axum::body::Bytes) -> impl IntoResponse {
     if !ff_out.status.success() {
         let _ = tokio::fs::remove_file(&tmp_wav).await;
         let stderr = String::from_utf8_lossy(&ff_out.stderr).to_string();
-        return (StatusCode::INTERNAL_SERVER_ERROR, format!("ffmpeg failed: {stderr}")).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("ffmpeg failed: {stderr}"),
+        )
+            .into_response();
     }
 
     let r = transcribe_wav(&tmp_wav).await;
@@ -3580,11 +4015,14 @@ mod stt_plan_tests {
         assert_eq!(stt_plan("auto", "", true, true), vec![Local, OpenAi]);
         assert_eq!(stt_plan("", "", false, true), vec![Local, ElevenLabs]); // default auto, only ElevenLabs
         assert_eq!(stt_plan("auto", "", false, false), vec![Local]); // no keys → local only
-        // api → cloud only
+                                                                     // api → cloud only
         assert_eq!(stt_plan("api", "", true, true), vec![OpenAi]);
         assert_eq!(stt_plan("api", "elevenlabs", true, true), vec![ElevenLabs]); // explicit override
         assert_eq!(stt_plan("api", "", false, false), Vec::<SttStep>::new()); // api wanted, no key
-        assert_eq!(stt_plan("api", "openai", false, true), Vec::<SttStep>::new()); // explicit, no matching key
+        assert_eq!(
+            stt_plan("api", "openai", false, true),
+            Vec::<SttStep>::new()
+        ); // explicit, no matching key
     }
 }
 
@@ -3609,7 +4047,8 @@ struct VoiceConfig {
 static VOICE_CONFIG: OnceLock<std::sync::RwLock<VoiceConfig>> = OnceLock::new();
 
 fn voice_config_path() -> String {
-    std::env::var("AGENTD_VOICE_CONFIG").unwrap_or_else(|_| "/var/lib/agentd/voice_config.json".into())
+    std::env::var("AGENTD_VOICE_CONFIG")
+        .unwrap_or_else(|_| "/var/lib/agentd/voice_config.json".into())
 }
 
 fn voice_config_cell() -> &'static std::sync::RwLock<VoiceConfig> {
@@ -3630,7 +4069,10 @@ fn voice_config_cell() -> &'static std::sync::RwLock<VoiceConfig> {
 }
 
 fn voice_config_snapshot() -> VoiceConfig {
-    voice_config_cell().read().map(|c| c.clone()).unwrap_or_default()
+    voice_config_cell()
+        .read()
+        .map(|c| c.clone())
+        .unwrap_or_default()
 }
 
 fn voice_backend_valid(s: &str) -> bool {
@@ -3713,7 +4155,11 @@ async fn get_voice_handler() -> impl IntoResponse {
 async fn set_voice_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     {
         let Ok(mut c) = voice_config_cell().write() else {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "voice config lock poisoned").into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "voice config lock poisoned",
+            )
+                .into_response();
         };
         // Backends are validated against the known set; providers are free-form (the
         // plan resolvers treat any unknown value as auto-by-key, so they can't misfire).
@@ -3798,15 +4244,17 @@ fn tts_plan(backend: &str, tts_api: &str, has_elevenlabs: bool, has_openai: bool
 }
 
 fn env_nonempty(name: &str) -> bool {
-    std::env::var(name).map(|v| !v.trim().is_empty()).unwrap_or(false)
+    std::env::var(name)
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
 }
 
 /// Ask the apex-tts (Kokoro) sidecar to synthesize `text`, returning WAV bytes.
 /// `None` if the sidecar is unreachable / errored — on a voice-off node the
 /// loopback connection is refused ~instantly, so the caller falls back cheaply.
 async fn tts_sidecar_wav(text: &str) -> Option<Vec<u8>> {
-    let url = std::env::var("APEX_TTS_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:8770/synth".to_string());
+    let url =
+        std::env::var("APEX_TTS_URL").unwrap_or_else(|_| "http://127.0.0.1:8770/synth".to_string());
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
@@ -3881,9 +4329,11 @@ async fn tts_local_wav(text: &str) -> Option<Vec<u8>> {
 
 /// ElevenLabs TTS → raw pcm_24000 → wrapped WAV. Needs ELEVENLABS_API_KEY.
 async fn tts_elevenlabs_wav(text: &str) -> Option<Vec<u8>> {
-    let key = std::env::var("ELEVENLABS_API_KEY").ok().filter(|k| !k.trim().is_empty())?;
-    let voice = std::env::var("ELEVENLABS_VOICE_ID")
-        .unwrap_or_else(|_| "21m00Tcm4TlvDq8ikWAM".to_string()); // "Rachel" default
+    let key = std::env::var("ELEVENLABS_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())?;
+    let voice =
+        std::env::var("ELEVENLABS_VOICE_ID").unwrap_or_else(|_| "21m00Tcm4TlvDq8ikWAM".to_string()); // "Rachel" default
     let model =
         std::env::var("ELEVENLABS_MODEL").unwrap_or_else(|_| "eleven_flash_v2_5".to_string());
     let url =
@@ -3910,7 +4360,9 @@ async fn tts_elevenlabs_wav(text: &str) -> Option<Vec<u8>> {
 /// OpenAI TTS → wav. Needs OPENAI_API_KEY (a real api.openai.com key — the routing
 /// OAI key may be OpenRouter, which doesn't serve /v1/audio/speech).
 async fn tts_openai_wav(text: &str) -> Option<Vec<u8>> {
-    let key = std::env::var("OPENAI_API_KEY").ok().filter(|k| !k.trim().is_empty())?;
+    let key = std::env::var("OPENAI_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())?;
     let model = std::env::var("OPENAI_TTS_MODEL").unwrap_or_else(|_| "gpt-4o-mini-tts".to_string());
     let voice = std::env::var("OPENAI_TTS_VOICE").unwrap_or_else(|_| "alloy".to_string());
     let client = reqwest::Client::builder()
@@ -3963,7 +4415,11 @@ async fn tts_espeak_wav(text: &str) -> Option<Vec<u8>> {
         .await
         .map(|o| o.status.success())
         .unwrap_or(false);
-    let bytes = if ok { tokio::fs::read(&wav).await.ok() } else { None };
+    let bytes = if ok {
+        tokio::fs::read(&wav).await.ok()
+    } else {
+        None
+    };
     let _ = tokio::fs::remove_file(&wav).await;
     bytes.filter(|b| !b.is_empty())
 }
@@ -4017,9 +4473,7 @@ async fn tts_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
         _ => return StatusCode::BAD_REQUEST.into_response(),
     };
     match tts_synth_wav(&text).await {
-        Some(wav) => {
-            ([(axum::http::header::CONTENT_TYPE, "audio/wav")], wav).into_response()
-        }
+        Some(wav) => ([(axum::http::header::CONTENT_TYPE, "audio/wav")], wav).into_response(),
         None => (StatusCode::SERVICE_UNAVAILABLE, "no TTS backend available").into_response(),
     }
 }
@@ -4034,16 +4488,28 @@ mod voice_plan_tests {
         // off → silence regardless of keys
         assert_eq!(tts_plan("off", "", true, true), Vec::<TtsStep>::new());
         // local → never hits the API, even with keys
-        assert_eq!(tts_plan("local", "", true, true), vec![Local, Piper, Espeak]);
+        assert_eq!(
+            tts_plan("local", "", true, true),
+            vec![Local, Piper, Espeak]
+        );
         // auto → local first, then api (ElevenLabs preferred), then fallbacks
-        assert_eq!(tts_plan("auto", "", true, true), vec![Local, ElevenLabs, Piper, Espeak]);
-        assert_eq!(tts_plan("", "", false, true), vec![Local, OpenAi, Piper, Espeak]); // default auto, only OpenAI key
-        assert_eq!(tts_plan("auto", "", false, false), vec![Local, Piper, Espeak]); // no keys → no api step
-        // api → api first then espeak (explicit choice doesn't fall back to local)
+        assert_eq!(
+            tts_plan("auto", "", true, true),
+            vec![Local, ElevenLabs, Piper, Espeak]
+        );
+        assert_eq!(
+            tts_plan("", "", false, true),
+            vec![Local, OpenAi, Piper, Espeak]
+        ); // default auto, only OpenAI key
+        assert_eq!(
+            tts_plan("auto", "", false, false),
+            vec![Local, Piper, Espeak]
+        ); // no keys → no api step
+           // api → api first then espeak (explicit choice doesn't fall back to local)
         assert_eq!(tts_plan("api", "", true, true), vec![ElevenLabs, Espeak]);
         assert_eq!(tts_plan("api", "openai", true, true), vec![OpenAi, Espeak]); // explicit provider override
         assert_eq!(tts_plan("api", "", false, false), vec![Espeak]); // api wanted but no key → espeak only
-        // explicit provider with no matching key → no api step
+                                                                     // explicit provider with no matching key → no api step
         assert_eq!(tts_plan("api", "elevenlabs", false, true), vec![Espeak]);
     }
 }
@@ -4059,10 +4525,21 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
     use std::os::unix::process::CommandExt;
 
     let mut master_fd: libc::c_int = -1;
-    let mut slave_fd:  libc::c_int = -1;
-    let ws = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
-    if libc::openpty(&mut master_fd, &mut slave_fd,
-                     std::ptr::null_mut(), std::ptr::null(), &ws) != 0 {
+    let mut slave_fd: libc::c_int = -1;
+    let ws = libc::winsize {
+        ws_row: 24,
+        ws_col: 80,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    if libc::openpty(
+        &mut master_fd,
+        &mut slave_fd,
+        std::ptr::null_mut(),
+        std::ptr::null(),
+        &ws,
+    ) != 0
+    {
         eprintln!("[terminal] openpty: {}", std::io::Error::last_os_error());
         return None;
     }
@@ -4070,17 +4547,23 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
     let slave_out = libc::dup(slave_fd);
     let slave_err = libc::dup(slave_fd);
     if slave_out < 0 || slave_err < 0 {
-        libc::close(master_fd); libc::close(slave_fd);
-        if slave_out >= 0 { libc::close(slave_out); }
+        libc::close(master_fd);
+        libc::close(slave_fd);
+        if slave_out >= 0 {
+            libc::close(slave_out);
+        }
         return None;
     }
 
     let mut cmd = std::process::Command::new("/bin/bash");
     cmd.env("TERM", "xterm-256color")
-       .env("HOME", std::env::var("HOME").unwrap_or_else(|_| "/root".into()))
-       .stdin(std::process::Stdio::from_raw_fd(slave_fd))
-       .stdout(std::process::Stdio::from_raw_fd(slave_out))
-       .stderr(std::process::Stdio::from_raw_fd(slave_err));
+        .env(
+            "HOME",
+            std::env::var("HOME").unwrap_or_else(|_| "/root".into()),
+        )
+        .stdin(std::process::Stdio::from_raw_fd(slave_fd))
+        .stdout(std::process::Stdio::from_raw_fd(slave_out))
+        .stderr(std::process::Stdio::from_raw_fd(slave_err));
 
     // post-fork pre-exec: new session + controlling terminal via fd 0 (stdin = slave)
     cmd.pre_exec(|| unsafe {
@@ -4091,7 +4574,11 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
 
     let child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => { eprintln!("[terminal] spawn: {e}"); libc::close(master_fd); return None; }
+        Err(e) => {
+            eprintln!("[terminal] spawn: {e}");
+            libc::close(master_fd);
+            return None;
+        }
     };
 
     let mr = libc::dup(master_fd);
@@ -4100,8 +4587,12 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
     if mr < 0 || mw < 0 {
         // dup failed: reap the bash child and close whichever fd did succeed,
         // so we don't leak a zombie process or a file descriptor.
-        if mr >= 0 { libc::close(mr); }
-        if mw >= 0 { libc::close(mw); }
+        if mr >= 0 {
+            libc::close(mr);
+        }
+        if mw >= 0 {
+            libc::close(mw);
+        }
         let mut child = child;
         let _ = child.kill();
         let _ = child.wait();
@@ -4114,23 +4605,32 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
 async fn handle_terminal_ws(socket: WebSocket) {
     let (mr, mw, mut child) = match unsafe { open_pty_session() } {
         Some(t) => t,
-        None    => return,
+        None => return,
     };
 
     // Separate fd for resize ioctls so mw can be moved into the writer thread
     let mw_resize = unsafe { libc::dup(mw) };
 
     let (from_pty_tx, mut from_pty_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
-    let (to_pty_tx,   to_pty_rx)       = std::sync::mpsc::channel::<Vec<u8>>();
+    let (to_pty_tx, to_pty_rx) = std::sync::mpsc::channel::<Vec<u8>>();
 
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
             let n = unsafe { libc::read(mr, buf.as_mut_ptr() as _, buf.len()) };
-            if n <= 0 { break; }
-            if from_pty_tx.blocking_send(buf[..n as usize].to_vec()).is_err() { break; }
+            if n <= 0 {
+                break;
+            }
+            if from_pty_tx
+                .blocking_send(buf[..n as usize].to_vec())
+                .is_err()
+            {
+                break;
+            }
         }
-        unsafe { libc::close(mr); }
+        unsafe {
+            libc::close(mr);
+        }
     });
 
     std::thread::spawn(move || {
@@ -4140,26 +4640,30 @@ async fn handle_terminal_ws(socket: WebSocket) {
             // old discarded result silently truncated input. Loop until flushed.
             let mut off = 0;
             while off < data.len() {
-                let n = unsafe {
-                    libc::write(mw, data[off..].as_ptr() as _, data.len() - off)
-                };
+                let n = unsafe { libc::write(mw, data[off..].as_ptr() as _, data.len() - off) };
                 if n > 0 {
                     off += n as usize;
-                } else if n < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
-                    continue;            // interrupted before writing — retry
+                } else if n < 0
+                    && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
+                {
+                    continue; // interrupted before writing — retry
                 } else {
-                    break;               // real error (e.g. EIO on PTY close) or 0 — stop
+                    break; // real error (e.g. EIO on PTY close) or 0 — stop
                 }
             }
         }
-        unsafe { libc::close(mw); }
+        unsafe {
+            libc::close(mw);
+        }
     });
 
     let (mut sink, mut stream) = socket.split();
 
     let mut ws_write = tokio::spawn(async move {
         while let Some(data) = from_pty_rx.recv().await {
-            if sink.send(Message::Binary(data.into())).await.is_err() { break; }
+            if sink.send(Message::Binary(data.into())).await.is_err() {
+                break;
+            }
         }
     });
 
@@ -4174,8 +4678,10 @@ async fn handle_terminal_ws(socket: WebSocket) {
                                 let rows = val["rows"].as_u64().unwrap_or(24) as libc::c_ushort;
                                 unsafe {
                                     let ws = libc::winsize {
-                                        ws_col: cols, ws_row: rows,
-                                        ws_xpixel: 0, ws_ypixel: 0,
+                                        ws_col: cols,
+                                        ws_row: rows,
+                                        ws_xpixel: 0,
+                                        ws_ypixel: 0,
                                     };
                                     libc::ioctl(mw_resize, libc::TIOCSWINSZ as _, &ws);
                                 }
@@ -4185,12 +4691,16 @@ async fn handle_terminal_ws(socket: WebSocket) {
                     }
                     let _ = to_pty_tx.send(text.as_bytes().to_vec());
                 }
-                Message::Binary(data) => { let _ = to_pty_tx.send(data.to_vec()); }
+                Message::Binary(data) => {
+                    let _ = to_pty_tx.send(data.to_vec());
+                }
                 Message::Close(_) => break,
                 _ => {}
             }
         }
-        unsafe { libc::close(mw_resize); }
+        unsafe {
+            libc::close(mw_resize);
+        }
         drop(to_pty_tx);
     });
 
@@ -4212,22 +4722,33 @@ async fn council_start_handler(
     State(state): State<GatewayState>,
     Json(mut body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let id = format!("gw{}", state.council_next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+    let id = format!(
+        "gw{}",
+        state
+            .council_next_id
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    );
     body["council_id"] = serde_json::json!(id);
     // Use sentinel session/call so no spurious ToolResult lands on an agent turn
     let session = apexos_core::SessionId(u64::MAX);
     let call_id = apexos_core::ActionId(u64::MAX);
-    if state.council_start_tx.send((session, call_id, body)).await.is_err() {
-        return (StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error": "council handler unavailable"}))).into_response();
+    if state
+        .council_start_tx
+        .send((session, call_id, body))
+        .await
+        .is_err()
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": "council handler unavailable"})),
+        )
+            .into_response();
     }
     Json(serde_json::json!({"council_id": id})).into_response()
 }
 
 /// GET /api/council — list all council sessions (running + complete).
-async fn council_list_handler(
-    State(state): State<GatewayState>,
-) -> impl IntoResponse {
+async fn council_list_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let sessions = state.council_sessions.lock().await;
     Json(sessions.clone()).into_response()
 }
@@ -4235,13 +4756,16 @@ async fn council_list_handler(
 /// GET /api/council/:id — detail for a single council session.
 async fn council_detail_handler(
     State(state): State<GatewayState>,
-    Path(id):     Path<String>,
+    Path(id): Path<String>,
 ) -> impl IntoResponse {
     let sessions = state.council_sessions.lock().await;
     match sessions.iter().find(|r| r.id == id) {
         Some(r) => Json(r.clone()).into_response(),
-        None    => (StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "council not found"}))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "council not found"})),
+        )
+            .into_response(),
     }
 }
 
@@ -4249,13 +4773,16 @@ async fn council_detail_handler(
 /// Body: { message: "..." }
 async fn council_butt_in_handler(
     State(state): State<GatewayState>,
-    Path(id):     Path<String>,
-    Json(body):   Json<serde_json::Value>,
+    Path(id): Path<String>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let msg = body["message"].as_str().unwrap_or("").to_owned();
     if msg.is_empty() {
-        return (StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "message required"}))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "message required"})),
+        )
+            .into_response();
     }
     let map = state.council_butt_in.lock().await;
     match map.get(&id) {
@@ -4263,12 +4790,18 @@ async fn council_butt_in_handler(
             if tx.send(msg).await.is_ok() {
                 Json(serde_json::json!({"ok": true})).into_response()
             } else {
-                (StatusCode::GONE,
-                    Json(serde_json::json!({"error": "council channel closed"}))).into_response()
+                (
+                    StatusCode::GONE,
+                    Json(serde_json::json!({"error": "council channel closed"})),
+                )
+                    .into_response()
             }
         }
-        None => (StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "council not active or not found"}))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "council not active or not found"})),
+        )
+            .into_response(),
     }
 }
 
@@ -4282,8 +4815,8 @@ async fn council_butt_in_handler(
 /// remote spawn can't recurse across nodes unboundedly.
 async fn spawn_handler(
     State(state): State<GatewayState>,
-    headers:      axum::http::HeaderMap,
-    Json(body):   Json<serde_json::Value>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let prompt = match body["prompt"].as_str() {
         Some(s) if !s.trim().is_empty() => s.to_string(),
@@ -4294,24 +4827,44 @@ async fn spawn_handler(
     ) {
         Ok(n) => n,
         Err(apexos_core::MeshHopsError::Limit) => {
-            return Json(serde_json::json!({ "ok": false, "error": "mesh hop limit reached (loop guard)" }));
+            return Json(
+                serde_json::json!({ "ok": false, "error": "mesh hop limit reached (loop guard)" }),
+            );
         }
         Err(_) => {
-            return Json(serde_json::json!({ "ok": false, "error": "x-mesh-hops required and must increase" }));
+            return Json(
+                serde_json::json!({ "ok": false, "error": "x-mesh-hops required and must increase" }),
+            );
         }
     };
-    let system = body["system"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    let system = body["system"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string);
     let timeout_s = body["timeout_s"].as_u64().unwrap_or(90).clamp(5, 300);
 
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    if state.spawn_tx.send(SpawnReq { prompt, system, timeout_s, hops, reply: reply_tx }).await.is_err() {
+    if state
+        .spawn_tx
+        .send(SpawnReq {
+            prompt,
+            system,
+            timeout_s,
+            hops,
+            reply: reply_tx,
+        })
+        .await
+        .is_err()
+    {
         return Json(serde_json::json!({ "ok": false, "error": "spawn worker unavailable" }));
     }
     // The worker already bounds the turn by timeout_s; add slack for the round-trip.
     match tokio::time::timeout(std::time::Duration::from_secs(timeout_s + 15), reply_rx).await {
-        Ok(Ok(v))  => Json(v),
-        Ok(Err(_)) => Json(serde_json::json!({ "ok": false, "error": "spawn worker dropped the request" })),
-        Err(_)     => Json(serde_json::json!({ "ok": false, "error": "spawn timed out" })),
+        Ok(Ok(v)) => Json(v),
+        Ok(Err(_)) => {
+            Json(serde_json::json!({ "ok": false, "error": "spawn worker dropped the request" }))
+        }
+        Err(_) => Json(serde_json::json!({ "ok": false, "error": "spawn timed out" })),
     }
 }
 
@@ -4328,27 +4881,42 @@ async fn worker_mesh_request(
     hops: u32,
 ) -> Json<serde_json::Value> {
     if !state.mesh_workers_enabled {
-        return Json(serde_json::json!({ "ok": false, "error": "mesh workers disabled on this node (AGENTD_MESH_WORKERS=0)" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "mesh workers disabled on this node (AGENTD_MESH_WORKERS=0)" }),
+        );
     }
     let from = match body["from"].as_str().filter(|s| !s.trim().is_empty()) {
         Some(f) => f.to_string(),
         None => return Json(serde_json::json!({ "ok": false, "error": "missing from" })),
     };
     if !state.peer_registry.read().await.contains(&from) {
-        return Json(serde_json::json!({ "ok": false, "error": format!("'{from}' is not a registered peer on this node") }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": format!("'{from}' is not a registered peer on this node") }),
+        );
     }
     let parent = if kind == WorkerMeshKind::Fanout {
         Some(mesh_session_for(&state, &from))
-    } else { None };
+    } else {
+        None
+    };
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    let req = WorkerMeshReq { kind, from, body, parent, hops, reply: reply_tx };
+    let req = WorkerMeshReq {
+        kind,
+        from,
+        body,
+        parent,
+        hops,
+        reply: reply_tx,
+    };
     if state.worker_mesh_tx.send(req).await.is_err() {
         return Json(serde_json::json!({ "ok": false, "error": "worker driver unavailable" }));
     }
     match tokio::time::timeout(std::time::Duration::from_secs(15), reply_rx).await {
-        Ok(Ok(v))  => Json(v),
-        Ok(Err(_)) => Json(serde_json::json!({ "ok": false, "error": "worker driver dropped the request" })),
-        Err(_)     => Json(serde_json::json!({ "ok": false, "error": "worker driver timed out" })),
+        Ok(Ok(v)) => Json(v),
+        Ok(Err(_)) => {
+            Json(serde_json::json!({ "ok": false, "error": "worker driver dropped the request" }))
+        }
+        Err(_) => Json(serde_json::json!({ "ok": false, "error": "worker driver timed out" })),
     }
 }
 
@@ -4361,18 +4929,22 @@ async fn worker_mesh_request(
 /// its origin so the report POSTs home when it settles.
 async fn worker_fanout_handler(
     State(state): State<GatewayState>,
-    headers:      axum::http::HeaderMap,
-    Json(body):   Json<serde_json::Value>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let hops = match apexos_core::parse_mesh_hops(
         headers.get("x-mesh-hops").and_then(|v| v.to_str().ok()),
     ) {
         Ok(n) => n,
         Err(apexos_core::MeshHopsError::Limit) => {
-            return Json(serde_json::json!({ "ok": false, "error": "mesh hop limit reached (loop guard)" }));
+            return Json(
+                serde_json::json!({ "ok": false, "error": "mesh hop limit reached (loop guard)" }),
+            );
         }
         Err(_) => {
-            return Json(serde_json::json!({ "ok": false, "error": "x-mesh-hops required and must increase" }));
+            return Json(
+                serde_json::json!({ "ok": false, "error": "x-mesh-hops required and must increase" }),
+            );
         }
     };
     worker_mesh_request(state, WorkerMeshKind::Fanout, body, hops).await
@@ -4384,7 +4956,7 @@ async fn worker_fanout_handler(
 /// push/poll supervision pair.
 async fn worker_query_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     worker_mesh_request(state, WorkerMeshKind::Query, body, 0).await
 }
@@ -4395,7 +4967,7 @@ async fn worker_query_handler(
 /// trail, honest report rows).
 async fn worker_cancel_mesh_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     worker_mesh_request(state, WorkerMeshKind::Cancel, body, 0).await
 }
@@ -4406,7 +4978,7 @@ async fn worker_cancel_mesh_handler(
 /// driver mirrors evidence locally and the normal batch machinery reports.
 async fn worker_report_mesh_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     worker_mesh_request(state, WorkerMeshKind::Report, body, 0).await
 }
@@ -4428,7 +5000,11 @@ pub const SENSOR_PROFILES: [&str; 4] = ["standard", "smoker", "kitchen", "worksh
 /// GET /api/sensors/config — the active sensor-alert sensitivity profile + the
 /// selectable list (drives the Settings/Sensor selector).
 async fn sensor_config_get_handler(State(state): State<GatewayState>) -> impl IntoResponse {
-    let profile = state.sensor_profile.read().map(|p| p.clone()).unwrap_or_else(|_| "standard".into());
+    let profile = state
+        .sensor_profile
+        .read()
+        .map(|p| p.clone())
+        .unwrap_or_else(|_| "standard".into());
     Json(serde_json::json!({ "profile": profile, "available": SENSOR_PROFILES }))
 }
 
@@ -4443,10 +5019,18 @@ async fn sensor_config_post_handler(
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let req = body["profile"].as_str().unwrap_or("standard");
-    let profile = if SENSOR_PROFILES.contains(&req) { req } else { "standard" };
-    if let Ok(mut p) = state.sensor_profile.write() { *p = profile.to_string(); }
+    let profile = if SENSOR_PROFILES.contains(&req) {
+        req
+    } else {
+        "standard"
+    };
+    if let Ok(mut p) = state.sensor_profile.write() {
+        *p = profile.to_string();
+    }
     let path = &state.sensor_config_path;
-    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let _ = std::fs::write(path, serde_json::json!({ "profile": profile }).to_string());
     Json(serde_json::json!({ "ok": true, "profile": profile }))
 }
@@ -4478,9 +5062,14 @@ fn confine_mesh_dest(dest: &str) -> Result<(apexos_confine::Beneath, std::path::
 /// "courier" problem — the sender is `mesh_file_send` (supervisor virtual tool).
 async fn mesh_file_handler(
     headers: axum::http::HeaderMap,
-    body:    axum::body::Bytes,
+    body: axum::body::Bytes,
 ) -> impl IntoResponse {
-    let dest = headers.get("x-dest").and_then(|v| v.to_str().ok()).unwrap_or("").trim().to_string();
+    let dest = headers
+        .get("x-dest")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     if dest.is_empty() {
         return Json(serde_json::json!({ "ok": false, "error": "missing x-dest header" }));
     }
@@ -4488,7 +5077,7 @@ async fn mesh_file_handler(
         return Json(serde_json::json!({ "ok": false, "error": "empty body" }));
     }
     let (root, target) = match confine_mesh_dest(&dest) {
-        Ok(p)  => p,
+        Ok(p) => p,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": format!("dest: {e}") })),
     };
     if let Some(parent) = target.parent() {
@@ -4499,7 +5088,7 @@ async fn mesh_file_handler(
         }
     }
     match root.write(&target, &body, false) {
-        Ok(_)  => Json(serde_json::json!({ "ok": true, "path": dest, "bytes": body.len() })),
+        Ok(_) => Json(serde_json::json!({ "ok": true, "path": dest, "bytes": body.len() })),
         Err(e) => Json(serde_json::json!({ "ok": false, "error": format!("write: {e}") })),
     }
 }
@@ -4510,7 +5099,11 @@ async fn mesh_file_handler(
 async fn ping_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let uptime_s = std::fs::read_to_string("/proc/uptime")
         .ok()
-        .and_then(|s| s.split_whitespace().next().and_then(|f| f.parse::<f64>().ok()))
+        .and_then(|s| {
+            s.split_whitespace()
+                .next()
+                .and_then(|f| f.parse::<f64>().ok())
+        })
         .map(|f| f as u64)
         .unwrap_or(0);
     Json(serde_json::json!({ "node_id": *state.node_id, "uptime_s": uptime_s }))
@@ -4566,14 +5159,18 @@ async fn mesh_gossip_handler(
     State(state): State<GatewayState>,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
+    use crate::mesh_link::GossipRefuse;
     use apexos_core::mesh_router::SendError;
     use apexos_mesh_proto::{MeshClass, Payload, PlainPacket, DEFAULT_HOP_LIMIT, WIRE_VERSION};
-    use crate::mesh_link::GossipRefuse;
 
     let Some(target) = body.get("target").and_then(|v| v.as_u64()) else {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
-            "error": "target (node id) is required"
-        }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "target (node id) is required"
+            })),
+        )
+            .into_response();
     };
     let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("");
     if let Err(why) = state.mesh_link.admit_gossip(target, text) {
@@ -4588,12 +5185,18 @@ async fn mesh_gossip_handler(
         target: target as u16,
         hop_limit: DEFAULT_HOP_LIMIT,
         flags: 0,
-        payload: Payload::A2A { body: text.as_bytes().to_vec() },
+        payload: Payload::A2A {
+            body: text.as_bytes().to_vec(),
+        },
     };
     let Ok(ct) = postcard::to_allocvec(&packet) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-            "error": "encoding failed"
-        }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": "encoding failed"
+            })),
+        )
+            .into_response();
     };
     let frame = apexos_mesh_proto::MeshFrame {
         ver: WIRE_VERSION,
@@ -4609,16 +5212,28 @@ async fn mesh_gossip_handler(
             "handed_to": receipt.via.as_str(),
             "bytes": receipt.bytes,
             "note": "routed by class; radio delivery happens when the peer is on the air",
-        })).into_response();
+        }))
+        .into_response();
     }
-    let radio_down = outcome.failed.iter().any(|(id, e)| {
-        *id == apexos_core::mesh_router::TransportId::BleGossip
-            && matches!(e, SendError::Unavailable)
-    });
-    if radio_down && outcome.sent.is_empty() {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
-            "error": "no radio lane — is apexos-mesh-bridge running?",
-        }))).into_response();
+    let radio_down = state.mesh_link.connected() == 0
+        || outcome.failed.iter().any(|(id, e)| {
+            *id == apexos_core::mesh_router::TransportId::BleGossip
+                && matches!(e, SendError::Unavailable)
+        });
+    if radio_down
+        && outcome.sent.is_empty()
+        && outcome
+            .failed
+            .iter()
+            .all(|(_, e)| matches!(e, SendError::Unavailable))
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "no radio lane — is apexos-mesh-bridge running?",
+            })),
+        )
+            .into_response();
     }
     let err = outcome
         .failed
@@ -4626,16 +5241,23 @@ async fn mesh_gossip_handler(
         .map(|(id, e)| format!("{}: {e:?}", id.as_str()))
         .collect::<Vec<_>>()
         .join("; ");
-    (StatusCode::BAD_GATEWAY, Json(serde_json::json!({
-        "error": if err.is_empty() { "no lane accepted the frame".into() } else { err },
-    }))).into_response()
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(serde_json::json!({
+            "error": if err.is_empty() { "no lane accepted the frame".into() } else { err },
+        })),
+    )
+        .into_response()
 }
 
 /// Shared kill switch for the courier's proactive session-0 notices (charter
 /// §6.4 — connectivity/courier truth is an environmental fact). Default ON.
 fn apexnet_notify() -> bool {
     std::env::var("APEXNET_NOTIFY_AGENT")
-        .map(|v| { let v = v.to_lowercase(); v != "0" && v != "false" && v != "off" })
+        .map(|v| {
+            let v = v.to_lowercase();
+            v != "0" && v != "false" && v != "off"
+        })
         .unwrap_or(true)
 }
 
@@ -4649,17 +5271,25 @@ fn apexnet_notify() -> bool {
 /// payload in P6 — same semantics.
 async fn courier_manifest_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let from = match body["from"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    let from = match body["from"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(f) if state.peer_registry.read().await.contains(f) => f.to_string(),
-        Some(f) => return Json(serde_json::json!({
-            "ok": false, "error": format!("'{f}' is not a registered peer on this node")
-        })),
+        Some(f) => {
+            return Json(serde_json::json!({
+                "ok": false, "error": format!("'{f}' is not a registered peer on this node")
+            }))
+        }
         None => return Json(serde_json::json!({ "ok": false, "error": "missing 'from'" })),
     };
-    let (stick, root) = (body["stick"].as_str().unwrap_or("").to_string(),
-                         body["root"].as_str().unwrap_or("").to_string());
+    let (stick, root) = (
+        body["stick"].as_str().unwrap_or("").to_string(),
+        body["root"].as_str().unwrap_or("").to_string(),
+    );
     if stick.is_empty() || root.is_empty() {
         return Json(serde_json::json!({ "ok": false, "error": "missing stick/root" }));
     }
@@ -4679,16 +5309,29 @@ async fn courier_manifest_handler(
     let log_dir = apexos_plugins::courier::log_dir_env();
     let news = tokio::task::spawn_blocking(move || {
         apexos_plugins::courier::ledger_hear_manifest(&log_dir, heard)
-    }).await.unwrap_or(false);
+    })
+    .await
+    .unwrap_or(false);
     if news && for_me && apexnet_notify() {
-        let what = if name.is_empty() { "cargo".to_string() } else { format!("**{name}**") };
+        let what = if name.is_empty() {
+            "cargo".to_string()
+        } else {
+            format!("**{name}**")
+        };
         let text = format!(
             "📦 Courier gossip from the mesh: stick `{stick}` departed **{origin}** carrying \
              {what} ({len} bytes) addressed to this node. It arrives when a human plugs the \
              stick in — it will be blake3-verified and receipted automatically; nothing to do \
              until then."
         );
-        state.bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+        state
+            .bus
+            .emit(Event::UserPrompt {
+                session: SessionId(0),
+                text,
+                images: vec![],
+            })
+            .await;
     }
     Json(serde_json::json!({ "ok": true, "news": news }))
 }
@@ -4699,13 +5342,19 @@ async fn courier_manifest_handler(
 /// for the stick to walk home. Marks the matching outbox entry delivered.
 async fn courier_receipt_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let from = match body["from"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    let from = match body["from"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(f) if state.peer_registry.read().await.contains(f) => f.to_string(),
-        Some(f) => return Json(serde_json::json!({
-            "ok": false, "error": format!("'{f}' is not a registered peer on this node")
-        })),
+        Some(f) => {
+            return Json(serde_json::json!({
+                "ok": false, "error": format!("'{f}' is not a registered peer on this node")
+            }))
+        }
         None => return Json(serde_json::json!({ "ok": false, "error": "missing 'from'" })),
     };
     let heard = apexos_plugins::courier::HeardReceipt {
@@ -4723,17 +5372,30 @@ async fn courier_receipt_handler(
     let log_dir = apexos_plugins::courier::log_dir_env();
     let (news, delivered) = tokio::task::spawn_blocking(move || {
         apexos_plugins::courier::ledger_hear_receipt(&log_dir, heard)
-    }).await.unwrap_or((false, None));
+    })
+    .await
+    .unwrap_or((false, None));
     if news && apexnet_notify() {
         if let Some(name) = &delivered {
             let text = if accepted {
-                format!("🧾 Courier receipt: **{name}** was delivered to **{node}** and verified — \
-                         the sneakernet loop closed.")
+                format!(
+                    "🧾 Courier receipt: **{name}** was delivered to **{node}** and verified — \
+                         the sneakernet loop closed."
+                )
             } else {
-                format!("⚠️ Courier receipt: **{node}** REFUSED **{name}** (verification failed \
-                         in transit). The outbox still holds it — re-queue onto the next stick.")
+                format!(
+                    "⚠️ Courier receipt: **{node}** REFUSED **{name}** (verification failed \
+                         in transit). The outbox still holds it — re-queue onto the next stick."
+                )
             };
-            state.bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+            state
+                .bus
+                .emit(Event::UserPrompt {
+                    session: SessionId(0),
+                    text,
+                    images: vec![],
+                })
+                .await;
         }
     }
     Json(serde_json::json!({ "ok": true, "news": news, "matched_outbox": delivered.is_some() }))
@@ -4746,7 +5408,9 @@ async fn courier_status_handler(State(state): State<GatewayState>) -> impl IntoR
     let node_id = state.node_id.to_string();
     let mut v = tokio::task::spawn_blocking(move || {
         apexos_plugins::courier::status_json(&log_dir, psk_present, &node_id)
-    }).await.unwrap_or_else(|e| serde_json::json!({ "error": format!("join: {e}") }));
+    })
+    .await
+    .unwrap_or_else(|e| serde_json::json!({ "error": format!("join: {e}") }));
     v["mounted_sticks"] = serde_json::json!(apexos_plugins::courier::mounted_sticks());
     Json(v)
 }
@@ -4762,9 +5426,13 @@ async fn courier_status_handler(State(state): State<GatewayState>) -> impl IntoR
 /// virtual tool).
 async fn mesh_memory_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let from = match body["from"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    let from = match body["from"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(f) if state.peer_registry.read().await.contains(f) => f.to_string(),
         Some(f) => {
             return Json(serde_json::json!({
@@ -4777,7 +5445,7 @@ async fn mesh_memory_handler(
     // Import into the receiving node's own agent space, receiver-stamped private.
     let agent_id = apexos_core::node_agent_id();
     let (args, preview) = match mesh::federated_remember_args(&from, &agent_id, &body) {
-        Ok(v)  => v,
+        Ok(v) => v,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
 
@@ -4786,14 +5454,21 @@ async fn mesh_memory_handler(
     // the natural key, and `find_by_tags` is the exact lookup (recall would be
     // fuzzy under embeddings). Fail-open: if the probe errors, import anyway
     // (a duplicate is recoverable; a lost memory isn't).
-    if let Some(origin) = body["origin_memory_id"].as_str().filter(|s| !s.trim().is_empty()) {
+    if let Some(origin) = body["origin_memory_id"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+    {
         let probe = serde_json::json!({
             "tags":     [format!("from:{from}"), format!("origin:{}", origin.trim())],
             "limit":    1,
             "agent_id": agent_id,
         });
         let (ptx, prx) = tokio::sync::oneshot::channel();
-        let preq = MeshMemoryReq { tool: "find_by_tags".into(), args: probe, reply: ptx };
+        let preq = MeshMemoryReq {
+            tool: "find_by_tags".into(),
+            args: probe,
+            reply: ptx,
+        };
         if state.mesh_memory_tx.send(preq).await.is_ok() {
             if let Ok(Ok(found)) = prx.await {
                 if let Some(existing) = found.as_array().and_then(|a| a.first()) {
@@ -4808,23 +5483,32 @@ async fn mesh_memory_handler(
     }
 
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    let req = MeshMemoryReq { tool: "remember".into(), args, reply: reply_tx };
+    let req = MeshMemoryReq {
+        tool: "remember".into(),
+        args,
+        reply: reply_tx,
+    };
     if state.mesh_memory_tx.send(req).await.is_err() {
-        return Json(serde_json::json!({ "ok": false, "error": "memory import worker unavailable" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "memory import worker unavailable" }),
+        );
     }
     match reply_rx.await {
         Ok(Ok(stored)) => {
             let memory_id = stored["id"].as_str().unwrap_or("").to_string();
             fed_stats_record(&state, &from, |s| s.memories_received += 1);
-            state.bus.emit(Event::MeshMemoryShared {
-                from_node: from.clone(),
-                memory_id: memory_id.clone(),
-                preview,
-            }).await;
+            state
+                .bus
+                .emit(Event::MeshMemoryShared {
+                    from_node: from.clone(),
+                    memory_id: memory_id.clone(),
+                    preview,
+                })
+                .await;
             Json(serde_json::json!({ "ok": true, "memory_id": memory_id, "from": from }))
         }
         Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": e })),
-        Err(_)     => Json(serde_json::json!({ "ok": false, "error": "import reply dropped" })),
+        Err(_) => Json(serde_json::json!({ "ok": false, "error": "import reply dropped" })),
     }
 }
 
@@ -4838,9 +5522,13 @@ async fn mesh_memory_handler(
 /// `mesh_recall` (supervisor virtual tool).
 async fn mesh_recall_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let from = match body["from"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    let from = match body["from"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(f) if state.peer_registry.read().await.contains(f) => f.to_string(),
         Some(f) => {
             return Json(serde_json::json!({
@@ -4849,9 +5537,13 @@ async fn mesh_recall_handler(
         }
         None => return Json(serde_json::json!({ "ok": false, "error": "missing 'from'" })),
     };
-    let query = match body["query"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+    let query = match body["query"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(q) => q.to_string(),
-        None    => return Json(serde_json::json!({ "ok": false, "error": "missing 'query'" })),
+        None => return Json(serde_json::json!({ "ok": false, "error": "missing 'query'" })),
     };
     let limit = body["limit"].as_u64().unwrap_or(5).clamp(1, 10) as usize;
 
@@ -4861,7 +5553,11 @@ async fn mesh_recall_handler(
         "visibility": "shared",   // the federation scope — private never matches
     });
     let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    let req = MeshMemoryReq { tool: "recall".into(), args, reply: reply_tx };
+    let req = MeshMemoryReq {
+        tool: "recall".into(),
+        args,
+        reply: reply_tx,
+    };
     if state.mesh_memory_tx.send(req).await.is_err() {
         return Json(serde_json::json!({ "ok": false, "error": "recall worker unavailable" }));
     }
@@ -4870,14 +5566,14 @@ async fn mesh_recall_handler(
             let hits = mesh::federated_recall_hits(&results, limit);
             fed_stats_record(&state, &from, |s| {
                 s.recall_served += 1;
-                s.recall_hits   += hits.len() as u64;
+                s.recall_hits += hits.len() as u64;
             });
             Json(serde_json::json!({
                 "ok": true, "node": state.node_id.as_str(), "count": hits.len(), "hits": hits,
             }))
         }
         Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": e })),
-        Err(_)     => Json(serde_json::json!({ "ok": false, "error": "recall reply dropped" })),
+        Err(_) => Json(serde_json::json!({ "ok": false, "error": "recall reply dropped" })),
     }
 }
 
@@ -4889,7 +5585,8 @@ async fn mesh_nodes_handler(State(state): State<GatewayState>) -> impl IntoRespo
         tokio::process::Command::new("avahi-browse")
             .args(["-rpt", "_apexos._tcp", "--no-db-lookup"])
             .output(),
-    ).await;
+    )
+    .await;
 
     let raw = match result {
         Ok(Ok(o)) => String::from_utf8_lossy(&o.stdout).to_string(),
@@ -4897,14 +5594,15 @@ async fn mesh_nodes_handler(State(state): State<GatewayState>) -> impl IntoRespo
     };
 
     let discovered = mesh::parse_avahi_output(&raw);
-    let registry   = state.peer_registry.read().await;
+    let registry = state.peer_registry.read().await;
     let my_node_id = state.node_id.as_str();
 
-    let nodes: Vec<serde_json::Value> = discovered.into_iter()
-        .filter(|(node_id, _)| node_id != my_node_id)  // don't list self
+    let nodes: Vec<serde_json::Value> = discovered
+        .into_iter()
+        .filter(|(node_id, _)| node_id != my_node_id) // don't list self
         .map(|(node_id, ip)| {
-            let known   = registry.contains(&node_id);
-            let ws_url  = format!("ws://{}:8787", ip);
+            let known = registry.contains(&node_id);
+            let ws_url = format!("ws://{}:8787", ip);
             serde_json::json!({
                 "node_id": node_id,
                 "ip":      ip,
@@ -4923,7 +5621,11 @@ async fn mesh_peers_get_handler(State(state): State<GatewayState>) -> impl IntoR
     let registry = state.peer_registry.read().await;
     // Never serialize the per-peer token: it's the peer's secret credential.
     // Clients only need to know whether one is set (drives the a2a-ready dot).
-    let fed = state.fed_stats.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let fed = state
+        .fed_stats
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut peers: Vec<serde_json::Value> = Vec::with_capacity(registry.peers.len());
     for p in &registry.peers {
         // Fold in the beacon's active-liveness (alive/dark + seconds-since-seen).
@@ -4955,43 +5657,72 @@ async fn mesh_peers_get_handler(State(state): State<GatewayState>) -> impl IntoR
 /// never the node AGENTD_TOKEN).
 async fn mesh_peers_post_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let node_id = match body["node_id"].as_str().filter(|s| !s.is_empty()) {
         Some(s) => s.to_string(),
-        None    => return Json(serde_json::json!({ "ok": false, "error": "missing node_id" })),
+        None => return Json(serde_json::json!({ "ok": false, "error": "missing node_id" })),
     };
     let ws_url = match body["ws_url"].as_str().filter(|s| !s.is_empty()) {
         Some(s) => s.to_string(),
-        None    => return Json(serde_json::json!({ "ok": false, "error": "missing ws_url" })),
+        None => return Json(serde_json::json!({ "ok": false, "error": "missing ws_url" })),
     };
     let role = match body["role"].as_str().unwrap_or("full") {
         "sensor" => PeerRole::Sensor,
-        "thin"   => PeerRole::Thin,
-        _        => PeerRole::Full,
+        "thin" => PeerRole::Thin,
+        _ => PeerRole::Full,
     };
-    let token_in = body["token"].as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    if token_in.as_deref().is_some_and(|t| mesh::is_node_admin_token(t, state.api_token.as_str())) {
-        return Json(serde_json::json!({ "ok": false, "error": "refusing to store the node admin token as a mesh credential" }));
+    let token_in = body["token"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if token_in
+        .as_deref()
+        .is_some_and(|t| mesh::is_node_admin_token(t, state.api_token.as_str()))
+    {
+        return Json(
+            serde_json::json!({ "ok": false, "error": "refusing to store the node admin token as a mesh credential" }),
+        );
     }
 
     let result = {
         let mut registry = state.peer_registry.write().await;
         // Preserve an existing token when the caller didn't supply one (e.g. a
         // ws_url/status-only re-add from REFRESH shouldn't wipe the a2a credential).
-        let token = token_in.or_else(|| registry.peers.iter()
-            .find(|p| p.node_id == node_id).and_then(|p| p.token.clone()));
-        let inbound_token = registry.peers.iter()
-            .find(|p| p.node_id == node_id).and_then(|p| p.inbound_token.clone());
-        let record = PeerRecord { node_id: node_id.clone(), ws_url: ws_url.clone(), role, status: "online".into(), token, inbound_token, radio_id: None };
+        let token = token_in.or_else(|| {
+            registry
+                .peers
+                .iter()
+                .find(|p| p.node_id == node_id)
+                .and_then(|p| p.token.clone())
+        });
+        let inbound_token = registry
+            .peers
+            .iter()
+            .find(|p| p.node_id == node_id)
+            .and_then(|p| p.inbound_token.clone());
+        let record = PeerRecord {
+            node_id: node_id.clone(),
+            ws_url: ws_url.clone(),
+            role,
+            status: "online".into(),
+            token,
+            inbound_token,
+            radio_id: None,
+        };
         registry.add(record)
     };
 
     match result {
         Ok(_) => {
-            state.bus.emit(apexos_core::Event::PeerRegistered {
-                node_id, ws_url, role: "full".into(),
-            }).await;
+            state
+                .bus
+                .emit(apexos_core::Event::PeerRegistered {
+                    node_id,
+                    ws_url,
+                    role: "full".into(),
+                })
+                .await;
             Json(serde_json::json!({ "ok": true }))
         }
         Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
@@ -5001,16 +5732,16 @@ async fn mesh_peers_post_handler(
 /// DELETE /api/mesh/peers/:id — remove a peer by node_id.
 async fn mesh_peers_delete_handler(
     State(state): State<GatewayState>,
-    Path(id):     Path<String>,
+    Path(id): Path<String>,
 ) -> impl IntoResponse {
     let result = {
         let mut registry = state.peer_registry.write().await;
         registry.remove(&id)
     };
     match result {
-        Ok(true)  => Json(serde_json::json!({ "ok": true })),
+        Ok(true) => Json(serde_json::json!({ "ok": true })),
         Ok(false) => Json(serde_json::json!({ "ok": false, "error": "peer not found" })),
-        Err(e)    => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
     }
 }
 
@@ -5036,8 +5767,16 @@ fn slug(name: &str, upper: bool) -> String {
         .collect::<String>()
         .trim_matches('_')
         .to_string();
-    s = if upper { s.to_uppercase() } else { s.to_lowercase() };
-    if s.is_empty() { "x".to_string() } else { s }
+    s = if upper {
+        s.to_uppercase()
+    } else {
+        s.to_lowercase()
+    };
+    if s.is_empty() {
+        "x".to_string()
+    } else {
+        s
+    }
 }
 
 /// Seed content for a freshly created agent's soul.
@@ -5052,13 +5791,25 @@ soul — your identity and values, yours to grow over time.\n\n## Identity\n\n\
 /// GET /api/identities — users (PIN redacted to `has_pin`) + agents.
 async fn identities_list_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let ids = state.identities.read().await;
-    let users: Vec<_> = ids.users.iter().map(|u| serde_json::json!({
-        "id": u.id, "name": u.name, "has_pin": u.has_pin(),
-        "default_agent": u.default_agent, "default_skin": u.default_skin,
-    })).collect();
-    let agents: Vec<_> = ids.agents.iter().map(|a| serde_json::json!({
-        "id": a.id, "name": a.name, "owner": a.owner, "default_skin": a.default_skin,
-    })).collect();
+    let users: Vec<_> = ids
+        .users
+        .iter()
+        .map(|u| {
+            serde_json::json!({
+                "id": u.id, "name": u.name, "has_pin": u.has_pin(),
+                "default_agent": u.default_agent, "default_skin": u.default_skin,
+            })
+        })
+        .collect();
+    let agents: Vec<_> = ids
+        .agents
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "id": a.id, "name": a.name, "owner": a.owner, "default_skin": a.default_skin,
+            })
+        })
+        .collect();
     Json(serde_json::json!({ "users": users, "agents": agents }))
 }
 
@@ -5073,15 +5824,23 @@ struct CreateUserBody {
 /// POST /api/identities/user — create a profile (optional PIN).
 async fn identities_create_user_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<CreateUserBody>,
+    Json(body): Json<CreateUserBody>,
 ) -> impl IntoResponse {
     if body.name.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "name required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "name required" })),
+        )
+            .into_response();
     }
     let id = slug(&body.name, false);
     let mut ids = state.identities.write().await;
     if ids.user(&id).is_some() {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": format!("user '{id}' exists") }))).into_response();
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": format!("user '{id}' exists") })),
+        )
+            .into_response();
     }
     let mut u = apexos_core::User {
         id: id.clone(),
@@ -5098,11 +5857,19 @@ async fn identities_create_user_handler(
     next.users.push(u);
     if let Err(e) = ids.commit(&apexos_core::Identities::default_path(), next) {
         eprintln!("[identity] persist failed: {e}");
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-            "error": format!("persist failed: {e}"),
-        }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("persist failed: {e}"),
+            })),
+        )
+            .into_response();
     }
-    (StatusCode::OK, Json(serde_json::json!({ "id": id, "has_pin": has_pin }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "id": id, "has_pin": has_pin })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -5115,32 +5882,50 @@ struct CreateAgentBody {
 /// POST /api/identities/agent — create an agent (own Cerebro space + soul file).
 async fn identities_create_agent_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<CreateAgentBody>,
+    Json(body): Json<CreateAgentBody>,
 ) -> impl IntoResponse {
     if body.name.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "name required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "name required" })),
+        )
+            .into_response();
     }
     let id = slug(&body.name, true);
     let mut ids = state.identities.write().await;
     if ids.user(&body.owner).is_none() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": format!("unknown owner '{}'", body.owner) }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("unknown owner '{}'", body.owner) })),
+        )
+            .into_response();
     }
     if ids.agent(&id).is_some() {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": format!("agent '{id}' exists") }))).into_response();
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": format!("agent '{id}' exists") })),
+        )
+            .into_response();
     }
     // Seed the agent's soul file (best-effort — dir may be root-owned pre-install.sh).
     let dir = souls_dir();
     let soul_file = dir.join(format!("{id}.md"));
     let _ = std::fs::create_dir_all(&dir);
     if let Err(e) = std::fs::write(&soul_file, agent_soul_template(&body.name)) {
-        eprintln!("[identity] could not seed soul {}: {e}", soul_file.display());
+        eprintln!(
+            "[identity] could not seed soul {}: {e}",
+            soul_file.display()
+        );
     }
     // Provision the agent's per-agent ("agent-locked") workspace, the same root
     // confine() resolves to (<AGENTD_WORKSPACE>/workspaces/<id>). Best-effort —
     // confine() also create_dir_all's it, so a skip here self-heals on first use.
     let agent_ws = apexos_core::agent_workspace_root(&id);
     if let Err(e) = std::fs::create_dir_all(&agent_ws) {
-        eprintln!("[identity] could not provision workspace {}: {e}", agent_ws.display());
+        eprintln!(
+            "[identity] could not provision workspace {}: {e}",
+            agent_ws.display()
+        );
     }
     let mut next = ids.clone();
     next.agents.push(apexos_core::AgentRecord {
@@ -5152,11 +5937,19 @@ async fn identities_create_agent_handler(
     });
     if let Err(e) = ids.commit(&apexos_core::Identities::default_path(), next) {
         eprintln!("[identity] persist failed: {e}");
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-            "error": format!("persist failed: {e}"),
-        }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("persist failed: {e}"),
+            })),
+        )
+            .into_response();
     }
-    (StatusCode::OK, Json(serde_json::json!({ "id": id, "soul_file": soul_file.to_string_lossy() }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "id": id, "soul_file": soul_file.to_string_lossy() })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -5168,7 +5961,7 @@ struct VerifyPinBody {
 /// POST /api/identities/verify — check a profile's PIN, guarded by a guess lockout.
 async fn identities_verify_pin_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<VerifyPinBody>,
+    Json(body): Json<VerifyPinBody>,
 ) -> impl IntoResponse {
     let now = std::time::Instant::now();
     // Locked? Refuse without even checking (and without revealing validity).
@@ -5180,10 +5973,13 @@ async fn identities_verify_pin_handler(
             ).into_response();
         }
     }
-    let ok = state.identities.read().await
+    let ok = state
+        .identities
+        .read()
+        .await
         .user(&body.user_id)
         .map(|u| u.verify_pin(&body.pin))
-        .unwrap_or(false);   // unknown user → fail (also counts toward lockout)
+        .unwrap_or(false); // unknown user → fail (also counts toward lockout)
     let locked = {
         let mut lk = state.pin_lockouts.lock().unwrap_or_else(|e| e.into_inner());
         let entry = lk.entry(body.user_id).or_default();
@@ -5193,11 +5989,15 @@ async fn identities_verify_pin_handler(
     if ok {
         (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
     } else {
-        (StatusCode::OK, Json(serde_json::json!({
-            "ok": false,
-            "locked": locked.is_some(),
-            "retry_after_secs": locked,
-        }))).into_response()
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false,
+                "locked": locked.is_some(),
+                "retry_after_secs": locked,
+            })),
+        )
+            .into_response()
     }
 }
 
@@ -5218,32 +6018,46 @@ struct LoginBody {
 async fn auth_login_handler(
     State(state): State<GatewayState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    Json(body):   Json<LoginBody>,
+    Json(body): Json<LoginBody>,
 ) -> impl IntoResponse {
     let now = std::time::Instant::now();
     let loopback = session_auth::is_loopback_addr(&addr);
     {
         let lk = state.pin_lockouts.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(remaining) = lk.get(&body.user_id).and_then(|l| l.locked_for(now)) {
-            return (StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({
-                "ok": false, "locked": true, "retry_after_secs": remaining,
-            }))).into_response();
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(serde_json::json!({
+                    "ok": false, "locked": true, "retry_after_secs": remaining,
+                })),
+            )
+                .into_response();
         }
     }
     let (exists, ok, agent_id, has_pin, claimed) = {
         let ids = state.identities.read().await;
         let claimed = ids.owner_claimed();
         match ids.user(&body.user_id) {
-            Some(u) => (true, u.verify_pin(&body.pin), u.default_agent.clone().unwrap_or_default(), u.has_pin(), claimed),
-            None    => (false, false, String::new(), false, claimed),
+            Some(u) => (
+                true,
+                u.verify_pin(&body.pin),
+                u.default_agent.clone().unwrap_or_default(),
+                u.has_pin(),
+                claimed,
+            ),
+            None => (false, false, String::new(), false, claimed),
         }
     };
     if exists && !session_auth::login_permitted(claimed, loopback, has_pin) {
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
-            "ok": false,
-            "setup_required": !claimed,
-            "error": if claimed { "pin_required" } else { "owner_setup_required" },
-        }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "setup_required": !claimed,
+                "error": if claimed { "pin_required" } else { "owner_setup_required" },
+            })),
+        )
+            .into_response();
     }
     let locked = {
         let mut lk = state.pin_lockouts.lock().unwrap_or_else(|e| e.into_inner());
@@ -5252,9 +6066,13 @@ async fn auth_login_handler(
         entry.locked_for(now)
     };
     if !exists || !ok {
-        return (StatusCode::OK, Json(serde_json::json!({
-            "ok": false, "locked": locked.is_some(), "retry_after_secs": locked,
-        }))).into_response();
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "ok": false, "locked": locked.is_some(), "retry_after_secs": locked,
+            })),
+        )
+            .into_response();
     }
     let auth = SessionAuth::new(body.user_id.clone(), agent_id.clone());
     let role = auth.role.as_str();
@@ -5269,14 +6087,18 @@ async fn auth_login_handler(
             std::time::Duration::from_secs(session_auth::SESSION_TTL_SECS),
         );
     }
-    (StatusCode::OK, Json(serde_json::json!({
-        "ok": true,
-        "token": token,
-        "user_id": body.user_id,
-        "agent_id": agent_id,
-        "role": role,
-        "expires_in": session_auth::SESSION_TTL_SECS,
-    }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "token": token,
+            "user_id": body.user_id,
+            "agent_id": agent_id,
+            "role": role,
+            "expires_in": session_auth::SESSION_TTL_SECS,
+        })),
+    )
+        .into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -5296,16 +6118,24 @@ async fn auth_setup_handler(
     let admin = request_is_admin_token(&state, &headers);
     let claimed = state.identities.read().await.owner_claimed();
     if !session_auth::setup_permitted(claimed, loopback, admin) {
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({
-            "ok": false,
-            "setup_required": !claimed,
-            "error": if claimed { "already_claimed" } else { "owner_setup_required" },
-        }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "ok": false,
+                "setup_required": !claimed,
+                "error": if claimed { "already_claimed" } else { "owner_setup_required" },
+            })),
+        )
+            .into_response();
     }
     if !apexos_core::valid_owner_pin(&body.pin) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({
-            "ok": false, "error": "pin must be 4-8 digits",
-        }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "ok": false, "error": "pin must be 4-8 digits",
+            })),
+        )
+            .into_response();
     }
     {
         let mut ids = state.identities.write().await;
@@ -5314,21 +6144,33 @@ async fn auth_setup_handler(
         match next.user_mut(apexos_core::DEFAULT_USER_ID) {
             Some(u) => u.set_pin(&body.pin),
             None => {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-                    "ok": false, "error": "owner profile missing",
-                }))).into_response();
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "ok": false, "error": "owner profile missing",
+                    })),
+                )
+                    .into_response();
             }
         }
         if let Err(e) = ids.commit(&apexos_core::Identities::default_path(), next) {
             eprintln!("[identity] persist owner PIN failed: {e}");
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-                "ok": false, "error": "persist failed",
-            }))).into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "ok": false, "error": "persist failed",
+                })),
+            )
+                .into_response();
         }
     }
-    (StatusCode::OK, Json(serde_json::json!({
-        "ok": true, "user_id": apexos_core::DEFAULT_USER_ID,
-    }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true, "user_id": apexos_core::DEFAULT_USER_ID,
+        })),
+    )
+        .into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -5340,7 +6182,7 @@ struct LogoutBody {
 /// token to reach it); idempotent — revoking an unknown/expired token is `ok:true`.
 async fn auth_logout_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<LogoutBody>,
+    Json(body): Json<LogoutBody>,
 ) -> impl IntoResponse {
     let mut s = state.sessions.lock().unwrap_or_else(|e| e.into_inner());
     s.revoke(&body.token);
@@ -5369,9 +6211,15 @@ async fn auth_profiles_handler(
             "login_open": false,
         }));
     }
-    let users: Vec<serde_json::Value> = ids.users.iter().map(|u| serde_json::json!({
-        "id": u.id, "name": u.name, "has_pin": u.has_pin(),
-    })).collect();
+    let users: Vec<serde_json::Value> = ids
+        .users
+        .iter()
+        .map(|u| {
+            serde_json::json!({
+                "id": u.id, "name": u.name, "has_pin": u.has_pin(),
+            })
+        })
+        .collect();
     Json(serde_json::json!({
         "users": users,
         "default_user": ids.default_user,
@@ -5391,7 +6239,7 @@ struct DefaultBody {
 /// login screen ("remember me") sets it; Settings clears it.
 async fn auth_default_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<DefaultBody>,
+    Json(body): Json<DefaultBody>,
 ) -> impl IntoResponse {
     let mut ids = state.identities.write().await;
     let id = body.user_id.trim();
@@ -5401,16 +6249,27 @@ async fn auth_default_handler(
     } else if next.user(id).is_some() {
         next.default_user = Some(id.to_string());
     } else {
-        return (StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "ok": false, "error": format!("no such profile '{id}'") }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": format!("no such profile '{id}'") })),
+        )
+            .into_response();
     }
     if let Err(e) = ids.commit(&apexos_core::Identities::default_path(), next) {
         eprintln!("[identity] persist default_user failed: {e}");
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({
-            "ok": false, "error": format!("persist failed: {e}"),
-        }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "ok": false, "error": format!("persist failed: {e}"),
+            })),
+        )
+            .into_response();
     }
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "default_user": ids.default_user }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "default_user": ids.default_user })),
+    )
+        .into_response()
 }
 
 /// GET /api/auth/me — who the caller is logged in as (slice 3e). `{user_id, name,
@@ -5418,14 +6277,16 @@ async fn auth_default_handler(
 /// token-less node (no human session). Lets Settings show "auto-login me" without
 /// the client tracking its own id across the post-login re-exec.
 async fn auth_me_handler(
-    State(state):  State<GatewayState>,
-    headers:       axum::http::HeaderMap,
+    State(state): State<GatewayState>,
+    headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
     match resolve_req_auth(&state, &headers) {
         Some(auth) => {
             let name = {
                 let ids = state.identities.read().await;
-                ids.user(&auth.user_id).map(|u| u.name.clone()).unwrap_or_default()
+                ids.user(&auth.user_id)
+                    .map(|u| u.name.clone())
+                    .unwrap_or_default()
             };
             Json(serde_json::json!({
                 "user_id": auth.user_id, "name": name, "agent_id": auth.agent_id,
@@ -5440,8 +6301,12 @@ async fn auth_me_handler(
 
 /// First local IPv4 (from `hostname -I`).
 fn own_ipv4() -> Option<String> {
-    let out = std::process::Command::new("hostname").arg("-I").output().ok()?;
-    String::from_utf8(out.stdout).ok()?
+    let out = std::process::Command::new("hostname")
+        .arg("-I")
+        .output()
+        .ok()?;
+    String::from_utf8(out.stdout)
+        .ok()?
         .split_whitespace()
         .find(|t| t.contains('.') && t.split('.').count() == 4)
         .map(|t| t.to_string())
@@ -5449,7 +6314,10 @@ fn own_ipv4() -> Option<String> {
 
 /// This node's ws_url to advertise to a peer.
 fn own_ws_url() -> String {
-    format!("ws://{}:8787", own_ipv4().unwrap_or_else(|| "127.0.0.1".into()))
+    format!(
+        "ws://{}:8787",
+        own_ipv4().unwrap_or_else(|| "127.0.0.1".into())
+    )
 }
 
 /// POST /api/mesh/pair/start — generate a fresh pairing code (this node's own UI).
@@ -5458,9 +6326,10 @@ async fn pair_start_handler(State(state): State<GatewayState>) -> impl IntoRespo
     {
         let mut p = state.pairing.lock().unwrap();
         *p = Some(mesh::Pairing {
-            code:       code.clone(),
-            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(mesh::PAIR_TTL_SECS),
-            attempts:   0,
+            code: code.clone(),
+            expires_at: std::time::Instant::now()
+                + std::time::Duration::from_secs(mesh::PAIR_TTL_SECS),
+            attempts: 0,
         });
     }
     Json(serde_json::json!({ "ok": true, "code": code, "ttl_secs": mesh::PAIR_TTL_SECS }))
@@ -5484,36 +6353,62 @@ async fn pair_status_handler(State(state): State<GatewayState>) -> impl IntoResp
 /// (`/api/mesh/pair/confirm`) before disclosing a minted mesh credential.
 async fn pair_claim_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let code     = body["code"].as_str().unwrap_or_default().to_string();
-    let req_node = body["node_id"].as_str().unwrap_or_default().trim().to_string();
-    let req_url  = body["ws_url"].as_str().unwrap_or_default().trim().to_string();
-    let nonce    = body["nonce"].as_str().unwrap_or_default().trim().to_string();
+    let code = body["code"].as_str().unwrap_or_default().to_string();
+    let req_node = body["node_id"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let req_url = body["ws_url"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let nonce = body["nonce"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if code.is_empty() || req_node.is_empty() || req_url.is_empty() || nonce.is_empty() {
-        return (StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": "missing fields" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "missing fields" })),
+        );
     }
     let Some(peer_http) = mesh::mesh_http_base(&req_url) else {
-        return (StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": "invalid ws_url" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "invalid ws_url" })),
+        );
     };
     let ok = {
         let mut p = state.pairing.lock().unwrap();
         match p.as_mut() {
-            Some(pair) if pair.expires_at <= std::time::Instant::now() => { *p = None; false }
-            Some(pair) if pair.code == code => { *p = None; true }
+            Some(pair) if pair.expires_at <= std::time::Instant::now() => {
+                *p = None;
+                false
+            }
+            Some(pair) if pair.code == code => {
+                *p = None;
+                true
+            }
             Some(pair) => {
                 pair.attempts += 1;
-                if pair.attempts >= mesh::PAIR_MAX_ATTEMPTS { *p = None; }
+                if pair.attempts >= mesh::PAIR_MAX_ATTEMPTS {
+                    *p = None;
+                }
                 false
             }
             None => false,
         }
     };
     if !ok {
-        return (StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "ok": false, "error": "invalid or expired code" })));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "error": "invalid or expired code" })),
+        );
     }
     // Prove the claimer answers at ws_url. They mint OUR outbound token there.
     // A caller-supplied `token` in the claim body is ignored (finding 6).
@@ -5526,7 +6421,8 @@ async fn pair_claim_handler(
         .post(format!("{peer_http}/api/mesh/pair/confirm"))
         .json(&confirm)
         .timeout(std::time::Duration::from_secs(8))
-        .send().await;
+        .send()
+        .await;
     let outbound = match resp {
         Ok(r) if r.status().is_success() => {
             let v: serde_json::Value = r.json().await.unwrap_or_default();
@@ -5537,45 +6433,66 @@ async fn pair_claim_handler(
     if !mesh::is_mesh_token_shape(&outbound)
         || mesh::is_node_admin_token(&outbound, state.api_token.as_str())
     {
-        return (StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "ok": false, "error": "peer did not confirm with a mesh token" })));
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(
+                serde_json::json!({ "ok": false, "error": "peer did not confirm with a mesh token" }),
+            ),
+        );
     }
     let inbound = mesh::gen_mesh_token();
     {
         let mut registry = state.peer_registry.write().await;
         let _ = registry.add(PeerRecord {
-            node_id: req_node, ws_url: req_url, role: PeerRole::Full,
+            node_id: req_node,
+            ws_url: req_url,
+            role: PeerRole::Full,
             status: "online".into(),
             token: Some(outbound),
             inbound_token: Some(inbound.clone()),
             radio_id: None,
         });
     }
-    (StatusCode::OK, Json(serde_json::json!({
-        "ok":      true,
-        "node_id": state.node_id.as_str(),
-        "ws_url":  own_ws_url(),
-        "token":   inbound,
-    })))
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok":      true,
+            "node_id": state.node_id.as_str(),
+            "ws_url":  own_ws_url(),
+            "token":   inbound,
+        })),
+    )
 }
 
 /// POST /api/mesh/pair/confirm — the claimer answers here to prove they own
 /// the URL they advertised. Authenticated by the in-flight redeem nonce.
 async fn pair_confirm_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let nonce = body["nonce"].as_str().unwrap_or_default().to_string();
-    let peer_node = body["node_id"].as_str().unwrap_or_default().trim().to_string();
-    let peer_url = body["ws_url"].as_str().unwrap_or_default().trim().to_string();
+    let peer_node = body["node_id"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let peer_url = body["ws_url"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if nonce.is_empty() || peer_node.is_empty() {
-        return (StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "ok": false, "error": "missing fields" })));
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "missing fields" })),
+        );
     }
     let ok = {
         let mut f = state.redeem_flight.lock().unwrap();
         match f.as_ref() {
-            Some(flight) if flight.expires_at > std::time::Instant::now() && flight.nonce == nonce => {
+            Some(flight)
+                if flight.expires_at > std::time::Instant::now() && flight.nonce == nonce =>
+            {
                 *f = None;
                 true
             }
@@ -5583,13 +6500,17 @@ async fn pair_confirm_handler(
         }
     };
     if !ok {
-        return (StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "ok": false, "error": "no matching redeem" })));
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "ok": false, "error": "no matching redeem" })),
+        );
     }
     let inbound = mesh::gen_mesh_token();
     if !peer_url.is_empty() {
         let mut registry = state.peer_registry.write().await;
-        let outbound = registry.peers.iter()
+        let outbound = registry
+            .peers
+            .iter()
             .find(|p| p.node_id == peer_node)
             .and_then(|p| p.token.clone());
         let radio_id = registry
@@ -5607,7 +6528,10 @@ async fn pair_confirm_handler(
             radio_id,
         });
     }
-    (StatusCode::OK, Json(serde_json::json!({ "ok": true, "token": inbound })))
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "token": inbound })),
+    )
 }
 
 /// POST /api/mesh/pair/redeem — this node's UI hands us a discovered peer's ws_url +
@@ -5615,18 +6539,20 @@ async fn pair_confirm_handler(
 /// callbacks `/confirm` before either side discloses a minted mesh token.
 async fn pair_redeem_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let peer_ws = body["ws_url"].as_str().unwrap_or_default().to_string();
-    let code    = body["code"].as_str().unwrap_or_default().to_string();
+    let code = body["code"].as_str().unwrap_or_default().to_string();
     if peer_ws.is_empty() || code.is_empty() {
         return Json(serde_json::json!({ "ok": false, "error": "missing ws_url or code" }));
     }
     let Some(http_base) = mesh::mesh_http_base(&peer_ws) else {
         return Json(serde_json::json!({ "ok": false, "error": "invalid ws_url" }));
     };
-    let self_ws = body["self_ws_url"].as_str()
-        .map(str::trim).filter(|s| !s.is_empty())
+    let self_ws = body["self_ws_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(own_ws_url);
     if mesh::mesh_http_base(&self_ws).is_none() {
@@ -5651,7 +6577,8 @@ async fn pair_redeem_handler(
         .post(format!("{http_base}/api/mesh/pair/claim"))
         .json(&claim)
         .timeout(std::time::Duration::from_secs(15))
-        .send().await;
+        .send()
+        .await;
     // Clear a leftover flight if claim never confirmed.
     {
         let mut f = state.redeem_flight.lock().unwrap();
@@ -5663,17 +6590,21 @@ async fn pair_redeem_handler(
         Ok(r) if r.status().is_success() => {
             let v: serde_json::Value = r.json().await.unwrap_or_default();
             let node = v["node_id"].as_str().unwrap_or_default().to_string();
-            let url  = v["ws_url"].as_str().unwrap_or(peer_ws.as_str()).to_string();
-            let tok  = v["token"].as_str().unwrap_or("").to_string();
+            let url = v["ws_url"].as_str().unwrap_or(peer_ws.as_str()).to_string();
+            let tok = v["token"].as_str().unwrap_or("").to_string();
             if node.is_empty()
                 || !mesh::is_mesh_token_shape(&tok)
                 || mesh::is_node_admin_token(&tok, state.api_token.as_str())
             {
-                return Json(serde_json::json!({ "ok": false, "error": "peer returned no mesh token" }));
+                return Json(
+                    serde_json::json!({ "ok": false, "error": "peer returned no mesh token" }),
+                );
             }
             {
                 let mut registry = state.peer_registry.write().await;
-                let inbound = registry.peers.iter()
+                let inbound = registry
+                    .peers
+                    .iter()
                     .find(|p| p.node_id == node)
                     .and_then(|p| p.inbound_token.clone());
                 let radio_id = registry
@@ -5682,7 +6613,9 @@ async fn pair_redeem_handler(
                     .find(|p| p.node_id == node)
                     .and_then(|p| p.radio_id);
                 let _ = registry.add(PeerRecord {
-                    node_id: node.clone(), ws_url: url, role: PeerRole::Full,
+                    node_id: node.clone(),
+                    ws_url: url,
+                    role: PeerRole::Full,
                     status: "online".into(),
                     token: Some(tok),
                     inbound_token: inbound,
@@ -5691,16 +6624,16 @@ async fn pair_redeem_handler(
             }
             Json(serde_json::json!({ "ok": true, "node_id": node }))
         }
-        Ok(r)  => Json(serde_json::json!({ "ok": false, "error": format!("pairing rejected ({})", r.status().as_u16()) })),
+        Ok(r) => Json(
+            serde_json::json!({ "ok": false, "error": format!("pairing rejected ({})", r.status().as_u16()) }),
+        ),
         Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
     }
 }
 
 // ── Vast.ai API handlers ──────────────────────────────────────────────────────
 
-async fn vast_recipes_handler(
-    State(_state): State<GatewayState>,
-) -> impl IntoResponse {
+async fn vast_recipes_handler(State(_state): State<GatewayState>) -> impl IntoResponse {
     match load_recipes() {
         Ok(rf) => {
             let out = serde_json::json!({
@@ -5728,7 +6661,7 @@ async fn vast_recipes_save_handler(
 ) -> impl IntoResponse {
     let path = apexos_plugins::vast::recipes_path();
     match tokio::fs::write(&path, &body.content).await {
-        Ok(_)  => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
+        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -5736,17 +6669,15 @@ async fn vast_recipes_save_handler(
     }
 }
 
-async fn vast_status_handler(
-    State(state): State<GatewayState>,
-) -> impl IntoResponse {
-    let vs    = &state.vast_state;
-    let inst  = vs.instance.read().await.clone();
+async fn vast_status_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let vs = &state.vast_state;
+    let inst = vs.instance.read().await.clone();
     let phase = vs.phase.read().await.clone();
     let status = match &phase {
-        VastPhase::Idle            => "idle",
+        VastPhase::Idle => "idle",
         VastPhase::Launching { .. } => "launching",
-        VastPhase::Ready            => "ready",
-        VastPhase::Destroying       => "destroying",
+        VastPhase::Ready => "ready",
+        VastPhase::Destroying => "destroying",
     };
     let mut val = serde_json::json!({ "status": status });
     if let VastPhase::Launching { phase: p } = &phase {
@@ -5770,17 +6701,23 @@ async fn vast_offers_handler(
 ) -> impl IntoResponse {
     let api_key = match std::env::var("VAST_API_KEY") {
         Ok(k) if !k.is_empty() => k,
-        _ => return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "VAST_API_KEY not set" })),
-        ),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "VAST_API_KEY not set" })),
+            )
+        }
     };
 
     // Build GPU filter from tier or raw name
     let gpu_filter = if let Some(gpu) = &q.gpu {
         if let Ok(rf) = load_recipes() {
             if let Some(tier) = rf.gpu_tiers.get(gpu.as_str()) {
-                tier.vast_names.iter().map(|n| format!("gpu_name={n}")).collect::<Vec<_>>().join(" | ")
+                tier.vast_names
+                    .iter()
+                    .map(|n| format!("gpu_name={n}"))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
             } else {
                 format!("gpu_name={gpu}")
             }
@@ -5806,15 +6743,16 @@ async fn vast_offers_handler(
     match out {
         Ok(o) if o.status.success() => {
             let text = String::from_utf8_lossy(&o.stdout);
-            let mut offers: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
+            let mut offers: Vec<serde_json::Value> =
+                serde_json::from_str(&text).unwrap_or_default();
 
             // Apply geo filter if requested
             if let Some(geo) = &q.geo {
                 let codes: Vec<&str> = match geo.as_str() {
                     "EU_NORDIC" => vec!["SE", "NO", "FI", "DK", "IS"],
-                    "EU"        => vec!["SE", "NO", "FI", "DK", "IS", "DE", "NL", "FR", "GB", "PL"],
-                    "US"        => vec!["US"],
-                    _           => vec![],
+                    "EU" => vec!["SE", "NO", "FI", "DK", "IS", "DE", "NL", "FR", "GB", "PL"],
+                    "US" => vec!["US"],
+                    _ => vec![],
                 };
                 if !codes.is_empty() {
                     offers.retain(|o| {
@@ -5825,21 +6763,29 @@ async fn vast_offers_handler(
             }
 
             // Return slim fields
-            let slim: Vec<serde_json::Value> = offers.iter().map(|o| serde_json::json!({
-                "id":           o["id"],
-                "gpu_name":     o["gpu_name"],
-                "dph_total":    o["dph_total"],
-                "vram_mb":      o["gpu_ram"],
-                "geolocation":  o["geolocation"],
-                "reliability":  o["reliability2"],
-                "inet_down":    o["inet_down"],
-            })).collect();
+            let slim: Vec<serde_json::Value> = offers
+                .iter()
+                .map(|o| {
+                    serde_json::json!({
+                        "id":           o["id"],
+                        "gpu_name":     o["gpu_name"],
+                        "dph_total":    o["dph_total"],
+                        "vram_mb":      o["gpu_ram"],
+                        "geolocation":  o["geolocation"],
+                        "reliability":  o["reliability2"],
+                        "inet_down":    o["inet_down"],
+                    })
+                })
+                .collect();
 
             (StatusCode::OK, Json(serde_json::json!(slim)))
         }
         Ok(o) => {
             let err = String::from_utf8_lossy(&o.stderr);
-            (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": err.trim() })))
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": err.trim() })),
+            )
         }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -5868,13 +6814,19 @@ async fn vast_hf_search_handler(
         .await;
     match out {
         Ok(o) if o.status.success() => {
-            let text  = String::from_utf8_lossy(&o.stdout);
+            let text = String::from_utf8_lossy(&o.stdout);
             let models: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
-            let slim: Vec<serde_json::Value> = models.iter().take(20).map(|m| serde_json::json!({
-                "id":        m["id"],
-                "downloads": m["downloads"],
-                "likes":     m["likes"],
-            })).collect();
+            let slim: Vec<serde_json::Value> = models
+                .iter()
+                .take(20)
+                .map(|m| {
+                    serde_json::json!({
+                        "id":        m["id"],
+                        "downloads": m["downloads"],
+                        "likes":     m["likes"],
+                    })
+                })
+                .collect();
             (StatusCode::OK, Json(serde_json::json!(slim)))
         }
         _ => (
@@ -5885,11 +6837,13 @@ async fn vast_hf_search_handler(
 }
 
 fn urlencoding(s: &str) -> String {
-    s.chars().map(|c| match c {
-        'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
-        ' ' => "+".into(),
-        c   => format!("%{:02X}", c as u32),
-    }).collect()
+    s.chars()
+        .map(|c| match c {
+            'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => c.to_string(),
+            ' ' => "+".into(),
+            c => format!("%{:02X}", c as u32),
+        })
+        .collect()
 }
 
 // ── Notes API handlers ──────────────────────────────────────────────────────
@@ -5919,7 +6873,9 @@ fn sanitize_note_name(name: &str) -> Option<String> {
         return None;
     }
     let stem = stem.strip_suffix(".md").unwrap_or(stem);
-    if stem.is_empty() { return None; }
+    if stem.is_empty() {
+        return None;
+    }
     Some(format!("{stem}.md"))
 }
 
@@ -5932,7 +6888,9 @@ async fn notes_list_handler() -> impl IntoResponse {
         while let Ok(Some(entry)) = rd.next_entry().await {
             let p = entry.path();
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "md" | "markdown" | "txt") { continue; }
+            if !matches!(ext, "md" | "markdown" | "txt") {
+                continue;
+            }
             let meta = entry.metadata().await.ok();
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             files.push(serde_json::json!({
@@ -5957,16 +6915,24 @@ struct NoteReadBody {
 }
 
 /// POST /api/notes/read — return the content of one note. Body: { name }.
-async fn notes_read_handler(
-    Json(body): Json<NoteReadBody>,
-) -> impl IntoResponse {
+async fn notes_read_handler(Json(body): Json<NoteReadBody>) -> impl IntoResponse {
     let Some(name) = sanitize_note_name(&body.name) else {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid note name" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid note name" })),
+        )
+            .into_response();
     };
     let path = notes_dir().join(&name);
     match tokio::fs::read_to_string(&path).await {
-        Ok(content) => Json(serde_json::json!({ "name": name, "content": content })).into_response(),
-        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(content) => {
+            Json(serde_json::json!({ "name": name, "content": content })).into_response()
+        }
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -5977,20 +6943,30 @@ struct NoteWriteBody {
 }
 
 /// POST /api/notes/write — create or overwrite a note. Body: { name, content }.
-async fn notes_write_handler(
-    Json(body): Json<NoteWriteBody>,
-) -> impl IntoResponse {
+async fn notes_write_handler(Json(body): Json<NoteWriteBody>) -> impl IntoResponse {
     let Some(name) = sanitize_note_name(&body.name) else {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid note name" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid note name" })),
+        )
+            .into_response();
     };
     let dir = notes_dir();
     if let Err(e) = tokio::fs::create_dir_all(&dir).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
     }
     let path = dir.join(&name);
     match tokio::fs::write(&path, body.content.as_bytes()).await {
         Ok(()) => Json(serde_json::json!({ "ok": true, "name": name })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6009,11 +6985,14 @@ fn sketches_dir() -> std::path::PathBuf {
 }
 
 #[derive(Deserialize)]
-struct SketchPoint { x: f32, y: f32 }
+struct SketchPoint {
+    x: f32,
+    y: f32,
+}
 
 #[derive(Deserialize)]
 struct SketchStroke {
-    color: String,          // "#rrggbb"
+    color: String, // "#rrggbb"
     width: f32,
     points: Vec<SketchPoint>,
 }
@@ -6023,7 +7002,7 @@ struct SketchBody {
     width: u32,
     height: u32,
     #[serde(default)]
-    bg: Option<String>,     // "#rrggbb", default dark slate
+    bg: Option<String>, // "#rrggbb", default dark slate
     strokes: Vec<SketchStroke>,
 }
 
@@ -6032,34 +7011,56 @@ fn parse_hex_rgb(s: &str, default: (u8, u8, u8)) -> (u8, u8, u8) {
     let h = s.trim().trim_start_matches('#');
     if h.len() == 6 {
         if let Ok(v) = u32::from_str_radix(h, 16) {
-            return (((v >> 16) & 0xff) as u8, ((v >> 8) & 0xff) as u8, (v & 0xff) as u8);
+            return (
+                ((v >> 16) & 0xff) as u8,
+                ((v >> 8) & 0xff) as u8,
+                (v & 0xff) as u8,
+            );
         }
     }
     default
 }
 
 /// POST /api/sketch — rasterise posted strokes to a PNG and save it.
-async fn sketch_save_handler(
-    Json(body): Json<SketchBody>,
-) -> impl IntoResponse {
+async fn sketch_save_handler(Json(body): Json<SketchBody>) -> impl IntoResponse {
     let w = body.width.clamp(16, 4096);
     let h = body.height.clamp(16, 4096);
 
     let png = match tokio::task::spawn_blocking(move || rasterise_sketch(w, h, &body)).await {
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(e)) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
     };
 
     let dir = sketches_dir();
     if let Err(e) = tokio::fs::create_dir_all(&dir).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
     }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let stamped = dir.join(format!("sketch-{stamp}.png"));
-    let latest  = dir.join("latest.png");
+    let latest = dir.join("latest.png");
     if let Err(e) = tokio::fs::write(&stamped, &png).await {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
     }
     let _ = tokio::fs::write(&latest, &png).await;
 
@@ -6067,12 +7068,13 @@ async fn sketch_save_handler(
         "ok": true,
         "path": stamped.to_string_lossy(),
         "latest": latest.to_string_lossy(),
-    })).into_response()
+    }))
+    .into_response()
 }
 
 /// Draw the strokes onto a Pixmap and PNG-encode it. Runs on a blocking thread.
 fn rasterise_sketch(w: u32, h: u32, body: &SketchBody) -> Result<Vec<u8>, String> {
-    use tiny_skia::{Pixmap, Paint, PathBuilder, Stroke, Transform, Color, LineCap, LineJoin};
+    use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
     let mut pixmap = Pixmap::new(w, h).ok_or("invalid sketch dimensions")?;
     let (br, bg_, bb) = parse_hex_rgb(body.bg.as_deref().unwrap_or("#0d0f18"), (13, 15, 24));
@@ -6086,7 +7088,9 @@ fn rasterise_sketch(w: u32, h: u32, body: &SketchBody) -> Result<Vec<u8>, String
     };
 
     for s in &body.strokes {
-        if s.points.is_empty() { continue; }
+        if s.points.is_empty() {
+            continue;
+        }
         let (r, g, b) = parse_hex_rgb(&s.color, (230, 230, 235));
         let mut paint = Paint::default();
         paint.set_color_rgba8(r, g, b, 255);
@@ -6105,7 +7109,13 @@ fn rasterise_sketch(w: u32, h: u32, body: &SketchBody) -> Result<Vec<u8>, String
             }
         }
         if let Some(path) = pb.finish() {
-            pixmap.stroke_path(&path, &paint, &stroke_style(s.width), Transform::identity(), None);
+            pixmap.stroke_path(
+                &path,
+                &paint,
+                &stroke_style(s.width),
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -6141,7 +7151,9 @@ async fn audio_files_handler() -> impl IntoResponse {
         while let Ok(Some(entry)) = rd.next_entry().await {
             let p = entry.path();
             let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !exts.contains(&ext) { continue; }
+            if !exts.contains(&ext) {
+                continue;
+            }
             let meta = entry.metadata().await.ok();
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
             files.push(serde_json::json!({
@@ -6168,7 +7180,8 @@ async fn audio_files_handler() -> impl IntoResponse {
 /// trip cleanly through the `user_prompt` `images:[{path}]` (workspace-confined).
 async fn workspace_images_handler() -> impl IntoResponse {
     let ws = std::env::var("AGENTD_WORKSPACE")
-        .ok().filter(|s| !s.is_empty())
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
     let ws_path = std::path::Path::new(&ws);
     let exts = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
@@ -6177,25 +7190,42 @@ async fn workspace_images_handler() -> impl IntoResponse {
     let mut seen = std::collections::HashSet::new();
 
     for sub in subdirs {
-        let dir = if sub.is_empty() { ws_path.to_path_buf() } else { ws_path.join(sub) };
+        let dir = if sub.is_empty() {
+            ws_path.to_path_buf()
+        } else {
+            ws_path.join(sub)
+        };
         let mut rd = match tokio::fs::read_dir(&dir).await {
             Ok(r) => r,
             Err(_) => continue,
         };
         while let Ok(Some(entry)) = rd.next_entry().await {
             let p = entry.path();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if !exts.contains(&ext.as_str()) { continue; }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !exts.contains(&ext.as_str()) {
+                continue;
+            }
             let abs = p.to_string_lossy().to_string();
-            if !seen.insert(abs.clone()) { continue; }
+            if !seen.insert(abs.clone()) {
+                continue;
+            }
             // Workspace-relative path (falls back to absolute if not under ws).
-            let rel = p.strip_prefix(ws_path).map(|r| r.to_string_lossy().to_string())
+            let rel = p
+                .strip_prefix(ws_path)
+                .map(|r| r.to_string_lossy().to_string())
                 .unwrap_or_else(|_| abs.clone());
             let meta = entry.metadata().await.ok();
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            let modified = meta.as_ref().and_then(|m| m.modified().ok())
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs()).unwrap_or(0);
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             images.push(serde_json::json!({
                 "path": rel,
                 "name": p.file_name().and_then(|n| n.to_str()).unwrap_or(""),
@@ -6206,7 +7236,12 @@ async fn workspace_images_handler() -> impl IntoResponse {
     }
 
     // Newest first — most useful for "the screenshot I just took".
-    images.sort_by(|a, b| b["modified"].as_u64().unwrap_or(0).cmp(&a["modified"].as_u64().unwrap_or(0)));
+    images.sort_by(|a, b| {
+        b["modified"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["modified"].as_u64().unwrap_or(0))
+    });
     Json(serde_json::json!({ "images": images }))
 }
 
@@ -6217,7 +7252,8 @@ async fn workspace_images_handler() -> impl IntoResponse {
 /// first, capped so the picker stays a picker.
 async fn workspace_texts_handler() -> impl IntoResponse {
     let ws = std::env::var("AGENTD_WORKSPACE")
-        .ok().filter(|s| !s.is_empty())
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
     let ws_path = std::path::Path::new(&ws);
     let exts = ["txt", "md", "prompt"];
@@ -6226,24 +7262,41 @@ async fn workspace_texts_handler() -> impl IntoResponse {
     let mut seen = std::collections::HashSet::new();
 
     for sub in subdirs {
-        let dir = if sub.is_empty() { ws_path.to_path_buf() } else { ws_path.join(sub) };
+        let dir = if sub.is_empty() {
+            ws_path.to_path_buf()
+        } else {
+            ws_path.join(sub)
+        };
         let mut rd = match tokio::fs::read_dir(&dir).await {
             Ok(r) => r,
             Err(_) => continue,
         };
         while let Ok(Some(entry)) = rd.next_entry().await {
             let p = entry.path();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-            if !exts.contains(&ext.as_str()) { continue; }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !exts.contains(&ext.as_str()) {
+                continue;
+            }
             let abs = p.to_string_lossy().to_string();
-            if !seen.insert(abs.clone()) { continue; }
-            let rel = p.strip_prefix(ws_path).map(|r| r.to_string_lossy().to_string())
+            if !seen.insert(abs.clone()) {
+                continue;
+            }
+            let rel = p
+                .strip_prefix(ws_path)
+                .map(|r| r.to_string_lossy().to_string())
                 .unwrap_or_else(|_| abs.clone());
             let meta = entry.metadata().await.ok();
             let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            let modified = meta.as_ref().and_then(|m| m.modified().ok())
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs()).unwrap_or(0);
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             texts.push(serde_json::json!({
                 "path": rel,
                 "name": p.file_name().and_then(|n| n.to_str()).unwrap_or(""),
@@ -6253,7 +7306,12 @@ async fn workspace_texts_handler() -> impl IntoResponse {
         }
     }
 
-    texts.sort_by(|a, b| b["modified"].as_u64().unwrap_or(0).cmp(&a["modified"].as_u64().unwrap_or(0)));
+    texts.sort_by(|a, b| {
+        b["modified"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["modified"].as_u64().unwrap_or(0))
+    });
     texts.truncate(60);
     Json(serde_json::json!({ "texts": texts }))
 }
@@ -6276,14 +7334,19 @@ fn valid_exo_label(label: &str) -> bool {
 /// authoritative success oracle for an eject — when it goes false, the stick is gone.
 /// Shared shape with `mounted_exo_sticks` / the apexos-tools eject tool.
 fn media_mount_present(label: &str) -> bool {
-    let ws = std::env::var("AGENTD_WORKSPACE").ok().filter(|s| !s.is_empty())
+    let ws = std::env::var("AGENTD_WORKSPACE")
+        .ok()
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
     let ws_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| std::path::PathBuf::from(&ws));
     let target = ws_canon.join("media").join(label);
     let target_s = target.to_string_lossy();
-    std::fs::read_to_string("/proc/mounts").map(|m| {
-        m.lines().any(|l| l.split_whitespace().nth(1) == Some(target_s.as_ref()))
-    }).unwrap_or(false)
+    std::fs::read_to_string("/proc/mounts")
+        .map(|m| {
+            m.lines()
+                .any(|l| l.split_whitespace().nth(1) == Some(target_s.as_ref()))
+        })
+        .unwrap_or(false)
 }
 
 /// POST /api/media/eject {label} — safely unmount an exo-workspace stick (the UI ⏏
@@ -6296,7 +7359,9 @@ fn media_mount_present(label: &str) -> bool {
 async fn media_eject_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     let label = body["label"].as_str().unwrap_or("").trim().to_string();
     if !valid_exo_label(&label) {
-        return Json(serde_json::json!({ "ok": false, "error": "label must be APEX-<name> (letters, digits, . _ -)" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "label must be APEX-<name> (letters, digits, . _ -)" }),
+        );
     }
     match request_eject(&label).await {
         Ok(()) => Json(serde_json::json!({ "ok": true, "label": label })),
@@ -6314,15 +7379,23 @@ async fn request_eject(label: &str) -> Result<(), String> {
     }
     let dir = std::env::var("AGENTD_USB_EJECT_DIR")
         .unwrap_or_else(|_| "/var/lib/agentd/usb-eject".to_string());
-    tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("eject dir: {e}"))?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| format!("eject dir: {e}"))?;
     let req = std::path::Path::new(&dir).join(label);
-    tokio::fs::write(&req, b"").await.map_err(|e| format!("drop eject request: {e}"))?;
+    tokio::fs::write(&req, b"")
+        .await
+        .map_err(|e| format!("drop eject request: {e}"))?;
     for _ in 0..16 {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        if !media_mount_present(label) { return Ok(()); }
+        if !media_mount_present(label) {
+            return Ok(());
+        }
     }
-    Err(format!("{label} still mounted after 8s — the eject service may have failed \
-                 (check: journalctl -u apexos-usb-eject)"))
+    Err(format!(
+        "{label} still mounted after 8s — the eject service may have failed \
+                 (check: journalctl -u apexos-usb-eject)"
+    ))
 }
 
 /// POST /api/media/plugged {label} — the `usb-mount` helper calls this (loopback +
@@ -6332,7 +7405,7 @@ async fn request_eject(label: &str) -> Result<(), String> {
 /// greet the stick proactively, unless `AGENTD_USB_NOTIFY_AGENT=0`.
 async fn media_plugged_handler(
     State(state): State<GatewayState>,
-    Json(body):   Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
     let label = body["label"].as_str().unwrap_or("").trim().to_string();
     if !valid_exo_label(&label) {
@@ -6343,10 +7416,12 @@ async fn media_plugged_handler(
     // gossip goes out over Tier 1, best-effort (a dark peer is fine: the
     // stick itself is the durable copy).
     let lbl = label.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        apexos_plugins::courier::process_plug_env(&lbl)
-    }).await.ok();
-    let courier_section = outcome.as_ref()
+    let outcome =
+        tokio::task::spawn_blocking(move || apexos_plugins::courier::process_plug_env(&lbl))
+            .await
+            .ok();
+    let courier_section = outcome
+        .as_ref()
         .and_then(|o| apexos_plugins::courier::compose_plug_notice(&o.report));
     if let Some(o) = outcome {
         if !o.gossip.is_empty() {
@@ -6361,7 +7436,10 @@ async fn media_plugged_handler(
 
     // Default ON; AGENTD_USB_NOTIFY_AGENT=0/false/off silences the proactive greeting.
     let notify = std::env::var("AGENTD_USB_NOTIFY_AGENT")
-        .map(|v| { let v = v.to_lowercase(); v != "0" && v != "false" && v != "off" })
+        .map(|v| {
+            let v = v.to_lowercase();
+            v != "0" && v != "false" && v != "off"
+        })
         .unwrap_or(true);
     if notify {
         let mut text = format!(
@@ -6375,7 +7453,14 @@ async fn media_plugged_handler(
             text.push_str("\n\nCourier lane (this plug):\n");
             text.push_str(section);
         }
-        state.bus.emit(Event::UserPrompt { session: SessionId(0), text, images: vec![] }).await;
+        state
+            .bus
+            .emit(Event::UserPrompt {
+                session: SessionId(0),
+                text,
+                images: vec![],
+            })
+            .await;
     }
     Json(serde_json::json!({
         "ok": true, "label": label, "notified": notify,
@@ -6386,9 +7471,17 @@ async fn media_plugged_handler(
 /// Bytes → a short human size for the device picker ("57.3 GB").
 fn human_bytes(n: u64) -> String {
     const U: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
-    let mut v = n as f64; let mut i = 0;
-    while v >= 1024.0 && i < U.len() - 1 { v /= 1024.0; i += 1; }
-    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < U.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{v:.1} {}", U[i])
+    }
 }
 
 /// Relabel-able FAT-family filesystems (slice A "Use this drive" preserves files by
@@ -6403,25 +7496,41 @@ fn is_relabelable_fs(fs: &str) -> bool {
 /// isn't already `APEX-*` (keeps files); `mode="format"` offers ANY wipeable device incl.
 /// blank/ext4/etc. (it'll be erased). The destructive guard still lives in `usb-prep`; this
 /// just decides what to *offer*. Unit-tested for both modes with a realistic fixture.
-fn parse_prep_candidates(lsblk: &serde_json::Value, media_root: &str, mode: &str) -> Vec<serde_json::Value> {
+fn parse_prep_candidates(
+    lsblk: &serde_json::Value,
+    media_root: &str,
+    mode: &str,
+) -> Vec<serde_json::Value> {
     const SYS_MOUNTS: [&str; 4] = ["/", "/boot", "/boot/firmware", "/boot/efi"];
     let format = mode == "format";
     let mut out = Vec::new();
-    let disks = match lsblk["blockdevices"].as_array() { Some(d) => d, None => return out };
+    let disks = match lsblk["blockdevices"].as_array() {
+        Some(d) => d,
+        None => return out,
+    };
 
     // Does this device or any descendant mount a system path?
     fn holds_system(dev: &serde_json::Value) -> bool {
         if let Some(mp) = dev["mountpoint"].as_str() {
-            if SYS_MOUNTS.contains(&mp) { return true; }
+            if SYS_MOUNTS.contains(&mp) {
+                return true;
+            }
         }
-        dev["children"].as_array().map(|cs| cs.iter().any(holds_system)).unwrap_or(false)
+        dev["children"]
+            .as_array()
+            .map(|cs| cs.iter().any(holds_system))
+            .unwrap_or(false)
     }
 
     for disk in disks {
-        if disk["tran"].as_str() != Some("usb") { continue; }     // USB transport only
-        if holds_system(disk) { continue; }                       // never a system disk
+        if disk["tran"].as_str() != Some("usb") {
+            continue;
+        } // USB transport only
+        if holds_system(disk) {
+            continue;
+        } // never a system disk
         let vendor = disk["vendor"].as_str().unwrap_or("").trim();
-        let model  = disk["model"].as_str().unwrap_or("").trim();
+        let model = disk["model"].as_str().unwrap_or("").trim();
         let display = format!("{vendor} {model}").trim().to_string();
 
         // A filesystem sits on a partition (the common case) or, on a blank/superfloppy disk,
@@ -6436,11 +7545,17 @@ fn parse_prep_candidates(lsblk: &serde_json::Value, media_root: &str, mode: &str
             let label = p["label"].as_str().unwrap_or("");
             let mp = p["mountpoint"].as_str().unwrap_or("");
             // Never offer the active exo-workspace mount (don't relabel/wipe the live workspace).
-            if !mp.is_empty() && mp.starts_with(media_root) { continue; }
+            if !mp.is_empty() && mp.starts_with(media_root) {
+                continue;
+            }
             if !format {
                 // Relabel: only FAT/exFAT, and not already an exo-workspace.
-                if !is_relabelable_fs(fstype) { continue; }
-                if label.starts_with("APEX-") { continue; }
+                if !is_relabelable_fs(fstype) {
+                    continue;
+                }
+                if label.starts_with("APEX-") {
+                    continue;
+                }
             }
             // Format: any wipeable device qualifies (incl. blank fstype / ext4 / an unmounted
             // old APEX stick) — the erase-confirm + the usb-prep gate are the protection.
@@ -6470,15 +7585,31 @@ async fn media_candidates_handler(
         _ => "relabel",
     };
     let out = tokio::process::Command::new("lsblk")
-        .args(["-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,MOUNTPOINT,LABEL,FSTYPE,TRAN,MODEL,VENDOR,PKNAME"])
-        .output().await;
+        .args([
+            "-J",
+            "-b",
+            "-o",
+            "NAME,PATH,SIZE,TYPE,MOUNTPOINT,LABEL,FSTYPE,TRAN,MODEL,VENDOR,PKNAME",
+        ])
+        .output()
+        .await;
     let lsblk: serde_json::Value = match out {
-        Ok(o) if o.status.success() => serde_json::from_slice(&o.stdout).unwrap_or(serde_json::Value::Null),
-        Ok(o) => return Json(serde_json::json!({ "candidates": [], "error": String::from_utf8_lossy(&o.stderr).trim().to_string() })),
-        Err(e) => return Json(serde_json::json!({ "candidates": [], "error": format!("lsblk: {e}") })),
+        Ok(o) if o.status.success() => {
+            serde_json::from_slice(&o.stdout).unwrap_or(serde_json::Value::Null)
+        }
+        Ok(o) => {
+            return Json(
+                serde_json::json!({ "candidates": [], "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }),
+            )
+        }
+        Err(e) => {
+            return Json(serde_json::json!({ "candidates": [], "error": format!("lsblk: {e}") }))
+        }
     };
     let media_root = {
-        let ws = std::env::var("AGENTD_WORKSPACE").ok().filter(|s| !s.is_empty())
+        let ws = std::env::var("AGENTD_WORKSPACE")
+            .ok()
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "/var/lib/agentd/workspace".to_string());
         let ws_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| std::path::PathBuf::from(&ws));
         ws_canon.join("media").to_string_lossy().into_owned()
@@ -6493,40 +7624,58 @@ async fn media_candidates_handler(
 /// re-validates the device — the real safety boundary) and polls `/proc/mounts` for the
 /// new `media/APEX-<name>` mount to appear.
 async fn media_prep_handler(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
-    let dev  = body["dev"].as_str().unwrap_or("").trim().to_string();
-    let mode = body["mode"].as_str().unwrap_or("relabel").trim().to_string();
+    let dev = body["dev"].as_str().unwrap_or("").trim().to_string();
+    let mode = body["mode"]
+        .as_str()
+        .unwrap_or("relabel")
+        .trim()
+        .to_string();
     // Sanitise the name → the APEX-<name> label.
     let raw_name = body["name"].as_str().unwrap_or("").trim();
-    let safe_name: String = raw_name.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
+    let safe_name: String = raw_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
     let label = format!("APEX-{safe_name}");
     if mode != "relabel" && mode != "format" {
-        return Json(serde_json::json!({ "ok": false, "error": "mode must be 'relabel' (keep files) or 'format' (wipe)" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "mode must be 'relabel' (keep files) or 'format' (wipe)" }),
+        );
     }
     // exFAT/FAT volume labels cap at 11 chars (mkfs.exfat/exfatlabel ERROR beyond it), so the
     // name (after APEX-) can be at most 6 chars.
     if safe_name.len() > 6 {
-        return Json(serde_json::json!({ "ok": false, "error": "name too long — max 6 characters (drive labels are short)" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "name too long — max 6 characters (drive labels are short)" }),
+        );
     }
     if safe_name.is_empty() || !valid_exo_label(&label) {
-        return Json(serde_json::json!({ "ok": false, "error": "name must be 1–6 of letters/digits/._- (becomes the APEX-<name> drive label)" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "name must be 1–6 of letters/digits/._- (becomes the APEX-<name> drive label)" }),
+        );
     }
     if !dev.starts_with("/dev/") || dev.contains("..") {
         return Json(serde_json::json!({ "ok": false, "error": "bad device path" }));
     }
     // Drop the request (3 lines: mode / dev / name) for the root drain.
-    let dir = std::env::var("AGENTD_USB_PREP_DIR").unwrap_or_else(|_| "/var/lib/agentd/usb-prep".to_string());
+    let dir = std::env::var("AGENTD_USB_PREP_DIR")
+        .unwrap_or_else(|_| "/var/lib/agentd/usb-prep".to_string());
     if let Err(e) = tokio::fs::create_dir_all(&dir).await {
         return Json(serde_json::json!({ "ok": false, "error": format!("prep dir: {e}") }));
     }
     let req = std::path::Path::new(&dir).join(format!("{label}.req"));
     if let Err(e) = tokio::fs::write(&req, format!("{mode}\n{dev}\n{safe_name}\n")).await {
-        return Json(serde_json::json!({ "ok": false, "error": format!("drop prep request: {e}") }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": format!("drop prep request: {e}") }),
+        );
     }
     // Poll for the new exo-workspace mount (relabel + settle + mount takes a few seconds).
     for _ in 0..50 {
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         if media_mount_present(&label) {
-            return Json(serde_json::json!({ "ok": true, "label": label, "mountpoint": format!("media/{label}") }));
+            return Json(
+                serde_json::json!({ "ok": true, "label": label, "mountpoint": format!("media/{label}") }),
+            );
         }
     }
     Json(serde_json::json!({ "ok": false, "error": format!(
@@ -6539,25 +7688,39 @@ async fn workspace_list_handler(
     let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
     let (root, dir_rel) = match (workspace_beneath(), workspace_rel(rel)) {
         (Ok(r), Ok(p)) => (r, p),
-        (Err(e), _) | (_, Err(e)) => return Json(serde_json::json!({ "error": e, "path": rel, "entries": [] })),
+        (Err(e), _) | (_, Err(e)) => {
+            return Json(serde_json::json!({ "error": e, "path": rel, "entries": [] }))
+        }
     };
     let ws_canon = root.display().to_path_buf();
 
     let listed = match root.read_dir(&dir_rel) {
         Ok(v) => v,
-        Err(e) => return Json(serde_json::json!({ "error": format!("read dir: {e}"), "path": rel, "entries": [] })),
+        Err(e) => {
+            return Json(
+                serde_json::json!({ "error": format!("read dir: {e}"), "path": rel, "entries": [] }),
+            )
+        }
     };
     let mut entries: Vec<serde_json::Value> = Vec::new();
     for entry in listed {
-        if entry.name.starts_with('.') { continue; }
-        if entry.is_symlink { continue; } // never present a planted link as a file
+        if entry.name.starts_with('.') {
+            continue;
+        }
+        if entry.is_symlink {
+            continue;
+        } // never present a planted link as a file
         let child_rel = if dir_rel == std::path::Path::new(".") {
             std::path::PathBuf::from(&entry.name)
         } else {
             dir_rel.join(&entry.name)
         };
         let p = ws_canon.join(&child_rel);
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let rel_path = child_rel.to_string_lossy().to_string();
         entries.push(serde_json::json!({
             "name": entry.name,
@@ -6571,9 +7734,13 @@ async fn workspace_list_handler(
     }
     // Dirs first, then files; alpha (case-insensitive) within each group.
     entries.sort_by(|a, b| {
-        let ad = a["kind"] == "dir"; let bd = b["kind"] == "dir";
+        let ad = a["kind"] == "dir";
+        let bd = b["kind"] == "dir";
         bd.cmp(&ad).then_with(|| {
-            a["name"].as_str().unwrap_or("").to_ascii_lowercase()
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_ascii_lowercase()
                 .cmp(&b["name"].as_str().unwrap_or("").to_ascii_lowercase())
         })
     });
@@ -6599,20 +7766,37 @@ async fn workspace_read_handler(
     let truncated = bytes.len() > CAP;
     let slice = &bytes[..bytes.len().min(CAP)];
     let binary = slice.contains(&0u8);
-    let content = if binary { String::new() } else { String::from_utf8_lossy(slice).to_string() };
+    let content = if binary {
+        String::new()
+    } else {
+        String::from_utf8_lossy(slice).to_string()
+    };
     Json(serde_json::json!({ "content": content, "truncated": truncated, "binary": binary }))
 }
 
 /// A coarse content-type by extension for the workspace download endpoint.
 fn content_type_for(ext: &str) -> &'static str {
     match ext {
-        "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif",
-        "webp" => "image/webp", "svg" => "image/svg+xml", "bmp" => "image/bmp", "heic" => "image/heic",
-        "pdf" => "application/pdf", "zip" => "application/zip",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "heic" => "image/heic",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
         "txt" | "md" | "log" | "csv" => "text/plain; charset=utf-8",
-        "json" => "application/json; charset=utf-8", "html" | "htm" => "text/html; charset=utf-8",
-        "mp4" => "video/mp4", "webm" => "video/webm", "mov" => "video/quicktime",
-        "mp3" => "audio/mpeg", "wav" => "audio/wav", "ogg" => "audio/ogg", "flac" => "audio/flac", "m4a" => "audio/mp4",
+        "json" => "application/json; charset=utf-8",
+        "html" | "htm" => "text/html; charset=utf-8",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" => "audio/mp4",
         _ => "application/octet-stream",
     }
 }
@@ -6620,9 +7804,7 @@ fn content_type_for(ext: &str) -> &'static str {
 /// GET /api/workspace/download?path=<rel> — serve a workspace file to the browser/PWA
 /// (the phone-handoff file browser; also inline image preview). Confined to the workspace;
 /// `?token=` is accepted by `require_token`, so a plain `<a download>` link works.
-async fn workspace_download_handler(
-    Query(params): Query<HashMap<String, String>>,
-) -> Response {
+async fn workspace_download_handler(Query(params): Query<HashMap<String, String>>) -> Response {
     const CAP: u64 = 256 * 1024 * 1024;
     let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
     let (root, path_rel) = match (workspace_beneath(), workspace_rel(rel)) {
@@ -6633,25 +7815,54 @@ async fn workspace_download_handler(
         Ok(m) => m,
         Err(e) => return (StatusCode::NOT_FOUND, format!("{e}")).into_response(),
     };
-    if meta.is_dir { return (StatusCode::BAD_REQUEST, "is a directory".to_string()).into_response(); }
-    if meta.is_symlink { return (StatusCode::BAD_REQUEST, "is a symlink".to_string()).into_response(); }
-    if meta.len > CAP { return (StatusCode::PAYLOAD_TOO_LARGE, "file too large (>256 MB)".to_string()).into_response(); }
+    if meta.is_dir {
+        return (StatusCode::BAD_REQUEST, "is a directory".to_string()).into_response();
+    }
+    if meta.is_symlink {
+        return (StatusCode::BAD_REQUEST, "is a symlink".to_string()).into_response();
+    }
+    if meta.len > CAP {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file too large (>256 MB)".to_string(),
+        )
+            .into_response();
+    }
     let bytes = match root.read(&path_rel) {
         Ok(b) => b,
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, format!("read: {e}")).into_response(),
     };
-    let ext = path_rel.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path_rel
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     // ASCII-sanitise the filename for the (latin1) Content-Disposition header.
-    let name: String = path_rel.file_name().and_then(|n| n.to_str()).unwrap_or("download")
-        .chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' { c } else { '_' }).collect();
+    let name: String = path_rel
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download")
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, content_type_for(&ext).to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{name}\""),
+            ),
         ],
         bytes,
-    ).into_response()
+    )
+        .into_response()
 }
 
 /// POST /api/workspace/upload?path=<rel-target> (raw body = file bytes) — write an uploaded
@@ -6680,10 +7891,14 @@ async fn workspace_upload_handler(
 /// Fields are op-specific; all are optional so one struct serves every endpoint.
 #[derive(Deserialize)]
 struct WorkspaceOpBody {
-    #[serde(default)] path: String,   // delete target / new-folder path
-    #[serde(default)] name: String,   // rename: the new basename
-    #[serde(default)] src:  String,   // move/copy: source (workspace-relative)
-    #[serde(default)] dest: String,   // move/copy: destination directory
+    #[serde(default)]
+    path: String, // delete target / new-folder path
+    #[serde(default)]
+    name: String, // rename: the new basename
+    #[serde(default)]
+    src: String, // move/copy: source (workspace-relative)
+    #[serde(default)]
+    dest: String, // move/copy: destination directory
 }
 
 /// POST /api/workspace/mkdir {path} — create a new folder under the workspace.
@@ -6712,7 +7927,9 @@ async fn workspace_delete_handler(Json(body): Json<WorkspaceOpBody>) -> impl Int
         (Err(e), _) | (_, Err(e)) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
     if target == std::path::Path::new(".") {
-        return Json(serde_json::json!({ "ok": false, "error": "refusing to delete the workspace root" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "refusing to delete the workspace root" }),
+        );
     }
     match root.remove_all(&target) {
         Ok(_) => Json(serde_json::json!({ "ok": true })),
@@ -6729,11 +7946,15 @@ async fn workspace_rename_handler(Json(body): Json<WorkspaceOpBody>) -> impl Int
         (Err(e), _) | (_, Err(e)) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
     if from == std::path::Path::new(".") {
-        return Json(serde_json::json!({ "ok": false, "error": "cannot rename the workspace root" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "cannot rename the workspace root" }),
+        );
     }
     let name = body.name.trim();
     if !safe_component(name) {
-        return Json(serde_json::json!({ "ok": false, "error": "invalid name (no /, .. and not empty)" }));
+        return Json(
+            serde_json::json!({ "ok": false, "error": "invalid name (no /, .. and not empty)" }),
+        );
     }
     let parent = from.parent().unwrap_or(std::path::Path::new("."));
     let to = if parent.as_os_str().is_empty() || parent == std::path::Path::new(".") {
@@ -6769,7 +7990,8 @@ async fn workspace_move_handler(Json(body): Json<WorkspaceOpBody>) -> impl IntoR
             }
             Err(e) => Err(e),
         }
-    }).await;
+    })
+    .await;
     match res {
         Ok(Ok(())) => Json(serde_json::json!({ "ok": true })),
         Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": format!("move: {e}") })),
@@ -6798,21 +8020,31 @@ struct AudioPathBody {
 }
 
 /// POST /api/audio/analyze — run ffprobe + ffmpeg loudnorm analysis.
-async fn audio_analyze_handler(
-    Json(body): Json<AudioPathBody>,
-) -> impl IntoResponse {
+async fn audio_analyze_handler(Json(body): Json<AudioPathBody>) -> impl IntoResponse {
     let path = match resolve_workspace_path(&body.path) {
         Ok(p) => p.to_string_lossy().into_owned(),
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
     };
-    let result = tokio::task::spawn_blocking(move || {
-        audio_analyze_inner_gw(&path)
-    }).await;
+    let result = tokio::task::spawn_blocking(move || audio_analyze_inner_gw(&path)).await;
 
     match result {
         Ok(Ok(stats)) => (StatusCode::OK, Json(stats)).into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6824,30 +8056,43 @@ struct WaveformBody {
     samples: Option<usize>,
 }
 
-async fn audio_waveform_handler(
-    Json(body): Json<WaveformBody>,
-) -> impl IntoResponse {
+async fn audio_waveform_handler(Json(body): Json<WaveformBody>) -> impl IntoResponse {
     let path = match resolve_workspace_path(&body.path) {
         Ok(p) => p.to_string_lossy().into_owned(),
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
     };
     let n = body.samples.unwrap_or(1200).min(4096);
 
     let result = tokio::task::spawn_blocking(move || {
         // Get duration first via ffprobe
         let probe = std::process::Command::new("ffprobe")
-            .args(["-v", "quiet", "-print_format", "json", "-show_format", &path])
+            .args([
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                &path,
+            ])
             .output()
             .map_err(|e| e.to_string())?;
-        let info: serde_json::Value = serde_json::from_slice(&probe.stdout)
-            .unwrap_or_default();
-        let duration_s: f64 = info["format"]["duration"].as_str()
+        let info: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap_or_default();
+        let duration_s: f64 = info["format"]["duration"]
+            .as_str()
             .and_then(|s| s.parse().ok())
             .unwrap_or(0.0);
 
         // Sample at 4000 Hz mono → compute max-envelope bins
         let out = std::process::Command::new("ffmpeg")
-            .args(["-i", &path, "-ac", "1", "-ar", "4000", "-f", "f32le", "pipe:1"])
+            .args([
+                "-i", &path, "-ac", "1", "-ar", "4000", "-f", "f32le", "pipe:1",
+            ])
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .output()
@@ -6859,8 +8104,12 @@ async fn audio_waveform_handler(
             return Err("no PCM output from ffmpeg".to_string());
         }
 
-        let raw: Vec<f32> = bytes.chunks_exact(4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        let raw: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect();
 
         // Max-envelope into n bins
@@ -6869,21 +8118,39 @@ async fn audio_waveform_handler(
             .map(|i| {
                 let start = i * bin_size;
                 let end = ((i + 1) * bin_size).min(raw.len());
-                if start >= raw.len() { return 0.0f32; }
-                raw[start..end].iter().map(|s| s.abs()).fold(0.0f32, f32::max)
+                if start >= raw.len() {
+                    return 0.0f32;
+                }
+                raw[start..end]
+                    .iter()
+                    .map(|s| s.abs())
+                    .fold(0.0f32, f32::max)
             })
             .collect();
 
         Ok((envelope, duration_s))
-    }).await;
+    })
+    .await;
 
     match result {
-        Ok(Ok((samples, duration_s))) => (StatusCode::OK, Json(serde_json::json!({
-            "samples": samples,
-            "duration_s": duration_s,
-        }))).into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Ok((samples, duration_s))) => (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "samples": samples,
+                "duration_s": duration_s,
+            })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6896,12 +8163,16 @@ struct ProcessBody {
     output_path: Option<String>,
 }
 
-async fn audio_process_handler(
-    Json(body): Json<ProcessBody>,
-) -> impl IntoResponse {
+async fn audio_process_handler(Json(body): Json<ProcessBody>) -> impl IntoResponse {
     let path = match resolve_workspace_path(&body.path) {
         Ok(p) => p.to_string_lossy().into_owned(),
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
     };
     let ops = body.ops.clone();
 
@@ -6911,26 +8182,43 @@ async fn audio_process_handler(
         None => {
             let p = std::path::Path::new(&path);
             let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("track");
-            let ext  = p.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
-            let dir  = p.parent().and_then(|d| d.to_str()).unwrap_or(".");
+            let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
+            let dir = p.parent().and_then(|d| d.to_str()).unwrap_or(".");
             format!("{dir}/{stem}_edit.{ext}")
         }
     };
     // Confine the write target to the workspace (it may not exist yet).
     let output_path = match resolve_workspace_write_path(&output_req) {
         Ok(p) => p.to_string_lossy().into_owned(),
-        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
     };
 
     let out = output_path.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        apply_audio_ops(&path, &ops, &output_path)
-    }).await;
+    let result =
+        tokio::task::spawn_blocking(move || apply_audio_ops(&path, &ops, &output_path)).await;
 
     match result {
-        Ok(Ok(())) => (StatusCode::OK, Json(serde_json::json!({ "output_path": out }))).into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Ok(())) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "output_path": out })),
+        )
+            .into_response(),
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -6938,23 +8226,25 @@ async fn audio_process_handler(
 fn apply_audio_ops(path: &str, ops: &[serde_json::Value], out: &str) -> Result<(), String> {
     let mut af_filters: Vec<String> = Vec::new();
     let mut start_s: Option<f64> = None;
-    let mut end_s: Option<f64>   = None;
+    let mut end_s: Option<f64> = None;
 
     for op in ops {
         match op["type"].as_str().unwrap_or("") {
             "trim" => {
                 start_s = op["start_s"].as_f64();
-                end_s   = op["end_s"].as_f64();
+                end_s = op["end_s"].as_f64();
             }
             "normalize" => {
                 let target = op["target_lufs"].as_f64().unwrap_or(-14.0);
-                let tp     = op["true_peak"].as_f64().unwrap_or(-2.0);
+                let tp = op["true_peak"].as_f64().unwrap_or(-2.0);
                 af_filters.push(format!("loudnorm=I={target}:TP={tp}:LRA=11"));
             }
             "peak_limit" => {
                 let limit_db = op["limit_db"].as_f64().unwrap_or(-1.0);
-                let linear   = 10f64.powf(limit_db / 20.0);
-                af_filters.push(format!("alimiter=limit={linear:.4}:level_in=1:level_out=1:attack=5:release=50:asc=1"));
+                let linear = 10f64.powf(limit_db / 20.0);
+                af_filters.push(format!(
+                    "alimiter=limit={linear:.4}:level_in=1:level_out=1:attack=5:release=50:asc=1"
+                ));
             }
             "trim_silence" => {
                 let thresh = op["threshold_db"].as_f64().unwrap_or(-50.0);
@@ -6986,8 +8276,12 @@ fn apply_audio_ops(path: &str, ops: &[serde_json::Value], out: &str) -> Result<(
 
     // Build ffmpeg args
     let mut args: Vec<String> = vec!["-y".into(), "-i".into(), path.to_string()];
-    if let Some(s) = start_s { args.extend(["-ss".into(), format!("{s:.3}")]); }
-    if let Some(e) = end_s   { args.extend(["-to".into(), format!("{e:.3}")]); }
+    if let Some(s) = start_s {
+        args.extend(["-ss".into(), format!("{s:.3}")]);
+    }
+    if let Some(e) = end_s {
+        args.extend(["-to".into(), format!("{e:.3}")]);
+    }
     if !af_filters.is_empty() {
         args.extend(["-af".into(), af_filters.join(",")]);
     }
@@ -7016,43 +8310,84 @@ fn apply_audio_ops(path: &str, ops: &[serde_json::Value], out: &str) -> Result<(
 fn audio_analyze_inner_gw(path: &str) -> Result<serde_json::Value, String> {
     // ffprobe
     let probe = std::process::Command::new("ffprobe")
-        .args(["-v", "quiet", "-print_format", "json", "-show_streams", "-show_format", path])
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_streams",
+            "-show_format",
+            path,
+        ])
         .output()
         .map_err(|e| e.to_string())?;
-    let info: serde_json::Value = serde_json::from_slice(&probe.stdout)
-        .map_err(|e| e.to_string())?;
+    let info: serde_json::Value =
+        serde_json::from_slice(&probe.stdout).map_err(|e| e.to_string())?;
 
-    let format = info["format"]["format_name"].as_str().unwrap_or("").split(',').next().unwrap_or("").to_string();
-    let duration_s: f64 = info["format"]["duration"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(0.0);
-    let bit_rate: u64 = info["format"]["bit_rate"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(0);
+    let format = info["format"]["format_name"]
+        .as_str()
+        .unwrap_or("")
+        .split(',')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let duration_s: f64 = info["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+    let bit_rate: u64 = info["format"]["bit_rate"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let stream0 = &info["streams"][0];
-    let sample_rate: u32 = stream0["sample_rate"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(0);
+    let sample_rate: u32 = stream0["sample_rate"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     let channels: u32 = stream0["channels"].as_u64().unwrap_or(0) as u32;
 
     // loudnorm
     let ln_out = std::process::Command::new("ffmpeg")
-        .args(["-i", path, "-af", "loudnorm=print_format=json", "-f", "null", "-"])
-        .output().map_err(|e| e.to_string())?;
+        .args([
+            "-i",
+            path,
+            "-af",
+            "loudnorm=print_format=json",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
     let ln_stderr = String::from_utf8_lossy(&ln_out.stderr).to_string();
     let ln = gw_extract_json(&ln_stderr).unwrap_or_default();
-    let lufs_integrated: f64 = ln["input_i"].as_str()
-        .and_then(|s| s.parse().ok()).unwrap_or(-99.0);
+    let lufs_integrated: f64 = ln["input_i"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(-99.0);
 
     // volumedetect
     let vd_out = std::process::Command::new("ffmpeg")
         .args(["-i", path, "-af", "volumedetect", "-f", "null", "-"])
-        .output().map_err(|e| e.to_string())?;
+        .output()
+        .map_err(|e| e.to_string())?;
     let vd_stderr = String::from_utf8_lossy(&vd_out.stderr).to_string();
     let peak_db = gw_parse_af_val(&vd_stderr, "max_volume").unwrap_or(-99.0);
-    let rms_db  = gw_parse_af_val(&vd_stderr, "mean_volume").unwrap_or(-99.0);
+    let rms_db = gw_parse_af_val(&vd_stderr, "mean_volume").unwrap_or(-99.0);
 
     // silencedetect
     let sd_out = std::process::Command::new("ffmpeg")
-        .args(["-i", path, "-af", "silencedetect=noise=-50dB:d=0.5", "-f", "null", "-"])
-        .output().map_err(|e| e.to_string())?;
+        .args([
+            "-i",
+            path,
+            "-af",
+            "silencedetect=noise=-50dB:d=0.5",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
     let sd_stderr = String::from_utf8_lossy(&sd_out.stderr).to_string();
     let (silence_start_s, silence_end_s) = gw_parse_silence(&sd_stderr, duration_s);
 
@@ -7079,19 +8414,31 @@ fn gw_extract_json(text: &str) -> Option<serde_json::Value> {
     for (i, c) in text[start..].char_indices() {
         match c {
             '{' => depth += 1,
-            '}' => { depth -= 1; if depth == 0 { end = start + i + 1; break; } }
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    end = start + i + 1;
+                    break;
+                }
+            }
             _ => {}
         }
     }
-    if depth != 0 { return None; }
+    if depth != 0 {
+        return None;
+    }
     serde_json::from_str(&text[start..end]).ok()
 }
 
 fn gw_parse_af_val(text: &str, key: &str) -> Option<f64> {
     text.lines()
-        .find(|l| l.contains(key))?.split_once(':')?.1
-        .split_whitespace().next()?
-        .parse().ok()
+        .find(|l| l.contains(key))?
+        .split_once(':')?
+        .1
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn gw_parse_silence(text: &str, duration_s: f64) -> (f64, f64) {
@@ -7099,22 +8446,30 @@ fn gw_parse_silence(text: &str, duration_s: f64) -> (f64, f64) {
     let mut last_start: Option<f64> = None;
     for line in text.lines() {
         if line.contains("silence_start:") {
-            if let Some(v) = line.split("silence_start:").nth(1)
+            if let Some(v) = line
+                .split("silence_start:")
+                .nth(1)
                 .and_then(|s| s.split_whitespace().next())
-                .and_then(|s| s.parse().ok()) {
+                .and_then(|s| s.parse().ok())
+            {
                 last_start = Some(v);
             }
         }
         if line.contains("silence_end:") {
-            if let Some(v) = line.split("silence_end:").nth(1)
+            if let Some(v) = line
+                .split("silence_end:")
+                .nth(1)
                 .and_then(|s| s.split_whitespace().next())
-                .and_then(|s| s.parse().ok()) {
-                if first_end.is_none() { first_end = Some(v); }
+                .and_then(|s| s.parse().ok())
+            {
+                if first_end.is_none() {
+                    first_end = Some(v);
+                }
             }
         }
     }
     let silence_start_s = first_end.unwrap_or(0.0);
-    let silence_end_s   = last_start.map(|s| (duration_s - s).max(0.0)).unwrap_or(0.0);
+    let silence_end_s = last_start.map(|s| (duration_s - s).max(0.0)).unwrap_or(0.0);
     (silence_start_s, silence_end_s)
 }
 
@@ -7181,8 +8536,8 @@ mod auth_tests {
     fn percent_encoded_query_token_decodes() {
         // A token containing reserved chars arrives percent-encoded in ?token=.
         let expected = "a b+c/d";
-        let encoded  = "a%20b%2Bc%2Fd";
-        let decoded  = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+        let encoded = "a%20b%2Bc%2Fd";
+        let decoded = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
         assert!(tokens_match(&decoded, expected));
     }
 
@@ -7192,12 +8547,12 @@ mod auth_tests {
         assert!(valid_exo_label("APEX-mystick"));
         assert!(valid_exo_label("APEX-work_2024.1"));
         // Reject: wrong prefix, path-escape, separators, too short/long, bad chars.
-        assert!(!valid_exo_label("mystick"));        // no APEX- prefix
-        assert!(!valid_exo_label("APEX-"));          // empty name
-        assert!(!valid_exo_label("APEX-a/b"));       // path separator
-        assert!(!valid_exo_label("APEX-../etc"));    // traversal
-        assert!(!valid_exo_label("APEX-a b"));       // space
-        assert!(!valid_exo_label("APEX-$(x)"));      // shell-ish chars
+        assert!(!valid_exo_label("mystick")); // no APEX- prefix
+        assert!(!valid_exo_label("APEX-")); // empty name
+        assert!(!valid_exo_label("APEX-a/b")); // path separator
+        assert!(!valid_exo_label("APEX-../etc")); // traversal
+        assert!(!valid_exo_label("APEX-a b")); // space
+        assert!(!valid_exo_label("APEX-$(x)")); // shell-ish chars
         assert!(!valid_exo_label(&format!("APEX-{}", "x".repeat(70)))); // too long
     }
 
@@ -7240,30 +8595,34 @@ mod auth_tests {
         // FORMAT: any wipeable USB device — the exFAT stick, the ext4 spare, the unmounted
         // APEX stick, AND the blank disk — but NEVER the system disk or the ACTIVE media mount.
         let fmt = parse_prep_candidates(&lsblk, media, "format");
-        let devs: std::collections::HashSet<&str> = fmt.iter().map(|c| c["dev"].as_str().unwrap()).collect();
+        let devs: std::collections::HashSet<&str> =
+            fmt.iter().map(|c| c["dev"].as_str().unwrap()).collect();
         assert_eq!(devs.len(), 4, "format got {fmt:?}");
-        assert!(devs.contains("/dev/sdb1"));   // exfat
-        assert!(devs.contains("/dev/sdc1"));   // ext4 spare — wipeable
-        assert!(devs.contains("/dev/sde1"));   // unmounted old APEX stick — wipeable
-        assert!(devs.contains("/dev/sdf"));    // blank disk — wipeable (offered as the whole disk)
+        assert!(devs.contains("/dev/sdb1")); // exfat
+        assert!(devs.contains("/dev/sdc1")); // ext4 spare — wipeable
+        assert!(devs.contains("/dev/sde1")); // unmounted old APEX stick — wipeable
+        assert!(devs.contains("/dev/sdf")); // blank disk — wipeable (offered as the whole disk)
         assert!(!devs.contains("/dev/nvme0n1p2")); // system disk — never
-        assert!(!devs.contains("/dev/sdd1"));      // active media mount — never
-        assert_eq!(fmt.iter().find(|c| c["dev"] == "/dev/sdf").unwrap()["blank"], true);
+        assert!(!devs.contains("/dev/sdd1")); // active media mount — never
+        assert_eq!(
+            fmt.iter().find(|c| c["dev"] == "/dev/sdf").unwrap()["blank"],
+            true
+        );
     }
 
     #[test]
     fn safe_component_validation() {
         // Accept: a normal single basename for a rename / new folder.
         assert!(safe_component("notes"));
-        assert!(safe_component("my file.txt"));   // spaces are fine in a name
-        assert!(safe_component(".hidden"));        // leading dot is a valid name
-        // Reject: empty, traversal tokens, separators, NUL.
+        assert!(safe_component("my file.txt")); // spaces are fine in a name
+        assert!(safe_component(".hidden")); // leading dot is a valid name
+                                            // Reject: empty, traversal tokens, separators, NUL.
         assert!(!safe_component(""));
         assert!(!safe_component("."));
         assert!(!safe_component(".."));
-        assert!(!safe_component("a/b"));           // path separator escapes the dir
-        assert!(!safe_component("../etc"));         // traversal
-        assert!(!safe_component("a\0b"));           // NUL byte
+        assert!(!safe_component("a/b")); // path separator escapes the dir
+        assert!(!safe_component("../etc")); // traversal
+        assert!(!safe_component("a\0b")); // NUL byte
     }
 }
 
@@ -7273,32 +8632,90 @@ mod ws_filter_tests {
 
     #[test]
     fn conversation_stream_events_are_session_scoped() {
-        assert_eq!(event_session(&Event::AgentText { session: SessionId(42), delta: "hi".into() }), Some(SessionId(42)));
-        assert_eq!(event_session(&Event::AgentThinking { session: SessionId(42), delta: "…".into() }), Some(SessionId(42)));
-        assert_eq!(event_session(&Event::TurnComplete { session: SessionId(7) }), Some(SessionId(7)));
-        assert_eq!(event_session(&Event::UserCancel { session: SessionId(7) }), Some(SessionId(7)));
+        assert_eq!(
+            event_session(&Event::AgentText {
+                session: SessionId(42),
+                delta: "hi".into()
+            }),
+            Some(SessionId(42))
+        );
+        assert_eq!(
+            event_session(&Event::AgentThinking {
+                session: SessionId(42),
+                delta: "…".into()
+            }),
+            Some(SessionId(42))
+        );
+        assert_eq!(
+            event_session(&Event::TurnComplete {
+                session: SessionId(7)
+            }),
+            Some(SessionId(7))
+        );
+        assert_eq!(
+            event_session(&Event::UserCancel {
+                session: SessionId(7)
+            }),
+            Some(SessionId(7))
+        );
         // Sub-agent events route to the PARENT session's client.
         assert_eq!(
-            event_session(&Event::SubAgentStarted { parent: SessionId(3), child: SessionId(9000), prompt: "x".into() }),
+            event_session(&Event::SubAgentStarted {
+                parent: SessionId(3),
+                child: SessionId(9000),
+                prompt: "x".into()
+            }),
             Some(SessionId(3))
         );
         // Error scopes to its session, or is global when session-less.
-        assert_eq!(event_session(&Event::Error { session: Some(SessionId(5)), message: "boom".into() }), Some(SessionId(5)));
-        assert_eq!(event_session(&Event::Error { session: None, message: "global".into() }), None);
+        assert_eq!(
+            event_session(&Event::Error {
+                session: Some(SessionId(5)),
+                message: "boom".into()
+            }),
+            Some(SessionId(5))
+        );
+        assert_eq!(
+            event_session(&Event::Error {
+                session: None,
+                message: "global".into()
+            }),
+            None
+        );
     }
 
     #[test]
     fn global_status_events_go_to_all_clients() {
         // No session field → None → forwarded to every socket (unchanged behaviour),
         // so no status event is ever hidden by the per-session filter.
-        assert_eq!(event_session(&Event::PeerLost { node_id: "n1".into() }), None);
-        assert_eq!(event_session(&Event::PeerSeen { node_id: "n1".into(), ip: "10.0.0.2".into() }), None);
-        assert_eq!(event_session(&Event::VastTunnelLost { instance_id: "i1".into() }), None);
+        assert_eq!(
+            event_session(&Event::PeerLost {
+                node_id: "n1".into()
+            }),
+            None
+        );
+        assert_eq!(
+            event_session(&Event::PeerSeen {
+                node_id: "n1".into(),
+                ip: "10.0.0.2".into()
+            }),
+            None
+        );
+        assert_eq!(
+            event_session(&Event::VastTunnelLost {
+                instance_id: "i1".into()
+            }),
+            None
+        );
         // A mesh a2a notification is GLOBAL despite carrying a `session` field — the
         // session there is informational (where it landed), not a delivery scope, so
         // a user watching any session sees that mesh traffic arrived.
         assert_eq!(
-            event_session(&Event::MeshMessage { from_node: "ApexOS-RS".into(), session: SessionId(23), preview: "hi".into() }),
+            event_session(&Event::MeshMessage {
+                from_node: "ApexOS-RS".into(),
+                session: SessionId(23),
+                preview: "hi".into()
+            }),
             None
         );
     }
@@ -7307,16 +8724,34 @@ mod ws_filter_tests {
     fn session_markdown_renders_roles_tools_and_skips_thinking() {
         use apexos_core::{ContentBlock, Message};
         let lines = [
-            Message::User { content: vec![ContentBlock::Text { text: "hello there".into() }] },
-            Message::Assistant { content: vec![
-                ContentBlock::Thinking { thinking: "secret".into(), signature: "s".into() },
-                ContentBlock::ToolUse { id: "t1".into(), name: "read_file".into(),
-                    input: serde_json::json!({"path": "x.rs"}) },
-            ] },
-            Message::User { content: vec![ContentBlock::ToolResult {
-                tool_use_id: "t1".into(), content: serde_json::json!("file body"), is_error: false }] },
+            Message::User {
+                content: vec![ContentBlock::Text {
+                    text: "hello there".into(),
+                }],
+            },
+            Message::Assistant {
+                content: vec![
+                    ContentBlock::Thinking {
+                        thinking: "secret".into(),
+                        signature: "s".into(),
+                    },
+                    ContentBlock::ToolUse {
+                        id: "t1".into(),
+                        name: "read_file".into(),
+                        input: serde_json::json!({"path": "x.rs"}),
+                    },
+                ],
+            },
+            Message::User {
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "t1".into(),
+                    content: serde_json::json!("file body"),
+                    is_error: false,
+                }],
+            },
         ];
-        let jsonl: String = lines.iter()
+        let jsonl: String = lines
+            .iter()
             .map(|m| serde_json::to_string(m).unwrap())
             .collect::<Vec<_>>()
             .join("\n");
@@ -7332,7 +8767,10 @@ mod ws_filter_tests {
     #[test]
     fn mesh_dest_rejects_traversal_and_absolute() {
         assert!(confine_mesh_dest("../etc/passwd").is_err(), "reject ..");
-        assert!(confine_mesh_dest("a/../../b").is_err(), "reject .. mid-path");
+        assert!(
+            confine_mesh_dest("a/../../b").is_err(),
+            "reject .. mid-path"
+        );
         assert!(confine_mesh_dest("/etc/passwd").is_err(), "reject absolute");
         assert!(confine_mesh_dest("").is_err(), "reject empty");
         // A plain relative dest reaches the canonicalize step (workspace-dependent);
@@ -7343,9 +8781,16 @@ mod ws_filter_tests {
     fn compact_json_truncates_and_flattens() {
         let long = serde_json::Value::String("x".repeat(500));
         let out = compact_json(&long);
-        assert!(out.chars().count() <= 201, "truncated to ~200 chars + ellipsis");
+        assert!(
+            out.chars().count() <= 201,
+            "truncated to ~200 chars + ellipsis"
+        );
         assert!(out.ends_with('…'));
-        assert_eq!(compact_json(&serde_json::json!("a\nb")), "a b", "newlines flattened");
+        assert_eq!(
+            compact_json(&serde_json::json!("a\nb")),
+            "a b",
+            "newlines flattened"
+        );
     }
 
     #[test]
@@ -7357,7 +8802,11 @@ mod ws_filter_tests {
         let (a1, fresh1) = mesh_session_alloc(&mut map, &counter, "ApexOS-RS");
         assert_eq!((a1, fresh1), (SessionId(23), true));
         let (a2, fresh2) = mesh_session_alloc(&mut map, &counter, "ApexOS-RS");
-        assert_eq!((a2, fresh2), (SessionId(23), false), "same peer → same session, no re-alloc");
+        assert_eq!(
+            (a2, fresh2),
+            (SessionId(23), false),
+            "same peer → same session, no re-alloc"
+        );
 
         // A different peer gets its own distinct id from the same counter.
         let (b1, freshb) = mesh_session_alloc(&mut map, &counter, "apex3-radxa");
@@ -7375,10 +8824,19 @@ mod ws_filter_tests {
         // Import + a re-send caught by origin dedup + a recall answered with 3 hits.
         fed_stats_bump(&mut map, "ApexOS-2", 100, |s| s.memories_received += 1);
         fed_stats_bump(&mut map, "ApexOS-2", 160, |s| s.duplicates += 1);
-        fed_stats_bump(&mut map, "ApexOS-2", 200, |s| { s.recall_served += 1; s.recall_hits += 3; });
+        fed_stats_bump(&mut map, "ApexOS-2", 200, |s| {
+            s.recall_served += 1;
+            s.recall_hits += 3;
+        });
         let e = &map["ApexOS-2"];
         assert_eq!(
-            (e.memories_received, e.duplicates, e.recall_served, e.recall_hits, e.last_ts),
+            (
+                e.memories_received,
+                e.duplicates,
+                e.recall_served,
+                e.recall_hits,
+                e.last_ts
+            ),
             (1, 1, 1, 3, 200),
             "counters accumulate independently; last_ts follows the latest touch"
         );
@@ -7402,7 +8860,10 @@ mod ws_filter_tests {
         mesh_unread_bump(&mut map, 23, "ApexOS-RS", "hi", 100);
         mesh_unread_bump(&mut map, 23, "ApexOS-RS", "you there?", 160);
         let e = &map[&23];
-        assert_eq!((e.unread, e.preview.as_str(), e.last_ts), (2, "you there?", 160));
+        assert_eq!(
+            (e.unread, e.preview.as_str(), e.last_ts),
+            (2, "you there?", 160)
+        );
         assert_eq!(e.node_id, "ApexOS-RS");
 
         // A different thread is independent.
@@ -7501,8 +8962,12 @@ mod pin_lockout_tests {
         assert!(remaining > 0 && remaining <= PIN_LOCKOUT_SECS);
 
         // Still locked just before expiry; clear after it.
-        assert!(l.locked_for(now + Duration::from_secs(PIN_LOCKOUT_SECS - 1)).is_some());
-        assert!(l.locked_for(now + Duration::from_secs(PIN_LOCKOUT_SECS + 1)).is_none());
+        assert!(l
+            .locked_for(now + Duration::from_secs(PIN_LOCKOUT_SECS - 1))
+            .is_some());
+        assert!(l
+            .locked_for(now + Duration::from_secs(PIN_LOCKOUT_SECS + 1))
+            .is_none());
 
         // A success clears state entirely.
         l.record(true, now);
@@ -7514,7 +8979,9 @@ mod pin_lockout_tests {
     fn success_keeps_it_unlocked() {
         let now = Instant::now();
         let mut l = PinLockout::default();
-        for _ in 0..10 { l.record(true, now); }
+        for _ in 0..10 {
+            l.record(true, now);
+        }
         assert!(l.locked_for(now).is_none());
     }
 }

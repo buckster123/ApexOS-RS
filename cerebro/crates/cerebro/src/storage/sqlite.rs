@@ -1,4 +1,8 @@
-use std::{collections::HashMap, path::Path, sync::{Arc, OnceLock}};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -38,22 +42,27 @@ fn register_sqlite_vec() -> bool {
 /// SQLite backend — single source of truth for all persistent state.
 /// Graph and vector index are derived from this; never written independently.
 pub struct SqliteStore {
-    conn:              Arc<Mutex<Connection>>,
+    conn: Arc<Mutex<Connection>>,
     /// True when sqlite-vec was successfully registered and the vec0 table exists.
     pub vec_available: bool,
 }
 
 /// Filters for `list_memories_scoped`.
 pub struct ListFilter {
-    pub memory_type:     Option<crate::types::MemoryType>,
-    pub limit:           usize,
-    pub offset:          usize,
+    pub memory_type: Option<crate::types::MemoryType>,
+    pub limit: usize,
+    pub offset: usize,
     pub include_deleted: bool,
 }
 
 impl Default for ListFilter {
     fn default() -> Self {
-        Self { memory_type: None, limit: 50, offset: 0, include_deleted: false }
+        Self {
+            memory_type: None,
+            limit: 50,
+            offset: 0,
+            include_deleted: false,
+        }
     }
 }
 
@@ -78,93 +87,92 @@ fn str_to_enum<T: DeserializeOwned>(s: &str) -> Result<T> {
 // ---------------------------------------------------------------------------
 
 struct RawMemoryRow {
-    id:                    String,
-    content:               String,
-    memory_type_str:       String,
-    layer_str:             String,
-    salience:              f32,
-    tags_json:             String,
-    agent_id:              Option<String>,
-    visibility_str:        String,
-    thread_id:             Option<String>,
+    id: String,
+    content: String,
+    memory_type_str: String,
+    layer_str: String,
+    salience: f32,
+    tags_json: String,
+    agent_id: Option<String>,
+    visibility_str: String,
+    thread_id: Option<String>,
     emotional_valence_str: Option<String>,
-    emotional_intensity:   f32,
-    created_at_str:        String,
-    updated_at_str:        String,
-    access_count:          i64,
-    access_times_json:     String,
-    fsrs_stability:        f32,
-    fsrs_difficulty:       f32,
-    fsrs_last_review_str:  Option<String>,
-    metadata_json:         String,
+    emotional_intensity: f32,
+    created_at_str: String,
+    updated_at_str: String,
+    access_count: i64,
+    access_times_json: String,
+    fsrs_stability: f32,
+    fsrs_difficulty: f32,
+    fsrs_last_review_str: Option<String>,
+    metadata_json: String,
 }
 
 fn row_to_raw(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawMemoryRow> {
     Ok(RawMemoryRow {
-        id:                    row.get(0)?,
-        content:               row.get(1)?,
-        memory_type_str:       row.get(2)?,
-        layer_str:             row.get(3)?,
-        salience:             (row.get::<_, f64>(4)? as f32),
-        tags_json:             row.get(5)?,
-        agent_id:              row.get(6)?,
-        visibility_str:        row.get(7)?,
-        thread_id:             row.get(8)?,
+        id: row.get(0)?,
+        content: row.get(1)?,
+        memory_type_str: row.get(2)?,
+        layer_str: row.get(3)?,
+        salience: (row.get::<_, f64>(4)? as f32),
+        tags_json: row.get(5)?,
+        agent_id: row.get(6)?,
+        visibility_str: row.get(7)?,
+        thread_id: row.get(8)?,
         emotional_valence_str: row.get(9)?,
-        emotional_intensity:  (row.get::<_, f64>(10)? as f32),
-        created_at_str:        row.get(11)?,
-        updated_at_str:        row.get(12)?,
-        access_count:          row.get(13)?,
-        access_times_json:     row.get(14)?,
-        fsrs_stability:       (row.get::<_, f64>(15)? as f32),
-        fsrs_difficulty:      (row.get::<_, f64>(16)? as f32),
-        fsrs_last_review_str:  row.get(17)?,
-        metadata_json:         row.get(18)?,
+        emotional_intensity: (row.get::<_, f64>(10)? as f32),
+        created_at_str: row.get(11)?,
+        updated_at_str: row.get(12)?,
+        access_count: row.get(13)?,
+        access_times_json: row.get(14)?,
+        fsrs_stability: (row.get::<_, f64>(15)? as f32),
+        fsrs_difficulty: (row.get::<_, f64>(16)? as f32),
+        fsrs_last_review_str: row.get(17)?,
+        metadata_json: row.get(18)?,
     })
 }
 
 impl RawMemoryRow {
     fn into_memory_node(self) -> Result<MemoryNode> {
         Ok(MemoryNode {
-            id:                  MemoryId(self.id),
-            content:             self.content,
-            memory_type:         str_to_enum(&self.memory_type_str)?,
-            layer:               str_to_enum(&self.layer_str)?,
-            salience:            self.salience,
-            tags:                serde_json::from_str(&self.tags_json)?,
-            agent_id:            self.agent_id.map(AgentId),
-            visibility:          str_to_enum(&self.visibility_str)?,
-            thread_id:           self.thread_id,
-            emotional_valence:   self.emotional_valence_str
-                                     .as_deref()
-                                     .map(str_to_enum)
-                                     .transpose()?,
+            id: MemoryId(self.id),
+            content: self.content,
+            memory_type: str_to_enum(&self.memory_type_str)?,
+            layer: str_to_enum(&self.layer_str)?,
+            salience: self.salience,
+            tags: serde_json::from_str(&self.tags_json)?,
+            agent_id: self.agent_id.map(AgentId),
+            visibility: str_to_enum(&self.visibility_str)?,
+            thread_id: self.thread_id,
+            emotional_valence: self
+                .emotional_valence_str
+                .as_deref()
+                .map(str_to_enum)
+                .transpose()?,
             emotional_intensity: self.emotional_intensity,
-            created_at:  DateTime::parse_from_rfc3339(&self.created_at_str)?.with_timezone(&Utc),
-            updated_at:  DateTime::parse_from_rfc3339(&self.updated_at_str)?.with_timezone(&Utc),
-            access_count:        self.access_count as u32,
-            access_times:        serde_json::from_str(&self.access_times_json)?,
-            strength:            StrengthState {
-                stability:   self.fsrs_stability,
-                difficulty:  self.fsrs_difficulty,
-                last_review: self.fsrs_last_review_str
-                                 .as_deref()
-                                 .map(|s| {
-                                     DateTime::parse_from_rfc3339(s)
-                                         .map(|dt| dt.with_timezone(&Utc))
-                                 })
-                                 .transpose()?,
+            created_at: DateTime::parse_from_rfc3339(&self.created_at_str)?.with_timezone(&Utc),
+            updated_at: DateTime::parse_from_rfc3339(&self.updated_at_str)?.with_timezone(&Utc),
+            access_count: self.access_count as u32,
+            access_times: serde_json::from_str(&self.access_times_json)?,
+            strength: StrengthState {
+                stability: self.fsrs_stability,
+                difficulty: self.fsrs_difficulty,
+                last_review: self
+                    .fsrs_last_review_str
+                    .as_deref()
+                    .map(|s| DateTime::parse_from_rfc3339(s).map(|dt| dt.with_timezone(&Utc)))
+                    .transpose()?,
             },
-            metadata:            serde_json::from_str(&self.metadata_json)?,
+            metadata: serde_json::from_str(&self.metadata_json)?,
         })
     }
 }
 
 struct RawLinkRow {
-    source_id:      String,
-    target_id:      String,
-    link_type_str:  String,
-    weight:         f32,
+    source_id: String,
+    target_id: String,
+    link_type_str: String,
+    weight: f32,
     created_at_str: String,
     last_traversed: Option<String>,
     traversal_count: i64,
@@ -172,10 +180,10 @@ struct RawLinkRow {
 
 fn row_to_raw_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawLinkRow> {
     Ok(RawLinkRow {
-        source_id:      row.get(0)?,
-        target_id:      row.get(1)?,
-        link_type_str:  row.get(2)?,
-        weight:        (row.get::<_, f64>(3)? as f32),
+        source_id: row.get(0)?,
+        target_id: row.get(1)?,
+        link_type_str: row.get(2)?,
+        weight: (row.get::<_, f64>(3)? as f32),
         created_at_str: row.get(4)?,
         last_traversed: row.get(5)?,
         traversal_count: row.get(6)?,
@@ -186,7 +194,8 @@ impl RawLinkRow {
     fn into_link(self) -> Result<AssociativeLink> {
         let link_type: LinkType = str_to_enum(&self.link_type_str)?;
         let created_at = DateTime::parse_from_rfc3339(&self.created_at_str)?.with_timezone(&Utc);
-        let last_traversed = self.last_traversed
+        let last_traversed = self
+            .last_traversed
             .as_deref()
             .map(|s| DateTime::parse_from_rfc3339(s).map(|dt| dt.with_timezone(&Utc)))
             .transpose()?;
@@ -196,7 +205,7 @@ impl RawLinkRow {
             link_type,
             self.weight,
         );
-        link.created_at     = created_at;
+        link.created_at = created_at;
         link.last_traversed = last_traversed;
         link.traversal_count = self.traversal_count as u32;
         Ok(link)
@@ -204,8 +213,7 @@ impl RawLinkRow {
 }
 
 // Column order used in all memory SELECT queries
-const SELECT_COLS: &str =
-    "id, content, memory_type, layer, salience, tags, agent_id, visibility, \
+const SELECT_COLS: &str = "id, content, memory_type, layer, salience, tags, agent_id, visibility, \
      thread_id, emotional_valence, emotional_intensity, created_at, updated_at, \
      access_count, access_times, fsrs_stability, fsrs_difficulty, fsrs_last_review, metadata";
 
@@ -257,7 +265,9 @@ fn repair_ghost_fk_memory_versions(conn: &Connection) -> Result<()> {
     // Restore FK enforcement even when the rebuild failed mid-batch.
     let _ = conn.execute_batch("PRAGMA foreign_keys=ON;");
     repair?;
-    tracing::info!("repaired memory_versions ghost FK (Python-migration residue → REFERENCES memories)");
+    tracing::info!(
+        "repaired memory_versions ghost FK (Python-migration residue → REFERENCES memories)"
+    );
     Ok(())
 }
 
@@ -266,27 +276,36 @@ fn repair_ghost_fk_memory_versions(conn: &Connection) -> Result<()> {
 /// no-ops (schema_version 100 marks completion).
 fn migrate_from_python(conn: &mut Connection) -> Result<()> {
     // Is this a Python-schema DB?
-    let has_py: bool = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='memory_nodes'",
-        [],
-        |r| r.get::<_, i64>(0),
-    ).unwrap_or(0) > 0;
+    let has_py: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='memory_nodes'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
     if !has_py {
         return Ok(());
     }
 
     // Already migrated?
-    let sv_exists: bool = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_version'",
-        [],
-        |r| r.get::<_, i64>(0),
-    ).unwrap_or(0) > 0;
-    if sv_exists {
-        let done: bool = conn.query_row(
-            "SELECT COUNT(*) FROM schema_version WHERE version=100",
+    let sv_exists: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_version'",
             [],
             |r| r.get::<_, i64>(0),
-        ).unwrap_or(0) > 0;
+        )
+        .unwrap_or(0)
+        > 0;
+    if sv_exists {
+        let done: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_version WHERE version=100",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            > 0;
         if done {
             // One-time reap of the migration's leftovers: the Python originals
             // (memory_nodes/associative_links) and the _py_* renames are kept
@@ -321,7 +340,9 @@ fn migrate_from_python(conn: &mut Connection) -> Result<()> {
         }
     }
 
-    tracing::info!("Python CerebroCortex schema detected — running one-time migration to Rust schema");
+    tracing::info!(
+        "Python CerebroCortex schema detected — running one-time migration to Rust schema"
+    );
 
     // Disable FK enforcement for the duration: we rename parent tables before
     // recreating them, which would otherwise violate FK constraints.
@@ -337,9 +358,8 @@ fn migrate_from_python(conn: &mut Connection) -> Result<()> {
 
     // Rebuild FTS5 from the freshly-populated memories table.
     // (Triggers also fired row-by-row during INSERT — rebuild is idempotent.)
-    if let Err(e) = conn.execute_batch(
-        "INSERT INTO memories_fts(memories_fts) VALUES('rebuild');"
-    ) {
+    if let Err(e) = conn.execute_batch("INSERT INTO memories_fts(memories_fts) VALUES('rebuild');")
+    {
         tracing::warn!("FTS5 rebuild after migration failed (non-fatal): {e}");
     }
 
@@ -579,7 +599,10 @@ impl SqliteStore {
                 node.agent_id.as_ref().map(|a| &a.0),
                 enum_to_str(&node.visibility)?,
                 node.thread_id,
-                node.emotional_valence.as_ref().map(enum_to_str).transpose()?,
+                node.emotional_valence
+                    .as_ref()
+                    .map(enum_to_str)
+                    .transpose()?,
                 node.emotional_intensity as f64,
                 node.created_at.to_rfc3339(),
                 node.updated_at.to_rfc3339(),
@@ -594,7 +617,11 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub async fn get_memory(&self, id: &MemoryId, scope: &VisibilityScope) -> Result<Option<MemoryNode>> {
+    pub async fn get_memory(
+        &self,
+        id: &MemoryId,
+        scope: &VisibilityScope,
+    ) -> Result<Option<MemoryNode>> {
         let conn = self.conn.lock().await;
         let (scope_sql, scope_params) = scope.sql_filter();
         let sql = format!(
@@ -661,7 +688,8 @@ impl SqliteStore {
         let n: i64 = conn.query_row(
             "SELECT COUNT(*) FROM memories \
              WHERE embedding IS NOT NULL AND deleted_at IS NULL",
-            [], |r| r.get(0),
+            [],
+            |r| r.get(0),
         )?;
         Ok(n as usize)
     }
@@ -705,9 +733,7 @@ impl SqliteStore {
     /// The cached layout, plus its computed_at stamp (None when empty).
     pub async fn get_layout(&self) -> Result<(Vec<(MemoryId, f32, f32)>, Option<String>)> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT memory_id, x, y, computed_at FROM graph_layout",
-        )?;
+        let mut stmt = conn.prepare("SELECT memory_id, x, y, computed_at FROM graph_layout")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 MemoryId(r.get::<_, String>(0)?),
@@ -753,11 +779,12 @@ impl SqliteStore {
             .map(|t| format!("%\"{}\"%", t.replace(['"', '%', '_'], "")))
             .collect();
         let limit_s = limit.to_string();
-        let params_all: Vec<&dyn rusqlite::ToSql> = std::iter::once(&exclude.0 as &dyn rusqlite::ToSql)
-            .chain(scope_params.iter().map(|s| s as &dyn rusqlite::ToSql))
-            .chain(patterns.iter().map(|s| s as &dyn rusqlite::ToSql))
-            .chain(std::iter::once(&limit_s as &dyn rusqlite::ToSql))
-            .collect();
+        let params_all: Vec<&dyn rusqlite::ToSql> =
+            std::iter::once(&exclude.0 as &dyn rusqlite::ToSql)
+                .chain(scope_params.iter().map(|s| s as &dyn rusqlite::ToSql))
+                .chain(patterns.iter().map(|s| s as &dyn rusqlite::ToSql))
+                .chain(std::iter::once(&limit_s as &dyn rusqlite::ToSql))
+                .collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_all.as_slice(), |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -797,11 +824,12 @@ impl SqliteStore {
             .map(|c| format!("%\"{}\"%", c.replace(['"', '%', '_'], "")))
             .collect();
         let limit_s = limit.to_string();
-        let params_all: Vec<&dyn rusqlite::ToSql> = std::iter::once(&exclude.0 as &dyn rusqlite::ToSql)
-            .chain(scope_params.iter().map(|s| s as &dyn rusqlite::ToSql))
-            .chain(patterns.iter().map(|s| s as &dyn rusqlite::ToSql))
-            .chain(std::iter::once(&limit_s as &dyn rusqlite::ToSql))
-            .collect();
+        let params_all: Vec<&dyn rusqlite::ToSql> =
+            std::iter::once(&exclude.0 as &dyn rusqlite::ToSql)
+                .chain(scope_params.iter().map(|s| s as &dyn rusqlite::ToSql))
+                .chain(patterns.iter().map(|s| s as &dyn rusqlite::ToSql))
+                .chain(std::iter::once(&limit_s as &dyn rusqlite::ToSql))
+                .collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_all.as_slice(), |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -893,7 +921,9 @@ impl SqliteStore {
         );
         let now = Utc::now().to_rfc3339();
         let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&now, &id.0];
-        for s in &scope_params { dp.push(s); }
+        for s in &scope_params {
+            dp.push(s);
+        }
         let changed = conn.execute(&sql, dp.as_slice())?;
         // CB-020: the memories_au trigger now evicts a soft-deleted row from the
         // FTS5 index (it only re-inserts when deleted_at IS NULL), so the keyword
@@ -965,7 +995,10 @@ impl SqliteStore {
                 node.agent_id.as_ref().map(|a| &a.0),
                 enum_to_str(&node.visibility)?,
                 node.thread_id,
-                node.emotional_valence.as_ref().map(enum_to_str).transpose()?,
+                node.emotional_valence
+                    .as_ref()
+                    .map(enum_to_str)
+                    .transpose()?,
                 node.emotional_intensity as f64,
                 Utc::now().to_rfc3339(),
                 node.access_count as i64,
@@ -1010,7 +1043,14 @@ impl SqliteStore {
                 "UPDATE memories SET access_count = ?1, access_times = ?2, \
                  fsrs_stability = ?3, fsrs_difficulty = ?4, fsrs_last_review = ?5 \
                  WHERE id = ?6 AND deleted_at IS NULL",
-                params![*count as i64, times_json, *stability as f64, *difficulty as f64, last_review, id.0],
+                params![
+                    *count as i64,
+                    times_json,
+                    *stability as f64,
+                    *difficulty as f64,
+                    last_review,
+                    id.0
+                ],
             )?;
         }
         tx.commit()?;
@@ -1025,13 +1065,18 @@ impl SqliteStore {
         let conn = self.conn.lock().await;
         let (scope_sql, scope_params) = scope.sql_filter();
 
-        let type_str: Option<String> = filter.memory_type
-            .as_ref()
-            .map(enum_to_str)
-            .transpose()?;
+        let type_str: Option<String> = filter.memory_type.as_ref().map(enum_to_str).transpose()?;
 
-        let deleted_clause = if filter.include_deleted { "" } else { "AND deleted_at IS NULL" };
-        let type_clause    = if type_str.is_some() { "AND memory_type = ?" } else { "" };
+        let deleted_clause = if filter.include_deleted {
+            ""
+        } else {
+            "AND deleted_at IS NULL"
+        };
+        let type_clause = if type_str.is_some() {
+            "AND memory_type = ?"
+        } else {
+            ""
+        };
 
         let sql = format!(
             "SELECT {SELECT_COLS} FROM memories \
@@ -1040,12 +1085,16 @@ impl SqliteStore {
              LIMIT ? OFFSET ?"
         );
 
-        let limit_val  = filter.limit  as i64;
+        let limit_val = filter.limit as i64;
         let offset_val = filter.offset as i64;
 
         let mut dyn_params: Vec<&dyn rusqlite::ToSql> = Vec::new();
-        for s in &scope_params { dyn_params.push(s); }
-        if let Some(ref ts) = type_str { dyn_params.push(ts); }
+        for s in &scope_params {
+            dyn_params.push(s);
+        }
+        if let Some(ref ts) = type_str {
+            dyn_params.push(ts);
+        }
         dyn_params.push(&limit_val);
         dyn_params.push(&offset_val);
 
@@ -1084,16 +1133,24 @@ impl SqliteStore {
         );
         // The exact tag string, quoted as it appears inside the JSON array, with
         // LIKE metacharacters escaped so a tag can't wildcard the match.
-        let patterns: Vec<String> = tags.iter()
+        let patterns: Vec<String> = tags
+            .iter()
             .map(|t| {
-                let escaped = t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+                let escaped = t
+                    .replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_");
                 format!("%\"{escaped}\"%")
             })
             .collect();
         let limit_val = limit as i64;
         let mut dyn_params: Vec<&dyn rusqlite::ToSql> = Vec::new();
-        for s in &scope_params { dyn_params.push(s); }
-        for p in &patterns { dyn_params.push(p); }
+        for s in &scope_params {
+            dyn_params.push(s);
+        }
+        for p in &patterns {
+            dyn_params.push(p);
+        }
         dyn_params.push(&limit_val);
 
         let mut stmt = conn.prepare(&sql)?;
@@ -1244,7 +1301,9 @@ impl SqliteStore {
         let visible = {
             let sql = format!("SELECT 1 FROM memories WHERE id = ? AND {scope_sql}");
             let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&id.0];
-            for s in &scope_params { dp.push(s); }
+            for s in &scope_params {
+                dp.push(s);
+            }
             conn.prepare(&sql)?.exists(dp.as_slice())?
         };
         if !visible {
@@ -1265,8 +1324,14 @@ impl SqliteStore {
         // memory_versions + vision_embeddings both REFERENCE memories(id) with
         // no CASCADE, and foreign_keys=ON — leaving them fails the parent
         // DELETE with SQLITE_CONSTRAINT (R-06).
-        tx.execute("DELETE FROM memory_versions WHERE memory_id = ?", params![id.0])?;
-        tx.execute("DELETE FROM vision_embeddings WHERE memory_id = ?", params![id.0])?;
+        tx.execute(
+            "DELETE FROM memory_versions WHERE memory_id = ?",
+            params![id.0],
+        )?;
+        tx.execute(
+            "DELETE FROM vision_embeddings WHERE memory_id = ?",
+            params![id.0],
+        )?;
         let changed = tx.execute("DELETE FROM memories WHERE id = ?", params![id.0])?;
         tx.commit()?;
         Ok(changed > 0)
@@ -1280,17 +1345,22 @@ impl SqliteStore {
         // Scope-enforced (CB-018): a scoped caller empties only ITS OWN trash;
         // the whole-store sweep stays an admin(global)-scope operation.
         let (scope_sql, scope_params) = scope.sql_filter();
-        let doomed = format!("SELECT id FROM memories WHERE deleted_at IS NOT NULL AND {scope_sql}");
+        let doomed =
+            format!("SELECT id FROM memories WHERE deleted_at IS NOT NULL AND {scope_sql}");
         let mut conn = self.conn.lock().await;
         // Built AFTER the lock: a `&dyn ToSql` held across an await would make
         // every calling future non-Send.
-        let dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         let tx = conn.transaction()?;
         if self.vec_available {
             tx.execute(
-                &format!("DELETE FROM memory_vectors WHERE rowid IN \
-                          (SELECT rowid FROM memories WHERE id IN ({doomed}))"),
+                &format!(
+                    "DELETE FROM memory_vectors WHERE rowid IN \
+                          (SELECT rowid FROM memories WHERE id IN ({doomed}))"
+                ),
                 dp.as_slice(),
             )?;
         }
@@ -1332,7 +1402,9 @@ impl SqliteStore {
             "UPDATE memories SET deleted_at = NULL WHERE id = ? AND deleted_at IS NOT NULL AND {scope_sql}"
         );
         let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&id.0];
-        for s in &scope_params { dp.push(s); }
+        for s in &scope_params {
+            dp.push(s);
+        }
         let changed = conn.execute(&sql, dp.as_slice())?;
         Ok(changed > 0)
     }
@@ -1341,9 +1413,15 @@ impl SqliteStore {
     pub async fn memory_stats(&self) -> Result<serde_json::Value> {
         let conn = self.conn.lock().await;
         let live: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL", [], |r| r.get(0))?;
+            "SELECT COUNT(*) FROM memories WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )?;
         let deleted: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM memories WHERE deleted_at IS NOT NULL", [], |r| r.get(0))?;
+            "SELECT COUNT(*) FROM memories WHERE deleted_at IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
         let links: i64 = conn.query_row("SELECT COUNT(*) FROM links", [], |r| r.get(0))?;
 
         let mut by_type: serde_json::Map<String, serde_json::Value> = serde_json::Map::new();
@@ -1367,8 +1445,14 @@ impl SqliteStore {
     }
 
     /// Bulk-load memories by ID list — used by the recall pipeline.
-    pub async fn get_memories_by_ids(&self, ids: &[MemoryId], scope: &VisibilityScope) -> Result<Vec<MemoryNode>> {
-        if ids.is_empty() { return Ok(vec![]); }
+    pub async fn get_memories_by_ids(
+        &self,
+        ids: &[MemoryId],
+        scope: &VisibilityScope,
+    ) -> Result<Vec<MemoryNode>> {
+        if ids.is_empty() {
+            return Ok(vec![]);
+        }
         let placeholders: String = ids.iter().map(|_| "?").collect::<Vec<_>>().join(", ");
         let (scope_sql, scope_params) = scope.sql_filter();
         let sql = format!(
@@ -1379,20 +1463,22 @@ impl SqliteStore {
         let id_strs: Vec<&str> = ids.iter().map(|id| id.0.as_str()).collect();
         let mut dyn_params: Vec<&dyn rusqlite::ToSql> =
             id_strs.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        for s in &scope_params { dyn_params.push(s); }
+        for s in &scope_params {
+            dyn_params.push(s);
+        }
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dyn_params.as_slice(), row_to_raw)?;
         let mut results = Vec::new();
-        for row in rows { results.push(row?.into_memory_node()?); }
+        for row in rows {
+            results.push(row?.into_memory_node()?);
+        }
         Ok(results)
     }
 
     /// All non-deleted memory IDs — used by GraphStore::rebuild_from_db.
     pub async fn list_all_memory_ids(&self) -> Result<Vec<MemoryId>> {
         let conn = self.conn.lock().await;
-        let mut stmt = conn.prepare(
-            "SELECT id FROM memories WHERE deleted_at IS NULL"
-        )?;
+        let mut stmt = conn.prepare("SELECT id FROM memories WHERE deleted_at IS NULL")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         let mut ids = Vec::new();
         for row in rows {
@@ -1414,7 +1500,9 @@ impl SqliteStore {
         &self,
         ids: &[MemoryId],
     ) -> Result<HashMap<MemoryId, (Visibility, Option<AgentId>)>> {
-        if ids.is_empty() { return Ok(HashMap::new()); }
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
         const CHUNK: usize = 500;
         let conn = self.conn.lock().await;
         let mut map = HashMap::new();
@@ -1429,7 +1517,7 @@ impl SqliteStore {
                 id_strs.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(dyn_params.as_slice(), |row| {
-                let id:  String = row.get(0)?;
+                let id: String = row.get(0)?;
                 let vis: String = row.get(1)?;
                 let agent: Option<String> = row.get(2)?;
                 Ok((id, vis, agent))
@@ -1438,8 +1526,8 @@ impl SqliteStore {
                 let (id, vis, agent) = row?;
                 let visibility = match vis.as_str() {
                     "private" => Visibility::Private,
-                    "thread"  => Visibility::Thread,
-                    _         => Visibility::Shared,
+                    "thread" => Visibility::Thread,
+                    _ => Visibility::Shared,
                 };
                 map.insert(MemoryId(id), (visibility, agent.map(AgentId)));
             }
@@ -1455,7 +1543,7 @@ impl SqliteStore {
                     l.created_at, l.last_traversed, l.traversal_count \
              FROM links l \
              JOIN memories ms ON ms.id = l.source_id AND ms.deleted_at IS NULL \
-             JOIN memories mt ON mt.id = l.target_id AND mt.deleted_at IS NULL"
+             JOIN memories mt ON mt.id = l.target_id AND mt.deleted_at IS NULL",
         )?;
         let rows = stmt.query_map([], row_to_raw_link)?;
         let mut results = Vec::new();
@@ -1469,7 +1557,11 @@ impl SqliteStore {
     // Deleted-memory helpers
     // -----------------------------------------------------------------------
 
-    pub async fn list_deleted_memories(&self, scope: &VisibilityScope, limit: usize) -> Result<Vec<MemoryNode>> {
+    pub async fn list_deleted_memories(
+        &self,
+        scope: &VisibilityScope,
+        limit: usize,
+    ) -> Result<Vec<MemoryNode>> {
         let conn = self.conn.lock().await;
         let (scope_sql, scope_params) = scope.sql_filter();
         let sql = format!(
@@ -1477,13 +1569,17 @@ impl SqliteStore {
              ORDER BY deleted_at DESC LIMIT ?"
         );
         let limit_val = limit as i64;
-        let mut dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         dp.push(&limit_val);
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), row_to_raw)?;
         let mut out = Vec::new();
-        for r in rows { out.push(r?.into_memory_node()?); }
+        for r in rows {
+            out.push(r?.into_memory_node()?);
+        }
         Ok(out)
     }
 
@@ -1491,10 +1587,18 @@ impl SqliteStore {
     /// deleted (RETURNING) — a scoped-out id is silently skipped, and the
     /// coordinator must evict only the returned ids from the graph (evicting a
     /// denied id would hide a live memory from spreading until restart).
-    pub async fn bulk_delete(&self, ids: &[MemoryId], scope: &VisibilityScope) -> Result<Vec<MemoryId>> {
-        if ids.is_empty() { return Ok(Vec::new()); }
+    pub async fn bulk_delete(
+        &self,
+        ids: &[MemoryId],
+        scope: &VisibilityScope,
+    ) -> Result<Vec<MemoryId>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let (scope_sql, scope_params) = scope.sql_filter();
-        let placeholders = std::iter::repeat_n("?", ids.len()).collect::<Vec<_>>().join(", ");
+        let placeholders = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
         let sql = format!(
             "UPDATE memories SET deleted_at = ? \
              WHERE id IN ({placeholders}) AND deleted_at IS NULL AND {scope_sql} \
@@ -1504,12 +1608,18 @@ impl SqliteStore {
         let now = Utc::now().to_rfc3339();
         let id_strs: Vec<String> = ids.iter().map(|id| id.0.clone()).collect();
         let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&now as &dyn rusqlite::ToSql];
-        for s in &id_strs { dp.push(s); }
-        for s in &scope_params { dp.push(s); }
+        for s in &id_strs {
+            dp.push(s);
+        }
+        for s in &scope_params {
+            dp.push(s);
+        }
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), |r| r.get::<_, String>(0))?;
         let mut deleted = Vec::new();
-        for r in rows { deleted.push(MemoryId(r?)); }
+        for r in rows {
+            deleted.push(MemoryId(r?));
+        }
         Ok(deleted)
     }
 
@@ -1540,16 +1650,18 @@ impl SqliteStore {
         let conn = self.conn.lock().await;
         let mut stmt = conn.prepare(
             "SELECT id, name, description, registered_at, last_seen, metadata \
-             FROM agents ORDER BY name"
+             FROM agents ORDER BY name",
         )?;
-        let rows = stmt.query_map([], |r| Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<String>>(2)?,
-            r.get::<_, String>(3)?,
-            r.get::<_, Option<String>>(4)?,
-            r.get::<_, String>(5)?,
-        )))?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
         let mut agents = Vec::new();
         for row in rows {
             let (id, name, desc, reg_at, last_seen, meta_str) = row?;
@@ -1589,12 +1701,14 @@ impl SqliteStore {
                 "SELECT agent_id FROM memories WHERE id = ? AND deleted_at IS NULL AND {scope_sql}"
             );
             let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&memory_id.0];
-            for s in &scope_params { dp.push(s); }
+            for s in &scope_params {
+                dp.push(s);
+            }
             let mut stmt = conn.prepare(&sql)?;
             let mut rows = stmt.query_map(dp.as_slice(), |r| r.get::<_, Option<String>>(0))?;
             match rows.next() {
                 Some(r) => Some(r?),
-                None    => None,
+                None => None,
             }
         };
         let Some(owner) = row else {
@@ -1606,7 +1720,8 @@ impl SqliteStore {
                     "share_memory refused: {} is not owned by {} — only the owning agent \
                      (or the node admin) may re-scope a memory; a shared/ownerless memory \
                      belongs to the commons",
-                    memory_id.0, caller.0
+                    memory_id.0,
+                    caller.0
                 );
             }
         }
@@ -1638,12 +1753,16 @@ impl SqliteStore {
              WHERE {scope_sql} AND deleted_at IS NULL AND thread_id IS NOT NULL \
              ORDER BY thread_id"
         );
-        let dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), |r| r.get::<_, String>(0))?;
         let mut out = Vec::new();
-        for r in rows { out.push(r?); }
+        for r in rows {
+            out.push(r?);
+        }
         Ok(out)
     }
 
@@ -1660,13 +1779,17 @@ impl SqliteStore {
              ORDER BY created_at ASC"
         );
         let tid = thread_id.to_string();
-        let mut dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         dp.push(&tid as &dyn rusqlite::ToSql);
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), row_to_raw)?;
         let mut out = Vec::new();
-        for r in rows { out.push(r?.into_memory_node()?); }
+        for r in rows {
+            out.push(r?.into_memory_node()?);
+        }
         Ok(out)
     }
 
@@ -1682,7 +1805,9 @@ impl SqliteStore {
         let now = Utc::now().to_rfc3339();
         let tid = thread_id.to_string();
         let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&now, &tid];
-        for s in &scope_params { dp.push(s); }
+        for s in &scope_params {
+            dp.push(s);
+        }
         Ok(conn.execute(&sql, dp.as_slice())?)
     }
 
@@ -1706,14 +1831,18 @@ impl SqliteStore {
                AND EXISTS (SELECT 1 FROM json_each(tags) WHERE value = ?) \
              ORDER BY created_at DESC LIMIT ?"
         );
-        let mut dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let mut dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         dp.push(&tag_val as &dyn rusqlite::ToSql);
         dp.push(&limit_val as &dyn rusqlite::ToSql);
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), row_to_raw)?;
         let mut out = Vec::new();
-        for r in rows { out.push(r?.into_memory_node()?); }
+        for r in rows {
+            out.push(r?.into_memory_node()?);
+        }
         Ok(out)
     }
 
@@ -1730,8 +1859,10 @@ impl SqliteStore {
              WHERE {scope_sql} AND deleted_at IS NULL \
              GROUP BY value ORDER BY cnt DESC"
         );
-        let dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
@@ -1759,12 +1890,19 @@ impl SqliteStore {
         );
         let t = tag.to_string();
         let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&t];
-        for s in &scope_params { dp.push(s); }
+        for s in &scope_params {
+            dp.push(s);
+        }
         Ok(conn.execute(&sql, dp.as_slice())?)
     }
 
     /// Tag rename, scope-enforced (CB-018) — see `delete_tag_everywhere`.
-    pub async fn rename_tag_everywhere(&self, old_tag: &str, new_tag: &str, scope: &VisibilityScope) -> Result<usize> {
+    pub async fn rename_tag_everywhere(
+        &self,
+        old_tag: &str,
+        new_tag: &str,
+        scope: &VisibilityScope,
+    ) -> Result<usize> {
         let (scope_sql, scope_params) = scope.sql_filter();
         let conn = self.conn.lock().await;
         let sql = format!(
@@ -1778,7 +1916,9 @@ impl SqliteStore {
         let ot = old_tag.to_string();
         let nt = new_tag.to_string();
         let mut dp: Vec<&dyn rusqlite::ToSql> = vec![&ot, &nt];
-        for s in &scope_params { dp.push(s); }
+        for s in &scope_params {
+            dp.push(s);
+        }
         Ok(conn.execute(&sql, dp.as_slice())?)
     }
 
@@ -1794,20 +1934,27 @@ impl SqliteStore {
              FROM memories WHERE {scope_sql} AND deleted_at IS NULL \
              GROUP BY emotional_valence"
         );
-        let dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(dp.as_slice(), |r| Ok((
-            r.get::<_, Option<String>>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, f64>(2)?,
-        )))?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, f64>(2)?,
+            ))
+        })?;
         let mut by_valence = serde_json::Map::new();
         let (mut total, mut total_intensity) = (0i64, 0.0f64);
         for r in rows {
             let (valence, cnt, avg_i) = r?;
             let key = valence.unwrap_or_else(|| "neutral".to_string());
-            by_valence.insert(key, serde_json::json!({ "count": cnt, "avg_intensity": avg_i }));
+            by_valence.insert(
+                key,
+                serde_json::json!({ "count": cnt, "avg_intensity": avg_i }),
+            );
             total += cnt;
             total_intensity += avg_i * cnt as f64;
         }
@@ -1836,17 +1983,21 @@ impl SqliteStore {
              FROM memories \
              WHERE {scope_sql} AND deleted_at IS NULL AND fsrs_last_review IS NOT NULL"
         );
-        let dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(dp.as_slice(), |r| Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, f64>(2)? as f32,
-            r.get::<_, String>(3)?,
-            r.get::<_, f64>(4)? as f32,
-            r.get::<_, String>(5)?,
-        )))?;
+        let rows = stmt.query_map(dp.as_slice(), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f64>(2)? as f32,
+                r.get::<_, String>(3)?,
+                r.get::<_, f64>(4)? as f32,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
         let now = Utc::now();
         let mut at_risk: Vec<serde_json::Value> = Vec::new();
         for r in rows {
@@ -1864,7 +2015,9 @@ impl SqliteStore {
             }
         }
         at_risk.sort_by(|a, b| {
-            a["retrievability"].as_f64().unwrap_or(1.0)
+            a["retrievability"]
+                .as_f64()
+                .unwrap_or(1.0)
                 .partial_cmp(&b["retrievability"].as_f64().unwrap_or(1.0))
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
@@ -1885,14 +2038,18 @@ impl SqliteStore {
              FROM memories WHERE {scope_sql}"
         );
         let (total, deleted, avg_sal, avg_stab): (i64, i64, f64, f64) = {
-            let dp: Vec<&dyn rusqlite::ToSql> =
-                scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-            conn.query_row(&stats_sql, dp.as_slice(), |r| Ok((
-                r.get::<_, i64>(0).unwrap_or(0),
-                r.get::<_, i64>(1).unwrap_or(0),
-                r.get::<_, f64>(2).unwrap_or(0.0),
-                r.get::<_, f64>(3).unwrap_or(1.0),
-            )))?
+            let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql)
+                .collect();
+            conn.query_row(&stats_sql, dp.as_slice(), |r| {
+                Ok((
+                    r.get::<_, i64>(0).unwrap_or(0),
+                    r.get::<_, i64>(1).unwrap_or(0),
+                    r.get::<_, f64>(2).unwrap_or(0.0),
+                    r.get::<_, f64>(3).unwrap_or(1.0),
+                ))
+            })?
         };
         let links: i64 = conn.query_row("SELECT COUNT(*) FROM links", [], |r| r.get(0))?;
 
@@ -1902,13 +2059,18 @@ impl SqliteStore {
         );
         let mut by_type = serde_json::Map::new();
         {
-            let dp: Vec<&dyn rusqlite::ToSql> =
-                scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+            let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql)
+                .collect();
             let mut stmt = conn.prepare(&type_sql)?;
             let rows = stmt.query_map(dp.as_slice(), |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
             })?;
-            for r in rows { let (t, cnt) = r?; by_type.insert(t, cnt.into()); }
+            for r in rows {
+                let (t, cnt) = r?;
+                by_type.insert(t, cnt.into());
+            }
         }
 
         // E2 fragmentation watchdog (topo plan §4, FINDINGS-0): connectivity of
@@ -1923,16 +2085,18 @@ impl SqliteStore {
 
             let mut ids: Vec<String> = Vec::new();
             {
-                let mut stmt = conn.prepare(
-                    "SELECT id FROM memories WHERE deleted_at IS NULL ORDER BY rowid",
-                )?;
+                let mut stmt = conn
+                    .prepare("SELECT id FROM memories WHERE deleted_at IS NULL ORDER BY rowid")?;
                 let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
                 for r in rows {
                     ids.push(r?);
                 }
             }
-            let index: std::collections::HashMap<&str, usize> =
-                ids.iter().enumerate().map(|(i, s)| (s.as_str(), i)).collect();
+            let index: std::collections::HashMap<&str, usize> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s.as_str(), i))
+                .collect();
             let n = ids.len();
             let mut uf = petgraph::unionfind::UnionFind::<usize>::new(n);
             let mut is_linked = vec![false; n];
@@ -1950,8 +2114,7 @@ impl SqliteStore {
                 })?;
                 for row in rows {
                     let (s, t, traversed) = row?;
-                    let (Some(&si), Some(&ti)) =
-                        (index.get(s.as_str()), index.get(t.as_str()))
+                    let (Some(&si), Some(&ti)) = (index.get(s.as_str()), index.get(t.as_str()))
                     else {
                         continue; // an endpoint is deleted — dead link, no connectivity
                     };
@@ -2028,7 +2191,11 @@ impl SqliteStore {
                 .collect();
 
             let pct = |num: i64, den: i64| {
-                if den == 0 { 0.0 } else { (num as f64 / den as f64 * 1000.0).round() / 10.0 }
+                if den == 0 {
+                    0.0
+                } else {
+                    (num as f64 / den as f64 * 1000.0).round() / 10.0
+                }
             };
             serde_json::json!({
                 "live_memories": n,
@@ -2063,11 +2230,17 @@ impl SqliteStore {
              FROM memories WHERE {scope_sql} AND deleted_at IS NULL \
              GROUP BY memory_type, month ORDER BY month ASC"
         );
-        let dp: Vec<&dyn rusqlite::ToSql> =
-            scope_params.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
+        let dp: Vec<&dyn rusqlite::ToSql> = scope_params
+            .iter()
+            .map(|s| s as &dyn rusqlite::ToSql)
+            .collect();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(dp.as_slice(), |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?;
         let mut heatmap: std::collections::HashMap<
             String,
@@ -2112,7 +2285,13 @@ impl SqliteStore {
             "INSERT OR REPLACE INTO episode_steps \
              (episode_id, step_index, description, memory_id, timestamp) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![episode_id, step_index, description, memory_id, Utc::now().to_rfc3339()],
+            params![
+                episode_id,
+                step_index,
+                description,
+                memory_id,
+                Utc::now().to_rfc3339()
+            ],
         )?;
         if let Some(mid) = memory_id {
             conn.execute(
@@ -2175,14 +2354,16 @@ impl SqliteStore {
                     serde_json::from_str(&meta_str).unwrap_or(serde_json::Value::Null);
                 let mut stmt = conn.prepare(
                     "SELECT step_index, description, memory_id, timestamp \
-                     FROM episode_steps WHERE episode_id = ? ORDER BY step_index"
+                     FROM episode_steps WHERE episode_id = ? ORDER BY step_index",
                 )?;
-                let step_rows = stmt.query_map(params![&id], |r| Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, String>(3)?,
-                )))?;
+                let step_rows = stmt.query_map(params![&id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                })?;
                 let mut steps = Vec::new();
                 for sr in step_rows {
                     let (idx, desc, mid, ts) = sr?;
@@ -2225,37 +2406,49 @@ impl SqliteStore {
             let aid_s = aid.to_string();
             let mut stmt = conn.prepare(
                 "SELECT id, title, agent_id, thread_id, started_at, ended_at, summary \
-                 FROM episodes WHERE agent_id = ?1 ORDER BY started_at DESC LIMIT ?2"
+                 FROM episodes WHERE agent_id = ?1 ORDER BY started_at DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(params![aid_s, limit_val], row_to_ep)?;
-            for r in rows { episodes.push(r?); }
+            for r in rows {
+                episodes.push(r?);
+            }
         } else {
             let mut stmt = conn.prepare(
                 "SELECT id, title, agent_id, thread_id, started_at, ended_at, summary \
-                 FROM episodes ORDER BY started_at DESC LIMIT ?1"
+                 FROM episodes ORDER BY started_at DESC LIMIT ?1",
             )?;
             let rows = stmt.query_map(params![limit_val], row_to_ep)?;
-            for r in rows { episodes.push(r?); }
+            for r in rows {
+                episodes.push(r?);
+            }
         }
         Ok(episodes)
     }
 
     pub async fn get_episode_memory_ids(&self, episode_id: &str) -> Result<Vec<MemoryId>> {
         let conn = self.conn.lock().await;
-        let mem_ids_str: String = conn.query_row(
-            "SELECT memory_ids FROM episodes WHERE id = ?",
-            params![episode_id],
-            |r| r.get(0),
-        ).unwrap_or_else(|_| "[]".to_string());
+        let mem_ids_str: String = conn
+            .query_row(
+                "SELECT memory_ids FROM episodes WHERE id = ?",
+                params![episode_id],
+                |r| r.get(0),
+            )
+            .unwrap_or_else(|_| "[]".to_string());
         let mut ids: Vec<String> = serde_json::from_str(&mem_ids_str).unwrap_or_default();
         let mut stmt = conn.prepare(
             "SELECT memory_id FROM episode_steps \
-             WHERE episode_id = ? AND memory_id IS NOT NULL"
+             WHERE episode_id = ? AND memory_id IS NOT NULL",
         )?;
         let step_ids = stmt.query_map(params![episode_id], |r| r.get::<_, String>(0))?;
-        for r in step_ids { ids.push(r?); }
+        for r in step_ids {
+            ids.push(r?);
+        }
         let mut seen = std::collections::HashSet::new();
-        Ok(ids.into_iter().filter(|id| seen.insert(id.clone())).map(MemoryId).collect())
+        Ok(ids
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .map(MemoryId)
+            .collect())
     }
 
     /// SQLite's cross-connection change counter (`PRAGMA data_version`): the
@@ -2284,7 +2477,13 @@ impl SqliteStore {
         conn.execute(
             "INSERT INTO audit_log (timestamp, agent_id, action, memory_id, details) \
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![Utc::now().to_rfc3339(), agent_id, action, memory_id, details],
+            params![
+                Utc::now().to_rfc3339(),
+                agent_id,
+                action,
+                memory_id,
+                details
+            ],
         )?;
         Ok(())
     }
@@ -2339,22 +2538,24 @@ impl SqliteStore {
             row_to_entry,
         )?;
         let mut out = Vec::new();
-        for r in rows { out.push(r?); }
+        for r in rows {
+            out.push(r?);
+        }
         Ok(out)
     }
 
     pub async fn audit_summary(&self) -> Result<serde_json::Value> {
         let conn = self.conn.lock().await;
-        let total: i64 =
-            conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
+        let total: i64 = conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
         let mut stmt = conn.prepare(
-            "SELECT action, COUNT(*) FROM audit_log GROUP BY action ORDER BY COUNT(*) DESC"
+            "SELECT action, COUNT(*) FROM audit_log GROUP BY action ORDER BY COUNT(*) DESC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-        })?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
         let mut by_action = serde_json::Map::new();
-        for r in rows { let (a, cnt) = r?; by_action.insert(a, cnt.into()); }
+        for r in rows {
+            let (a, cnt) = r?;
+            by_action.insert(a, cnt.into());
+        }
         Ok(serde_json::json!({ "total_events": total, "by_action": by_action }))
     }
 
@@ -2362,8 +2563,7 @@ impl SqliteStore {
     /// cursor (Lucida U3: stream only what happens AFTER connect).
     pub async fn max_audit_id(&self) -> Result<i64> {
         let conn = self.conn.lock().await;
-        let id: Option<i64> =
-            conn.query_row("SELECT MAX(id) FROM audit_log", [], |r| r.get(0))?;
+        let id: Option<i64> = conn.query_row("SELECT MAX(id) FROM audit_log", [], |r| r.get(0))?;
         Ok(id.unwrap_or(0))
     }
 
@@ -2432,7 +2632,9 @@ impl SqliteStore {
                      )",
                     params![versions_per_memory as i64],
                 )?
-            } else { 0 };
+            } else {
+                0
+            };
             let reports = if dream_reports_keep > 0 {
                 conn.execute(
                     "DELETE FROM dream_reports WHERE id NOT IN (
@@ -2440,7 +2642,9 @@ impl SqliteStore {
                      )",
                     params![dream_reports_keep as i64],
                 )?
-            } else { 0 };
+            } else {
+                0
+            };
             let audits = if audit_rows_keep > 0 {
                 conn.execute(
                     "DELETE FROM audit_log WHERE id NOT IN (
@@ -2448,7 +2652,9 @@ impl SqliteStore {
                      )",
                     params![audit_rows_keep as i64],
                 )?
-            } else { 0 };
+            } else {
+                0
+            };
             (versions, reports, audits)
         }; // conn lock dropped before the audit write re-locks
         if versions + reports + audits > 0 {
@@ -2505,7 +2711,7 @@ impl SqliteStore {
         let mut stmt = conn.prepare(
             "SELECT id, memory_id, content, tags_json, salience, visibility, \
              edited_by, edited_at, change_note \
-             FROM memory_versions WHERE memory_id = ? ORDER BY edited_at DESC LIMIT ?"
+             FROM memory_versions WHERE memory_id = ? ORDER BY edited_at DESC LIMIT ?",
         )?;
         let rows = stmt.query_map(params![memory_id, limit_val], |r| {
             Ok((
@@ -2522,7 +2728,17 @@ impl SqliteStore {
         })?;
         let mut out = Vec::new();
         for r in rows {
-            let (id, mid, content, tags_json, salience, visibility, edited_by, edited_at, change_note) = r?;
+            let (
+                id,
+                mid,
+                content,
+                tags_json,
+                salience,
+                visibility,
+                edited_by,
+                edited_at,
+                change_note,
+            ) = r?;
             out.push(serde_json::json!({
                 "id":          id,
                 "memory_id":   mid,
@@ -2545,31 +2761,42 @@ impl SqliteStore {
              edited_by, edited_at, change_note \
              FROM memory_versions WHERE id = ?",
             params![version_id],
-            |r| Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, f64>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, Option<String>>(8)?,
-            )),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, f64>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, String>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                ))
+            },
         );
         match result {
-            Ok((id, mid, content, tags_json, salience, visibility, edited_by, edited_at, change_note)) =>
-                Ok(Some(serde_json::json!({
-                    "id":          id,
-                    "memory_id":   mid,
-                    "content":     content,
-                    "tags_json":   tags_json,
-                    "salience":    salience,
-                    "visibility":  visibility,
-                    "edited_by":   edited_by,
-                    "edited_at":   edited_at,
-                    "change_note": change_note,
-                }))),
+            Ok((
+                id,
+                mid,
+                content,
+                tags_json,
+                salience,
+                visibility,
+                edited_by,
+                edited_at,
+                change_note,
+            )) => Ok(Some(serde_json::json!({
+                "id":          id,
+                "memory_id":   mid,
+                "content":     content,
+                "tags_json":   tags_json,
+                "salience":    salience,
+                "visibility":  visibility,
+                "edited_by":   edited_by,
+                "edited_at":   edited_at,
+                "change_note": change_note,
+            }))),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -2589,18 +2816,18 @@ impl SqliteStore {
 
     pub async fn save_dream_report(
         &self,
-        id:       &str,
+        id: &str,
         agent_id: Option<&str>,
-        report:   &crate::engines::dream::DreamReport,
+        report: &crate::engines::dream::DreamReport,
     ) -> Result<()> {
         // save happens at the END of the cycle, so now == ended_at; reconstruct
         // started_at from the measured duration (was binding both to ?3 == now, so
         // ended_at always equalled started_at and the span was unrecoverable).
         let ended = chrono::Utc::now();
-        let started = ended
-            - chrono::Duration::milliseconds((report.total_duration_secs * 1000.0) as i64);
+        let started =
+            ended - chrono::Duration::milliseconds((report.total_duration_secs * 1000.0) as i64);
         let started_at = started.to_rfc3339();
-        let ended_at   = ended.to_rfc3339();
+        let ended_at = ended.to_rfc3339();
         let phases_json = serde_json::to_string(&report.phases)?;
         let metadata_json = serde_json::to_string(&serde_json::json!({
             "total_llm_calls":     report.total_llm_calls,
@@ -2612,7 +2839,14 @@ impl SqliteStore {
             "INSERT OR REPLACE INTO dream_reports \
              (id, agent_id, started_at, ended_at, phases, metadata) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, agent_id, started_at, ended_at, phases_json, metadata_json],
+            params![
+                id,
+                agent_id,
+                started_at,
+                ended_at,
+                phases_json,
+                metadata_json
+            ],
         )?;
         Ok(())
     }
@@ -2623,14 +2857,16 @@ impl SqliteStore {
             "SELECT id, agent_id, started_at, ended_at, phases, metadata \
              FROM dream_reports ORDER BY started_at DESC LIMIT 1",
             [],
-            |r| Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, Option<String>>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-            )),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            },
         );
         match result {
             Ok((id, agent_id, started_at, ended_at, phases_json, metadata_json)) => {

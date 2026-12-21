@@ -282,18 +282,29 @@ pub fn mandala_violations(
     // cancel requested, a newer peer's word) reads open, the skew law.
     let remote_state: std::collections::HashMap<u64, String> = remotes
         .iter()
-        .filter_map(|r| Some((r["id"].as_u64()?, r["state_raw"].as_str().unwrap_or("").to_string())))
+        .filter_map(|r| {
+            Some((
+                r["id"].as_u64()?,
+                r["state_raw"].as_str().unwrap_or("").to_string(),
+            ))
+        })
         .collect();
     let open = |st: &str| !matches!(st, "done" | "failed" | "cancelled");
     let mut out = Vec::new();
     for m in mandalas {
-        let (Some(id), Some(mstate)) = (m["id"].as_u64(), m["state"].as_str()) else { continue };
-        let Some((_, cells)) = trees.iter().find(|(tid, _)| *tid == id) else { continue };
+        let (Some(id), Some(mstate)) = (m["id"].as_u64(), m["state"].as_str()) else {
+            continue;
+        };
+        let Some((_, cells)) = trees.iter().find(|(tid, _)| *tid == id) else {
+            continue;
+        };
         for c in cells {
             let addr = c["addr"].as_str().unwrap_or("?");
             let cstate = c["state"].as_str().unwrap_or("open");
             if mstate == "closed" && open(cstate) {
-                out.push(format!("mandala {id} is closed but cell {addr} is {cstate}"));
+                out.push(format!(
+                    "mandala {id} is closed but cell {addr} is {cstate}"
+                ));
             }
             if addr == "0" {
                 continue; // the root is the conductor's own cell — no worker binds it
@@ -415,46 +426,71 @@ mod tests {
             serde_json::json!({ "id": 2, "state": "open" }),
         ];
         let trees = vec![
-            (1u64, vec![
-                serde_json::json!({ "addr": "0", "state": "open" }),          // closed mandala, open ROOT
-                serde_json::json!({ "addr": "0.0", "state": "done", "worker": 5 }),
-            ]),
-            (2u64, vec![
-                serde_json::json!({ "addr": "0", "state": "open" }),          // open mandala root — fine
-                serde_json::json!({ "addr": "0.1", "state": "open", "worker": 9 }),   // worker gone
-                serde_json::json!({ "addr": "0.2", "state": "open", "worker": 6 }),   // reap lag
-                serde_json::json!({ "addr": "0.3", "state": "open" }),                // no worker bound
-                serde_json::json!({ "addr": "0.4", "state": "open", "worker": 7 }),   // healthy
-                // M2 — remote-bodied cells check the REMOTE ledger:
-                serde_json::json!({ "addr": "0.5", "state": "open", "worker": 40, "node": "andre-laptop" }), // healthy remote (running)
-                serde_json::json!({ "addr": "0.6", "state": "open", "worker": 41, "node": "andre-laptop" }), // remote gone
-                serde_json::json!({ "addr": "0.7", "state": "open", "worker": 42, "node": "tvpi" }),         // remote reap lag
-                serde_json::json!({ "addr": "0.8", "state": "open", "worker": 43, "node": "tvpi" }),         // healthy remote (skew word)
-            ]),
+            (
+                1u64,
+                vec![
+                    serde_json::json!({ "addr": "0", "state": "open" }), // closed mandala, open ROOT
+                    serde_json::json!({ "addr": "0.0", "state": "done", "worker": 5 }),
+                ],
+            ),
+            (
+                2u64,
+                vec![
+                    serde_json::json!({ "addr": "0", "state": "open" }), // open mandala root — fine
+                    serde_json::json!({ "addr": "0.1", "state": "open", "worker": 9 }), // worker gone
+                    serde_json::json!({ "addr": "0.2", "state": "open", "worker": 6 }), // reap lag
+                    serde_json::json!({ "addr": "0.3", "state": "open" }), // no worker bound
+                    serde_json::json!({ "addr": "0.4", "state": "open", "worker": 7 }), // healthy
+                    // M2 — remote-bodied cells check the REMOTE ledger:
+                    serde_json::json!({ "addr": "0.5", "state": "open", "worker": 40, "node": "andre-laptop" }), // healthy remote (running)
+                    serde_json::json!({ "addr": "0.6", "state": "open", "worker": 41, "node": "andre-laptop" }), // remote gone
+                    serde_json::json!({ "addr": "0.7", "state": "open", "worker": 42, "node": "tvpi" }), // remote reap lag
+                    serde_json::json!({ "addr": "0.8", "state": "open", "worker": 43, "node": "tvpi" }), // healthy remote (skew word)
+                ],
+            ),
         ];
         let workers = vec![
             serde_json::json!({ "id": 5, "state": "done" }),
-            serde_json::json!({ "id": 6, "state": "done" }),    // terminal, cell 0.2 open
+            serde_json::json!({ "id": 6, "state": "done" }), // terminal, cell 0.2 open
             serde_json::json!({ "id": 7, "state": "running" }),
         ];
         let remotes = vec![
             serde_json::json!({ "id": 40, "state_raw": "running" }),
-            serde_json::json!({ "id": 42, "state_raw": "done" }),        // terminal, cell 0.7 open
+            serde_json::json!({ "id": 42, "state_raw": "done" }), // terminal, cell 0.7 open
             serde_json::json!({ "id": 43, "state_raw": "hibernating" }), // newer peer's word = open (skew law)
         ];
         let v = mandala_violations(&mandalas, &trees, &workers, &remotes);
         assert_eq!(v.len(), 6, "{v:?}");
-        assert!(v.iter().any(|s| s.contains("mandala 1 is closed but cell 0")));
-        assert!(v.iter().any(|s| s.contains("cell 0.1 is open but worker 9 is gone")));
-        assert!(v.iter().any(|s| s.contains("cell 0.2 is open but worker 6 is done (reap lag)")));
-        assert!(v.iter().any(|s| s.contains("cell 0.3 is open with no worker bound")));
+        assert!(v
+            .iter()
+            .any(|s| s.contains("mandala 1 is closed but cell 0")));
+        assert!(v
+            .iter()
+            .any(|s| s.contains("cell 0.1 is open but worker 9 is gone")));
+        assert!(v
+            .iter()
+            .any(|s| s.contains("cell 0.2 is open but worker 6 is done (reap lag)")));
+        assert!(v
+            .iter()
+            .any(|s| s.contains("cell 0.3 is open with no worker bound")));
         // The M2 smoke find: an open remote-bodied cell whose mirror row is
         // alive is COHERENT (0.5, 0.8 — no false "worker gone"); a vanished
         // or terminal mirror still flags through the remote ledger.
-        assert!(v.iter().any(|s| s.contains("cell 0.6 is open but remote worker 41 is gone from the remote ledger")));
-        assert!(v.iter().any(|s| s.contains("cell 0.7 is open but remote worker 42 is done (reap lag)")));
-        assert!(!v.iter().any(|s| s.contains("0.5")), "a live remote body is coherent");
-        assert!(!v.iter().any(|s| s.contains("0.8")), "an unknown wire word reads open — coherent");
+        assert!(v
+            .iter()
+            .any(|s| s
+                .contains("cell 0.6 is open but remote worker 41 is gone from the remote ledger")));
+        assert!(v
+            .iter()
+            .any(|s| s.contains("cell 0.7 is open but remote worker 42 is done (reap lag)")));
+        assert!(
+            !v.iter().any(|s| s.contains("0.5")),
+            "a live remote body is coherent"
+        );
+        assert!(
+            !v.iter().any(|s| s.contains("0.8")),
+            "an unknown wire word reads open — coherent"
+        );
         // A coherent world — and the cold-boot vacuum — are both green.
         assert!(mandala_violations(&[], &[], &[], &[]).is_empty());
         let (ok, list) = probe_mandala_coherence(Path::new("/nonexistent/apexos-health-xyz"));

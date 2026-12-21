@@ -2,6 +2,7 @@
 name = "apexos-mesh-proto"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "ApexNET wire contract — the radio/UART frame format shared by the Pi bridge, the ESP32 brainstem firmware, and agentd's mesh router. no_std + alloc; postcard/COBS/CRC32 framing, ChaCha20-Poly1305 envelope, blake3 chunker, courier payloads."
 
 [features]

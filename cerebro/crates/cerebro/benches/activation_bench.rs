@@ -3,7 +3,7 @@ use chrono::{Duration, Utc};
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
 
 fn bench_actr(c: &mut Criterion) {
-    let now   = Utc::now();
+    let now = Utc::now();
     let times: Vec<_> = (0..50).map(|i| now - Duration::seconds(i * 3600)).collect();
 
     c.bench_function("actr_50_timestamps", |b| {

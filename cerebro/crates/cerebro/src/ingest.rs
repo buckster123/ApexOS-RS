@@ -70,10 +70,37 @@ pub struct IngestReport {
 /// Extensions the plain-text handler accepts (Python TextAdapter.SUPPORTED,
 /// minus the ones owned by a more specific handler: .md/.json route there).
 const TEXT_EXTENSIONS: &[&str] = &[
-    "txt", "py", "js", "ts", "rs", "go", "java", "rb", "sh",
-    "c", "cpp", "h", "hpp", "cs", "swift", "kt", "scala",
-    "r", "m", "mm", "sql", "yaml", "yml", "xml",
-    "toml", "ini", "cfg", "conf", "properties", "rst", "log",
+    "txt",
+    "py",
+    "js",
+    "ts",
+    "rs",
+    "go",
+    "java",
+    "rb",
+    "sh",
+    "c",
+    "cpp",
+    "h",
+    "hpp",
+    "cs",
+    "swift",
+    "kt",
+    "scala",
+    "r",
+    "m",
+    "mm",
+    "sql",
+    "yaml",
+    "yml",
+    "xml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "properties",
+    "rst",
+    "log",
 ];
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
@@ -134,16 +161,37 @@ pub async fn ingest_file(
     match kind {
         FileKind::Text => {
             let text = read_text(path)?;
-            store_chunks(cortex, chunk_text(&text), MemoryType::Semantic,
-                &base_tags, &scope, &mut report).await;
+            store_chunks(
+                cortex,
+                chunk_text(&text),
+                MemoryType::Semantic,
+                &base_tags,
+                &scope,
+                &mut report,
+            )
+            .await;
         }
         FileKind::Html => {
             let text = strip_html(&read_text(path)?);
-            store_chunks(cortex, chunk_text(&text), MemoryType::Semantic,
-                &base_tags, &scope, &mut report).await;
+            store_chunks(
+                cortex,
+                chunk_text(&text),
+                MemoryType::Semantic,
+                &base_tags,
+                &scope,
+                &mut report,
+            )
+            .await;
         }
         FileKind::Markdown => {
-            ingest_markdown(cortex, &read_text(path)?, base_tags.clone(), &scope, &mut report).await;
+            ingest_markdown(
+                cortex,
+                &read_text(path)?,
+                base_tags.clone(),
+                &scope,
+                &mut report,
+            )
+            .await;
         }
         FileKind::Json => {
             ingest_json(cortex, &read_text(path)?, &base_tags, &scope, &mut report).await;
@@ -156,13 +204,20 @@ pub async fn ingest_file(
             csv_tags.push(format!("file:{file_name}"));
             ingest_csv(cortex, &read_text(path)?, &csv_tags, &scope, &mut report).await;
         }
-        FileKind::Pdf => {
-            match extract_pdf_text(path) {
-                Ok(text) => store_chunks(cortex, chunk_text(&text), MemoryType::Semantic,
-                    &base_tags, &scope, &mut report).await,
-                Err(e) => report.errors.push(format!("pdf extraction failed: {e}")),
+        FileKind::Pdf => match extract_pdf_text(path) {
+            Ok(text) => {
+                store_chunks(
+                    cortex,
+                    chunk_text(&text),
+                    MemoryType::Semantic,
+                    &base_tags,
+                    &scope,
+                    &mut report,
+                )
+                .await
             }
-        }
+            Err(e) => report.errors.push(format!("pdf extraction failed: {e}")),
+        },
         FileKind::Image => {
             ingest_image(cortex, path, base_tags.clone(), &scope, &mut report).await;
         }
@@ -194,13 +249,16 @@ async fn store_chunks(
             report.memories_skipped += 1;
             continue;
         }
-        match cortex.remember(
-            chunk.to_string(),
-            Some(memory_type),
-            Some(tags.to_vec()),
-            None,
-            scope.clone(),
-        ).await {
+        match cortex
+            .remember(
+                chunk.to_string(),
+                Some(memory_type),
+                Some(tags.to_vec()),
+                None,
+                scope.clone(),
+            )
+            .await
+        {
             Ok(node) => {
                 report.memories_imported += 1;
                 report.memory_ids.push(node.id.0);
@@ -320,14 +378,26 @@ async fn ingest_markdown(
         .unwrap_or(MemoryType::Semantic);
     for (k, v) in &front {
         if k == "tags" {
-            tags.extend(v.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()));
+            tags.extend(
+                v.split(',')
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
+            );
         }
     }
 
     let sections = extract_sections(&body);
     if sections.is_empty() {
         // No headings → paragraph chunking, same tags.
-        store_chunks(cortex, chunk_text(&body), default_type, &tags, scope, report).await;
+        store_chunks(
+            cortex,
+            chunk_text(&body),
+            default_type,
+            &tags,
+            scope,
+            report,
+        )
+        .await;
         return;
     }
 
@@ -404,7 +474,9 @@ fn extract_sections(text: &str) -> Vec<(String, String)> {
     }
     let mut sections = Vec::new();
     for (i, (_, body_start, title)) in headings.iter().enumerate() {
-        let end = headings.get(i + 1).map_or(text.len(), |(next_start, _, _)| *next_start);
+        let end = headings
+            .get(i + 1)
+            .map_or(text.len(), |(next_start, _, _)| *next_start);
         let body = text[*body_start..end.max(*body_start)].trim().to_string();
         sections.push((title.clone(), body));
     }
@@ -437,7 +509,9 @@ async fn ingest_json(
             .cloned()
             .unwrap_or_default(),
         _ => {
-            report.errors.push("JSON root must be a list or dict".to_string());
+            report
+                .errors
+                .push("JSON root must be a list or dict".to_string());
             return;
         }
     };
@@ -456,20 +530,29 @@ async fn ingest_json(
                 let rec_tags: Vec<String> = o
                     .get("tags")
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|t| t.as_str().map(String::from))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let salience = o.get("salience").and_then(|v| v.as_f64()).map(|f| f as f32);
                 (content.to_string(), mem_type, rec_tags, salience)
             }
             _ => {
-                report.errors.push(format!("record {i}: expected string or dict"));
+                report
+                    .errors
+                    .push(format!("record {i}: expected string or dict"));
                 report.memories_skipped += 1;
                 continue;
             }
         };
         let mut tags = base_tags.to_vec();
         tags.extend(rec_tags);
-        match cortex.remember(content, mem_type, Some(tags), salience, scope.clone()).await {
+        match cortex
+            .remember(content, mem_type, Some(tags), salience, scope.clone())
+            .await
+        {
             Ok(node) => {
                 report.memories_imported += 1;
                 report.memory_ids.push(node.id.0);
@@ -523,7 +606,15 @@ async fn ingest_csv(
         );
         let mut schema_tags = tags.to_vec();
         schema_tags.push("schema".to_string());
-        store_chunks(cortex, vec![summary], MemoryType::Semantic, &schema_tags, scope, report).await;
+        store_chunks(
+            cortex,
+            vec![summary],
+            MemoryType::Semantic,
+            &schema_tags,
+            scope,
+            report,
+        )
+        .await;
         return;
     }
 
@@ -535,7 +626,15 @@ async fn ingest_csv(
             .map(|(v, h)| format!("{h}: {v}"))
             .collect::<Vec<_>>()
             .join(" | ");
-        store_chunks(cortex, vec![content], MemoryType::Semantic, tags, scope, report).await;
+        store_chunks(
+            cortex,
+            vec![content],
+            MemoryType::Semantic,
+            tags,
+            scope,
+            report,
+        )
+        .await;
     }
 }
 
@@ -582,8 +681,10 @@ pub fn strip_html(html: &str) -> String {
                 continue;
             }
             // Block-level closes read better as paragraph breaks.
-            if lower[idx..].starts_with("</p>") || lower[idx..].starts_with("</div>")
-                || lower[idx..].starts_with("</h") || lower[idx..].starts_with("<br")
+            if lower[idx..].starts_with("</p>")
+                || lower[idx..].starts_with("</div>")
+                || lower[idx..].starts_with("</h")
+                || lower[idx..].starts_with("<br")
             {
                 out.push('\n');
                 out.push('\n');
@@ -653,13 +754,16 @@ async fn ingest_image(
     if !tags.iter().any(|t| t == "vision") {
         tags.push("vision".to_string());
     }
-    match cortex.remember(
-        caption.text,
-        Some(MemoryType::Episodic),
-        Some(tags),
-        None,
-        scope.clone(),
-    ).await {
+    match cortex
+        .remember(
+            caption.text,
+            Some(MemoryType::Episodic),
+            Some(tags),
+            None,
+            scope.clone(),
+        )
+        .await
+    {
         Ok(node) => {
             report.memories_imported += 1;
             if let Ok(bytes) = image.decoded() {
@@ -667,7 +771,9 @@ async fn ingest_image(
                     .index_image(&node.id, bytes, Some(path.to_string_lossy().to_string()))
                     .await
                 {
-                    report.errors.push(format!("visual index failed (caption kept): {e}"));
+                    report
+                        .errors
+                        .push(format!("visual index failed (caption kept): {e}"));
                 }
             }
             report.memory_ids.push(node.id.0);
@@ -713,8 +819,11 @@ mod tests {
         let chunks = chunk_text(&big);
         assert!(chunks.len() >= 2, "must split, got {}", chunks.len());
         for c in &chunks {
-            assert!(c.split_whitespace().count() <= MAX_CHUNK_WORDS,
-                "chunk exceeds cap: {} words", c.split_whitespace().count());
+            assert!(
+                c.split_whitespace().count() <= MAX_CHUNK_WORDS,
+                "chunk exceeds cap: {} words",
+                c.split_whitespace().count()
+            );
         }
     }
 
@@ -726,7 +835,8 @@ mod tests {
 
     #[test]
     fn frontmatter_parses_and_strips() {
-        let (front, body) = parse_frontmatter("---\ntype: procedural\ntags: [a, b]\n---\nBody text");
+        let (front, body) =
+            parse_frontmatter("---\ntype: procedural\ntags: [a, b]\n---\nBody text");
         assert!(front.iter().any(|(k, v)| k == "type" && v == "procedural"));
         assert!(front.iter().any(|(k, v)| k == "tags" && v == "a, b"));
         assert_eq!(body.trim(), "Body text");
@@ -789,23 +899,27 @@ mod tests {
                 Operation::new("BT", vec![]),
                 Operation::new("Tf", vec!["F1".into(), 24.into()]),
                 Operation::new("Td", vec![100.into(), 600.into()]),
-                Operation::new("Tj", vec![Object::string_literal("cerebro ingestion test page")]),
+                Operation::new(
+                    "Tj",
+                    vec![Object::string_literal("cerebro ingestion test page")],
+                ),
                 Operation::new("ET", vec![]),
             ],
         };
-        let content_id = doc.add_object(Stream::new(
-            dictionary! {}, content.encode().unwrap(),
-        ));
+        let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
         let page_id = doc.add_object(dictionary! {
             "Type" => "Page", "Parent" => pages_id, "Contents" => content_id,
         });
-        doc.objects.insert(pages_id, Object::Dictionary(dictionary! {
-            "Type" => "Pages",
-            "Kids" => vec![page_id.into()],
-            "Count" => 1,
-            "Resources" => resources_id,
-            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-        }));
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+                "Resources" => resources_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            }),
+        );
         let catalog_id = doc.add_object(dictionary! {
             "Type" => "Catalog", "Pages" => pages_id,
         });
@@ -816,7 +930,9 @@ mod tests {
         doc.save(&path).unwrap();
 
         let text = extract_pdf_text(&path).unwrap();
-        assert!(text.contains("cerebro ingestion test page"),
-            "extracted text must round-trip, got: {text:?}");
+        assert!(
+            text.contains("cerebro ingestion test page"),
+            "extracted text must round-trip, got: {text:?}"
+        );
     }
 }

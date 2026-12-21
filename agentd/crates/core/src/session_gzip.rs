@@ -159,9 +159,19 @@ mod tests {
         let old = Duration::from_secs(86400 * 40);
         assert!(!should_gzip(0, &loaded, old, ttl));
         assert!(!should_gzip(3, &loaded, old, ttl));
-        assert!(!should_gzip(crate::WORKER_SESSION_BASE, &HashSet::new(), old, ttl));
+        assert!(!should_gzip(
+            crate::WORKER_SESSION_BASE,
+            &HashSet::new(),
+            old,
+            ttl
+        ));
         assert!(!should_gzip(5, &HashSet::new(), old, Duration::ZERO));
-        assert!(!should_gzip(5, &HashSet::new(), Duration::from_secs(10), ttl));
+        assert!(!should_gzip(
+            5,
+            &HashSet::new(),
+            Duration::from_secs(10),
+            ttl
+        ));
         assert!(should_gzip(5, &HashSet::new(), old, ttl));
         assert_eq!(session_id_from_filename("12.jsonl"), Some(12));
         assert_eq!(session_id_from_filename("12.jsonl.gz"), Some(12));
@@ -179,7 +189,11 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let jsonl = dir.join("5.jsonl");
-        std::fs::write(&jsonl, "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}\n").unwrap();
+        std::fs::write(
+            &jsonl,
+            "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}\n",
+        )
+        .unwrap();
         let gz = gzip_jsonl(&jsonl).unwrap();
         assert!(gz.exists());
         assert!(!jsonl.exists());

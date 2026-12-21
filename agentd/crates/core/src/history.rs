@@ -562,8 +562,12 @@ mod tests {
         assert_eq!(marker_dropped(&m), Some(7));
         // A normal user message is not a marker.
         assert_eq!(marker_dropped(&user("hello")), None);
-        let Message::User { content } = &m else { panic!("marker is a user message") };
-        let ContentBlock::Text { text } = &content[0] else { panic!("marker is text") };
+        let Message::User { content } = &m else {
+            panic!("marker is a user message")
+        };
+        let ContentBlock::Text { text } = &content[0] else {
+            panic!("marker is text")
+        };
         assert!(
             text.contains("`session_search`"),
             "seam must name the retrieve tool, not Cerebro recall"

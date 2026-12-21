@@ -11,7 +11,9 @@ impl Default for EpisodicEngine {
 }
 
 impl EpisodicEngine {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 }
 
 #[cfg(test)]

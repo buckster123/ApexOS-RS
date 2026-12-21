@@ -2,6 +2,7 @@
 name = "apexos-gateway"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 
 [dependencies]
 # ApexNET wire types for the /mesh-bridge lane (docs/apexnet.md §6.1).

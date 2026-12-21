@@ -278,11 +278,15 @@ impl MeshLink {
     pub fn link_down(&self) {
         // saturating: a double-down must never wrap to usize::MAX and make a
         // dead lane look gloriously healthy.
-        let _ = self
-            .links
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                Some(n.saturating_sub(1))
-            });
+        let mut cur = self.links.load(Ordering::Relaxed);
+        while let Err(next) = self.links.compare_exchange_weak(
+            cur,
+            cur.saturating_sub(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            cur = next;
+        }
     }
 
     pub fn connected(&self) -> usize {
@@ -438,18 +442,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("radio_inbox.jsonl");
-        assert_eq!(
-            persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap(),
-            true
-        );
-        assert_eq!(
-            persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap(),
-            false
-        );
-        assert_eq!(
-            persist_radio_inbox(&path, 1001, 8, "A2A", "next").unwrap(),
-            true
-        );
+        assert!(persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap());
+        assert!(!persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap());
+        assert!(persist_radio_inbox(&path, 1001, 8, "A2A", "next").unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);

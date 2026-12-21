@@ -91,11 +91,11 @@ impl OaiKeyRing {
 /// Keys are a live [`OaiKeyRing`]: the Bearer is chosen from the **current**
 /// `backend` arc each request (openrouter / xai / oai slots never overwrite each other).
 pub struct OaiProvider {
-    http:     reqwest::Client,
+    http: reqwest::Client,
     base_url: Arc<RwLock<String>>, // live-swappable e.g. "http://localhost:11434/v1"
-    keys:     Arc<RwLock<OaiKeyRing>>,
-    backend:  Arc<RwLock<String>>, // selects which ring slot supplies the Bearer
-    model:    Arc<RwLock<String>>,
+    keys: Arc<RwLock<OaiKeyRing>>,
+    backend: Arc<RwLock<String>>, // selects which ring slot supplies the Bearer
+    model: Arc<RwLock<String>>,
 }
 
 impl OaiProvider {
@@ -114,8 +114,12 @@ impl OaiProvider {
         }
     }
 
-    pub fn base_url_arc(&self) -> Arc<RwLock<String>> { Arc::clone(&self.base_url) }
-    pub fn keys_arc(&self) -> Arc<RwLock<OaiKeyRing>> { Arc::clone(&self.keys) }
+    pub fn base_url_arc(&self) -> Arc<RwLock<String>> {
+        Arc::clone(&self.base_url)
+    }
+    pub fn keys_arc(&self) -> Arc<RwLock<OaiKeyRing>> {
+        Arc::clone(&self.keys)
+    }
 }
 
 #[async_trait]
@@ -126,18 +130,19 @@ impl Provider for OaiProvider {
         tools: &[ToolSpec],
         system: Option<&str>,
     ) -> anyhow::Result<ChunkStream> {
-        let backend  = self.backend.read().await.clone();
-        let api_key  = {
+        let backend = self.backend.read().await.clone();
+        let api_key = {
             let ring = self.keys.read().await;
             ring.for_backend(&backend).to_owned()
         };
-        let model    = self.model.read().await.clone();
+        let model = self.model.read().await.clone();
         let base_url = self.base_url.read().await.clone();
         let body = build_body_for_backend(&backend, &model, history, tools, system);
 
         let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
 
-        let mut req = self.http
+        let mut req = self
+            .http
             .post(&url)
             .header("content-type", "application/json")
             .json(&body);
@@ -150,7 +155,7 @@ impl Provider for OaiProvider {
 
         if !resp.status().is_success() {
             let status = resp.status();
-            let text   = resp.text().await.unwrap_or_default();
+            let text = resp.text().await.unwrap_or_default();
             return Err(anyhow::anyhow!("OAI API {status}: {text}"));
         }
 
@@ -195,13 +200,17 @@ fn build_body_for_backend(
             Message::User { content } => {
                 // Tool results must precede any new user text in OAI ordering.
                 let mut tool_results: Vec<Value> = Vec::new();
-                let mut text_parts:   Vec<String> = Vec::new();
-                let mut vision_parts: Vec<Value>  = Vec::new(); // OpenAI image_url items (from tool-results)
+                let mut text_parts: Vec<String> = Vec::new();
+                let mut vision_parts: Vec<Value> = Vec::new(); // OpenAI image_url items (from tool-results)
                 let mut user_image_parts: Vec<Value> = Vec::new(); // user-attached images
 
                 for block in content {
                     match block {
-                        ContentBlock::ToolResult { tool_use_id, content: c, is_error } => {
+                        ContentBlock::ToolResult {
+                            tool_use_id,
+                            content: c,
+                            is_error,
+                        } => {
                             // A multimodal vision result is a content-block array. OAI
                             // tool-role messages can't carry images, so send the caption
                             // here and defer the image(s) to a trailing user message.
@@ -210,7 +219,9 @@ fn build_body_for_backend(
                                 for item in c.as_array().into_iter().flatten() {
                                     match item["type"].as_str() {
                                         Some("text") => {
-                                            if let Some(t) = item["text"].as_str() { caption.push_str(t); }
+                                            if let Some(t) = item["text"].as_str() {
+                                                caption.push_str(t);
+                                            }
                                         }
                                         Some("image") => {
                                             if let (Some(mt), Some(data)) = (
@@ -228,13 +239,19 @@ fn build_body_for_backend(
                                 }
                                 if caption.is_empty() {
                                     "[image returned in the following message]".to_string()
-                                } else { caption }
+                                } else {
+                                    caption
+                                }
                             } else {
                                 let body = match c {
                                     Value::String(s) => s.clone(),
                                     other => other.to_string(),
                                 };
-                                if *is_error { format!("[ERROR] {body}") } else { body }
+                                if *is_error {
+                                    format!("[ERROR] {body}")
+                                } else {
+                                    body
+                                }
                             };
                             tool_results.push(serde_json::json!({
                                 "role":         "tool",
@@ -328,7 +345,11 @@ fn build_body_for_backend(
                 }
 
                 let mut msg = serde_json::json!({ "role": "assistant" });
-                msg["content"] = if text.is_empty() { Value::Null } else { Value::String(text) };
+                msg["content"] = if text.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(text)
+                };
                 if !tool_calls.is_empty() {
                     msg["tool_calls"] = Value::Array(tool_calls);
                 }
@@ -348,17 +369,20 @@ fn build_body_for_backend(
     });
 
     if !tools.is_empty() {
-        let oai_tools: Vec<Value> = tools.iter().map(|spec| {
-            serde_json::json!({
-                "type": "function",
-                "function": {
-                    "name":        spec.name,
-                    "description": spec.description,
-                    "parameters":  spec.input_schema,
-                },
+        let oai_tools: Vec<Value> = tools
+            .iter()
+            .map(|spec| {
+                serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name":        spec.name,
+                        "description": spec.description,
+                        "parameters":  spec.input_schema,
+                    },
+                })
             })
-        }).collect();
-        body["tools"]       = Value::Array(oai_tools);
+            .collect();
+        body["tools"] = Value::Array(oai_tools);
         body["tool_choice"] = Value::String("auto".into());
     }
 
@@ -400,9 +424,9 @@ fn xai_reasoning_effort_for(model: &str, env_effort: Option<&str>) -> Option<&'s
 
 #[derive(Default)]
 struct ToolCallState {
-    id:            String,
-    name:          String,
-    args:          String,
+    id: String,
+    name: String,
+    args: String,
     extra_content: Option<Value>,
 }
 
@@ -416,25 +440,40 @@ struct ToolCallState {
 fn merge_reasoning_detail(acc: &mut Vec<Value>, item: &Value) -> Option<String> {
     let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
     let item_index = item.get("index").and_then(Value::as_u64);
-    let item_id = item.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let item_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
 
     let visible_delta = match item_type {
         "reasoning.text" => item.get("text").and_then(Value::as_str).map(str::to_owned),
-        "reasoning.summary" => item.get("summary").and_then(Value::as_str).map(str::to_owned),
+        "reasoning.summary" => item
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         _ => None,
     };
 
     match item_type {
         "reasoning.text" | "reasoning.summary" => {
-            let text_key = if item_type == "reasoning.text" { "text" } else { "summary" };
+            let text_key = if item_type == "reasoning.text" {
+                "text"
+            } else {
+                "summary"
+            };
             let target_pos = acc.iter().rposition(|existing| {
                 if existing.get("type").and_then(Value::as_str) != Some(item_type) {
                     return false;
                 }
                 let ex_index = existing.get("index").and_then(Value::as_u64);
-                let ex_id = existing.get("id").and_then(Value::as_str).filter(|s| !s.is_empty());
+                let ex_id = existing
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
                 match (item_index, item_id) {
-                    (Some(i), Some(id)) => ex_index == Some(i) && (ex_id == Some(id) || ex_id.is_none()),
+                    (Some(i), Some(id)) => {
+                        ex_index == Some(i) && (ex_id == Some(id) || ex_id.is_none())
+                    }
                     (Some(i), None) => ex_index == Some(i),
                     (None, Some(id)) => ex_id == Some(id),
                     (None, None) => true,
@@ -444,10 +483,21 @@ fn merge_reasoning_detail(acc: &mut Vec<Value>, item: &Value) -> Option<String> 
             if let Some(pos) = target_pos {
                 if let Some(obj) = acc[pos].as_object_mut() {
                     if let Some(delta_s) = item.get(text_key).and_then(Value::as_str) {
-                        let cur = obj.get(text_key).and_then(Value::as_str).unwrap_or("").to_owned();
-                        obj.insert(text_key.to_string(), Value::String(format!("{cur}{delta_s}")));
+                        let cur = obj
+                            .get(text_key)
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        obj.insert(
+                            text_key.to_string(),
+                            Value::String(format!("{cur}{delta_s}")),
+                        );
                     }
-                    if let Some(sig) = item.get("signature").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if let Some(sig) = item
+                        .get("signature")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
                         obj.insert("signature".to_string(), Value::String(sig.to_owned()));
                     }
                     for meta_key in ["id", "format", "index"] {
@@ -688,7 +738,9 @@ mod tests {
     use super::*;
     use futures_util::StreamExt;
 
-    fn make_sse(lines: &[&str]) -> impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> {
+    fn make_sse(
+        lines: &[&str],
+    ) -> impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> {
         let payload: bytes::Bytes = lines.join("\n").into();
         futures_util::stream::once(async move { Ok::<_, reqwest::Error>(payload) })
     }
@@ -703,10 +755,18 @@ mod tests {
         ]);
 
         let chunks: Vec<Chunk> = sse_to_chunks(sse)
-            .collect::<Vec<_>>().await.into_iter().map(|r| r.unwrap()).collect();
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
 
-        assert!(chunks.iter().any(|c| matches!(c, Chunk::TextDelta(t) if t == "hello")));
-        assert!(chunks.iter().any(|c| matches!(c, Chunk::TextBlock(t) if t == "hello world")));
+        assert!(chunks
+            .iter()
+            .any(|c| matches!(c, Chunk::TextDelta(t) if t == "hello")));
+        assert!(chunks
+            .iter()
+            .any(|c| matches!(c, Chunk::TextBlock(t) if t == "hello world")));
         assert!(chunks.iter().any(|c| matches!(c, Chunk::Done)));
     }
 
@@ -720,32 +780,38 @@ mod tests {
         ]);
 
         let chunks: Vec<Chunk> = sse_to_chunks(sse)
-            .collect::<Vec<_>>().await.into_iter().map(|r| r.unwrap()).collect();
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|r| r.unwrap())
+            .collect();
 
-        let tool = chunks.iter().find(|c| {
-            matches!(c, Chunk::ToolUse { id, name, .. } if id == "call_1" && name == "recall")
-        });
+        let tool = chunks.iter().find(
+            |c| matches!(c, Chunk::ToolUse { id, name, .. } if id == "call_1" && name == "recall"),
+        );
         assert!(tool.is_some(), "expected ToolUse chunk");
     }
 
     #[tokio::test]
     async fn history_converts_tool_results() {
         let history = vec![
-            Message::User { content: vec![ContentBlock::Text { text: "hi".into() }] },
-            Message::Assistant { content: vec![
-                ContentBlock::ToolUse {
+            Message::User {
+                content: vec![ContentBlock::Text { text: "hi".into() }],
+            },
+            Message::Assistant {
+                content: vec![ContentBlock::ToolUse {
                     id: "call_1".into(),
                     name: "run_command".into(),
                     input: serde_json::json!({"cmd": "ls"}),
-                },
-            ]},
-            Message::User { content: vec![
-                ContentBlock::ToolResult {
+                }],
+            },
+            Message::User {
+                content: vec![ContentBlock::ToolResult {
                     tool_use_id: "call_1".into(),
                     content: Value::String("file.txt".into()),
                     is_error: false,
-                },
-            ]},
+                }],
+            },
         ];
 
         let body = build_body("test-model", &history, &[], None);
@@ -762,19 +828,26 @@ mod tests {
 
     #[test]
     fn user_attached_image_rides_inline_as_multimodal() {
-        let history = vec![
-            Message::User { content: vec![
-                ContentBlock::Text { text: "what is this?".into() },
-                ContentBlock::Image { media_type: "image/jpeg".into(), data: "QUJD".into() },
-            ]},
-        ];
+        let history = vec![Message::User {
+            content: vec![
+                ContentBlock::Text {
+                    text: "what is this?".into(),
+                },
+                ContentBlock::Image {
+                    media_type: "image/jpeg".into(),
+                    data: "QUJD".into(),
+                },
+            ],
+        }];
         let body = build_body("test-model", &history, &[], None);
         let msgs = body["messages"].as_array().unwrap();
 
         // One user message whose content is a multimodal parts array: text + image_url.
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0]["role"], "user");
-        let parts = msgs[0]["content"].as_array().expect("multimodal content array");
+        let parts = msgs[0]["content"]
+            .as_array()
+            .expect("multimodal content array");
         assert_eq!(parts[0]["type"], "text");
         assert_eq!(parts[0]["text"], "what is this?");
         assert_eq!(parts[1]["type"], "image_url");
@@ -784,9 +857,18 @@ mod tests {
     #[test]
     fn xai_reasoning_effort_defaults_low_for_grok_45() {
         assert_eq!(xai_reasoning_effort_for("grok-4.5", None), Some("low"));
-        assert_eq!(xai_reasoning_effort_for("grok-4.5-latest", None), Some("low"));
-        assert_eq!(xai_reasoning_effort_for("grok-4.5", Some("high")), Some("high"));
-        assert_eq!(xai_reasoning_effort_for("grok-4.5", Some("medium")), Some("medium"));
+        assert_eq!(
+            xai_reasoning_effort_for("grok-4.5-latest", None),
+            Some("low")
+        );
+        assert_eq!(
+            xai_reasoning_effort_for("grok-4.5", Some("high")),
+            Some("high")
+        );
+        assert_eq!(
+            xai_reasoning_effort_for("grok-4.5", Some("medium")),
+            Some("medium")
+        );
         assert_eq!(xai_reasoning_effort_for("grok-4.5", Some("nope")), None);
         // Non-Grok models must never receive the field.
         assert_eq!(xai_reasoning_effort_for("qwen3:27b", None), None);
@@ -857,7 +939,10 @@ mod tests {
         let (thinking, sig) = chunks
             .iter()
             .find_map(|c| match c {
-                Chunk::ThinkingBlock { thinking, signature } => Some((thinking.clone(), signature.clone())),
+                Chunk::ThinkingBlock {
+                    thinking,
+                    signature,
+                } => Some((thinking.clone(), signature.clone())),
                 _ => None,
             })
             .expect("expected ThinkingBlock");
@@ -865,11 +950,22 @@ mod tests {
         assert!(sig.starts_with(OAI_REASONING_SIG_PREFIX));
 
         let history = vec![
-            Message::User { content: vec![ContentBlock::Text { text: "say hi".into() }] },
+            Message::User {
+                content: vec![ContentBlock::Text {
+                    text: "say hi".into(),
+                }],
+            },
             Message::Assistant {
                 content: vec![
-                    ContentBlock::Thinking { thinking, signature: sig },
-                    ContentBlock::ToolUse { id: tid, name: tname, input: tinput },
+                    ContentBlock::Thinking {
+                        thinking,
+                        signature: sig,
+                    },
+                    ContentBlock::ToolUse {
+                        id: tid,
+                        name: tname,
+                        input: tinput,
+                    },
                 ],
             },
             Message::User {
@@ -882,9 +978,17 @@ mod tests {
         ];
 
         // OpenRouter replays reasoning_details intact
-        let or_body = build_body_for_backend("openrouter", "google/gemini-neon-latest", &history, &[], None);
+        let or_body = build_body_for_backend(
+            "openrouter",
+            "google/gemini-neon-latest",
+            &history,
+            &[],
+            None,
+        );
         let assistant_msg = &or_body["messages"][1];
-        let rd = assistant_msg["reasoning_details"].as_array().expect("reasoning_details replayed");
+        let rd = assistant_msg["reasoning_details"]
+            .as_array()
+            .expect("reasoning_details replayed");
         assert_eq!(rd.len(), 2);
         assert_eq!(rd[0]["type"], "reasoning.summary");
         assert_eq!(rd[0]["summary"], "Checking peers.");
@@ -913,19 +1017,27 @@ mod tests {
         let (thinking, sig) = chunks
             .iter()
             .find_map(|c| match c {
-                Chunk::ThinkingBlock { thinking, signature } => Some((thinking.clone(), signature.clone())),
+                Chunk::ThinkingBlock {
+                    thinking,
+                    signature,
+                } => Some((thinking.clone(), signature.clone())),
                 _ => None,
             })
             .expect("expected ThinkingBlock holding tool extra_content");
 
-        let history = vec![
-            Message::Assistant {
-                content: vec![
-                    ContentBlock::Thinking { thinking, signature: sig },
-                    ContentBlock::ToolUse { id: "call_g1".into(), name: "status".into(), input: serde_json::json!({}) },
-                ],
-            },
-        ];
+        let history = vec![Message::Assistant {
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking,
+                    signature: sig,
+                },
+                ContentBlock::ToolUse {
+                    id: "call_g1".into(),
+                    name: "status".into(),
+                    input: serde_json::json!({}),
+                },
+            ],
+        }];
         let body = build_body_for_backend("oai", "gemini-2.5-pro", &history, &[], None);
         assert_eq!(
             body["messages"][0]["tool_calls"][0]["extra_content"]["google"]["thought_signature"],
@@ -944,7 +1056,13 @@ mod tests {
                 ContentBlock::Text { text: "hi".into() },
             ],
         }];
-        let body = build_body_for_backend("openrouter", "google/gemini-neon-latest", &history, &[], None);
+        let body = build_body_for_backend(
+            "openrouter",
+            "google/gemini-neon-latest",
+            &history,
+            &[],
+            None,
+        );
         assert!(body["messages"][0].get("reasoning_details").is_none());
         assert_eq!(body["messages"][0]["content"], "hi");
     }
@@ -955,6 +1073,9 @@ mod tests {
             r#"data: {"error":{"code":400,"message":"Thought signature is not valid"}}"#,
         ]);
         let results: Vec<anyhow::Result<Chunk>> = sse_to_chunks(sse).collect().await;
-        assert!(results.iter().any(|r| r.is_err()), "expected stream error to propagate");
+        assert!(
+            results.iter().any(|r| r.is_err()),
+            "expected stream error to propagate"
+        );
     }
 }

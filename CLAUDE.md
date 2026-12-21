@@ -4,14 +4,16 @@
 > Replaces Chromium kiosk with a single self-contained binary (~30 MB). agentd is unchanged.
 > Runs on any spare device — Pi Zero 2W to GPU workstation.
 
-**This file is the lean core** (2026-07-21 refactor — the fat moved out, load on demand):
+**This file is the lean Claude compatibility pointer** (for the active Gemini-era operating charter, port registry, and binding decisions `D1`–`D18`, read **[`GEMINI.md`](GEMINI.md)** and **[`docs/CHARTER.md`](docs/CHARTER.md)** first):
 
+- **`GEMINI.md` — primary agent operating charter, sibling map, colony port registry, and verification gauntlet.**
+- **`docs/CHARTER.md` — binding architectural & security decisions (`D1`–`D18`).**
 - **`docs/gotchas.md` — the invariant ledger. MANDATORY: before modifying any subsystem, grep it for that subsystem and read the matching entries.** Most entries were written after something broke on a live node; new gotchas go THERE, not here.
 - `docs/env-vars.md` — every environment variable (agentd, ui-slint, voice, sensors, cache, install).
 - `docs/agentd-protocol.md` — the WS wire contract (events, frames, session routing, examples).
 - Deferred/post-v1 ledger → end of `docs/build-roadmap.md`.
 
-Reference runtime: `../ApexOS` (Rust — **do NOT modify**). Siblings: `../Occipital-RS` (web cortex, standalone), `../Imaginarium-RS` (xAI-Imagine image/video-gen node, standalone), `../Sonus-RS` (Suno music-gen MCP plugin, standalone — replaces python hermes-sonus), ApexOS-RV (`github.com/buckster123/ApexOS-RV`, no_std RISC-V — pins `apexos-protocol` as its wire contract).
+Reference runtime: `../ApexOS` (Rust — **do NOT modify**). Core mandatory sibling: `../CerebroCortex-RS` (`cerebro-mcp` 67-tool cognitive substrate + `:8765` `cerebro-api`/Lucida + `cerebro` CLI). Optional siblings: `../Occipital-RS` (web cortex, default-on), `../Imaginarium-RS` (image/video/audio/visual studio), `../Sonus-RS` (Suno music-gen MCP plugin), `../Aditus-RS` (MCP/OpenAPI airlock), `../ApexAstro-RS` (cosmic discovery MCP), ApexOS-RV (`github.com/buckster123/ApexOS-RV`, `no_std` RISC-V — pins `apexos-protocol` as its wire contract).
 
 ---
 
@@ -72,7 +74,7 @@ agentd serves `ws://localhost:8787/ws` + REST; ui-slint renders via KMS/DRM (kio
 
 | Detail | Value |
 |--------|-------|
-| SSH | `ssh apex1@192.168.0.158` (LAN only, pw: `abnudc1337`) — borrowed board, separate drive for RS |
+| SSH | `ssh apex1@<pi-lan-ip>` (LAN SSH key auth — never commit passwords or tokens in docs) |
 | OS | Debian trixie headless |
 | Binary | `/usr/local/bin/apexos-rs-ui` |
 | Service | `/etc/systemd/system/apexos-rs-ui.service` |
@@ -107,8 +109,8 @@ One-time: `sudo apt-get install -y libfontconfig1-dev libxkbcommon-dev libinput-
 No Pi needed — connect to the Pi's agentd over LAN (install.sh seeds `AGENTD_BIND=0.0.0.0:8787`, token-gated):
 
 ```bash
-AGENTD_TOKEN=$(ssh apex1@192.168.0.158 'sudo grep -oP "(?<=AGENTD_TOKEN=).*" /etc/agentd/env') \
-AGENTD_WS=ws://192.168.0.158:8787/ws cargo run
+AGENTD_TOKEN=$(ssh apex1@<pi-lan-ip> 'sudo grep -oP "(?<=AGENTD_TOKEN=).*" /etc/agentd/env') \
+AGENTD_WS=ws://<pi-lan-ip>:8787/ws cargo run -p ui-slint
 ```
 
 `SLINT_BACKEND` auto-detects `winit` when `DISPLAY`/`WAYLAND_DISPLAY` is set. `SLINT_FULLSCREEN=1` simulates kiosk.

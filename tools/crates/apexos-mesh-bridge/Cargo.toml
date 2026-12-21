@@ -2,6 +2,7 @@
 name = "apexos-mesh-bridge"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "ApexNET P3 — the Pi↔brainstem UART bridge: link FSM, frame codec (apexos-mesh-proto), fault-hardened deframing, plus the brainstem simulator for hardware-free bench work."
 
 [[bin]]

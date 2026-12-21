@@ -79,7 +79,9 @@ async fn daemon(dev: String, baud: u32, stats_secs: u64) {
     // Cortex link. Absent (AGENTD_MESH_WS unset) the bridge stays useful on
     // its own: frames are logged, which is how the P3 bench worked and how a
     // board is debugged without a daemon.
-    let cortex_ws = std::env::var("AGENTD_MESH_WS").ok().filter(|s| !s.is_empty());
+    let cortex_ws = std::env::var("AGENTD_MESH_WS")
+        .ok()
+        .filter(|s| !s.is_empty());
     // Cortex → radio. Broadcast so each reconnected link can subscribe
     // afresh without the cortex needing to know a link was replaced.
     let (to_radio, _) = tokio::sync::broadcast::channel::<apexos_mesh_proto::MeshFrame>(64);
@@ -96,7 +98,11 @@ async fn daemon(dev: String, baud: u32, stats_secs: u64) {
                     while let Some(frame) = inbound_rx.recv().await {
                         eprintln!(
                             "[apexos-mesh-bridge] rx ver={} class={:?} sender={} ctr={} ct={}B",
-                            frame.ver, frame.class, frame.sender, frame.ctr, frame.ct.len()
+                            frame.ver,
+                            frame.class,
+                            frame.sender,
+                            frame.ctr,
+                            frame.ct.len()
                         );
                     }
                 }

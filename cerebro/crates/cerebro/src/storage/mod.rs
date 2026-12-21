@@ -9,7 +9,7 @@ pub use vector::VectorStore;
 /// Graph and vector index are rebuilt from SQLite on init (single source of truth).
 pub struct StorageCoordinator {
     pub sqlite: SqliteStore,
-    pub graph:  graph::GraphStore,
+    pub graph: graph::GraphStore,
     pub vector: vector::VectorStore,
     /// `PRAGMA data_version` at the time the graph was last (re)built (CB-003).
     /// The pragma changes only when ANOTHER connection commits, so comparing it
@@ -24,9 +24,14 @@ impl StorageCoordinator {
         // Version read BEFORE the rebuild: a foreign commit racing the rebuild
         // then re-flags as stale (one redundant refresh, never a missed one).
         let graph_data_version = sqlite.data_version().await?;
-        let graph  = graph::GraphStore::rebuild_from_db(&sqlite).await?;
+        let graph = graph::GraphStore::rebuild_from_db(&sqlite).await?;
         let vector = vector::VectorStore::new(&sqlite, &config.embed_model).await?;
-        Ok(Self { sqlite, graph, vector, graph_data_version })
+        Ok(Self {
+            sqlite,
+            graph,
+            vector,
+            graph_data_version,
+        })
     }
 
     /// Whether another process has committed to the database since this

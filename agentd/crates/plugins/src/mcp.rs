@@ -1,16 +1,16 @@
+use anyhow::{anyhow, Result};
+use apexos_core::{ToolOutput, ToolSpec};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
-use anyhow::{anyhow, Result};
-use serde_json::{json, Value};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     process::Child,
     sync::{oneshot, Mutex},
 };
-use apexos_core::{ToolOutput, ToolSpec};
 
 /// MCP protocol version we negotiate.
 const PROTOCOL_VERSION: &str = "2024-11-05";
@@ -26,17 +26,23 @@ const HANDSHAKE_TIMEOUT_SECS: u64 = 15;
 /// pending oneshot channels keyed by request id.
 pub struct McpClient {
     write_tx: tokio::sync::mpsc::Sender<String>,
-    pending:  Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
-    closed:   Arc<AtomicBool>,
-    next_id:  Arc<AtomicU64>,
+    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>,
+    closed: Arc<AtomicBool>,
+    next_id: Arc<AtomicU64>,
 }
 
 impl McpClient {
     /// Attach to a freshly-spawned child, wiring stdin/stdout.
     /// Call [`initialize`] next; do NOT send any requests before that.
     pub async fn attach(child: &mut Child) -> Result<Self> {
-        let stdin  = child.stdin .take().ok_or_else(|| anyhow!("child has no stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("child has no stdout"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("child has no stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("child has no stdout"))?;
         let (client, _closed) = Self::attach_io(stdout, stdin).await?;
         Ok(client)
     }
@@ -73,7 +79,7 @@ impl McpClient {
                     continue;
                 }
                 let msg: Value = match serde_json::from_str(&line) {
-                    Ok(v)  => v,
+                    Ok(v) => v,
                     Err(_) => continue,
                 };
                 if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
@@ -114,43 +120,62 @@ impl McpClient {
                 "clientInfo":      { "name": "agentd", "version": env!("CARGO_PKG_VERSION") },
             }),
             std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
-        ).await?;
+        )
+        .await?;
         // initialized notification has no id and expects no response.
         self.notify("notifications/initialized", json!({})).await
     }
 
     /// Retrieve the tool manifest from the server.
     pub async fn list_tools(&self) -> Result<Vec<ToolSpec>> {
-        let result = self.request_with_timeout(
-            "tools/list",
-            json!({}),
-            std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
-        ).await?;
+        let result = self
+            .request_with_timeout(
+                "tools/list",
+                json!({}),
+                std::time::Duration::from_secs(HANDSHAKE_TIMEOUT_SECS),
+            )
+            .await?;
         let tools = result["tools"]
             .as_array()
             .ok_or_else(|| anyhow!("tools/list: missing tools array"))?;
 
-        tools.iter().map(|t| {
-            Ok(ToolSpec {
-                name:         t["name"].as_str()
-                                  .ok_or_else(|| anyhow!("tool missing name"))?.to_string(),
-                description:  t.get("description").and_then(|v| v.as_str())
-                                  .unwrap_or("").to_string(),
-                input_schema: t.get("inputSchema").cloned().unwrap_or(json!({})),
+        tools
+            .iter()
+            .map(|t| {
+                Ok(ToolSpec {
+                    name: t["name"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("tool missing name"))?
+                        .to_string(),
+                    description: t
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    input_schema: t.get("inputSchema").cloned().unwrap_or(json!({})),
+                })
             })
-        }).collect()
+            .collect()
     }
 
     /// Invoke a tool by name.
     pub async fn call_tool(&self, name: &str, args: &Value) -> Result<ToolOutput> {
-        let result = self.request("tools/call", json!({
-            "name":      name,
-            "arguments": args,
-        })).await?;
+        let result = self
+            .request(
+                "tools/call",
+                json!({
+                    "name":      name,
+                    "arguments": args,
+                }),
+            )
+            .await?;
 
-        let is_error = result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false);
+        let is_error = result
+            .get("isError")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         Ok(ToolOutput {
-            ok:      !is_error,
+            ok: !is_error,
             content: result.get("content").cloned().unwrap_or(Value::Null),
         })
     }
@@ -164,7 +189,9 @@ impl McpClient {
         // DirectCall, and the pending entry is reclaimed instead of leaking.
         let timeout = std::time::Duration::from_secs(
             std::env::var("AGENTD_TOOL_RESULT_TIMEOUT_SECS")
-                .ok().and_then(|s| s.parse().ok()).unwrap_or(1800),
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(1800),
         );
         self.request_with_timeout(method, params, timeout).await
     }
@@ -185,18 +212,21 @@ impl McpClient {
             map.insert(id, tx);
         }
 
-        if let Err(e) = self.send_line(&json!({
-            "jsonrpc": "2.0",
-            "id":      id,
-            "method":  method,
-            "params":  params,
-        })).await {
+        if let Err(e) = self
+            .send_line(&json!({
+                "jsonrpc": "2.0",
+                "id":      id,
+                "method":  method,
+                "params":  params,
+            }))
+            .await
+        {
             self.pending.lock().await.remove(&id);
             return Err(e);
         }
 
         let response = match tokio::time::timeout(timeout, rx).await {
-            Ok(r)  => r.map_err(|_| anyhow!("MCP server closed before responding to {method}"))?,
+            Ok(r) => r.map_err(|_| anyhow!("MCP server closed before responding to {method}"))?,
             Err(_) => {
                 self.pending.lock().await.remove(&id);
                 anyhow::bail!(
@@ -218,12 +248,15 @@ impl McpClient {
             "jsonrpc": "2.0",
             "method":  method,
             "params":  params,
-        })).await
+        }))
+        .await
     }
 
     async fn send_line(&self, msg: &Value) -> Result<()> {
         let line = format!("{msg}\n");
-        self.write_tx.send(line).await
+        self.write_tx
+            .send(line)
+            .await
             .map_err(|_| anyhow!("MCP writer task is gone"))
     }
 }
@@ -263,15 +296,21 @@ mod tests {
 
     #[test]
     fn tool_output_json_accepts_bare_object_and_json_string() {
-        assert_eq!(tool_output_json(&json!({"id": "mem_2"})).unwrap()["id"], "mem_2");
-        assert_eq!(tool_output_json(&json!("{\"id\":\"mem_3\"}")).unwrap()["id"], "mem_3");
+        assert_eq!(
+            tool_output_json(&json!({"id": "mem_2"})).unwrap()["id"],
+            "mem_2"
+        );
+        assert_eq!(
+            tool_output_json(&json!("{\"id\":\"mem_3\"}")).unwrap()["id"],
+            "mem_3"
+        );
         assert!(tool_output_json(&json!([{ "type": "text", "text": "not json" }])).is_none());
         assert!(tool_output_json(&json!(42)).is_none());
     }
 
     #[tokio::test]
     async fn attach_io_handshakes_over_duplex() {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, duplex};
+        use tokio::io::{duplex, AsyncBufReadExt, AsyncWriteExt, BufReader};
         let (client_end, server_end) = duplex(4096);
         let (server_r, mut server_w) = tokio::io::split(server_end);
         let (client_r, client_w) = tokio::io::split(client_end);
@@ -314,12 +353,9 @@ mod tests {
         drop(server_end);
         let _ = closed.await;
 
-        let res = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            client.initialize(),
-        )
-        .await
-        .expect("initialize must fail immediately on EOF, not hang until timeout");
+        let res = tokio::time::timeout(std::time::Duration::from_secs(1), client.initialize())
+            .await
+            .expect("initialize must fail immediately on EOF, not hang until timeout");
         assert!(res.is_err());
     }
 
@@ -335,12 +371,9 @@ mod tests {
             drop(server_end);
         });
 
-        let res = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            client.initialize(),
-        )
-        .await
-        .expect("in-flight initialize must wake immediately on EOF");
+        let res = tokio::time::timeout(std::time::Duration::from_secs(1), client.initialize())
+            .await
+            .expect("in-flight initialize must wake immediately on EOF");
         assert!(res.is_err());
     }
 }

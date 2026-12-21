@@ -28,7 +28,10 @@ fn main() {
     // Emitting any rerun-if-changed disables Cargo's default full-package rescan
     // for this build script, which is correct: the embed depends only on git
     // state, never on the crate's source files.
-    if let Ok(out) = Command::new("git").args(["rev-parse", "--git-dir"]).output() {
+    if let Ok(out) = Command::new("git")
+        .args(["rev-parse", "--git-dir"])
+        .output()
+    {
         if out.status.success() {
             if let Ok(gitdir) = String::from_utf8(out.stdout) {
                 let gitdir = gitdir.trim();

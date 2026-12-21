@@ -79,9 +79,21 @@ mod tests {
         let log_dir = dir.path().to_path_buf();
         let handle = tokio::spawn(run_log_writer(log_dir.clone(), rx));
 
-        tx.send(Event::UserPrompt { session: SessionId(1), text: "hello".into(), images: vec![] }).unwrap();
-        tx.send(Event::AgentText  { session: SessionId(1), delta: "hi".into() }).unwrap();
-        tx.send(Event::TurnComplete { session: SessionId(1) }).unwrap();
+        tx.send(Event::UserPrompt {
+            session: SessionId(1),
+            text: "hello".into(),
+            images: vec![],
+        })
+        .unwrap();
+        tx.send(Event::AgentText {
+            session: SessionId(1),
+            delta: "hi".into(),
+        })
+        .unwrap();
+        tx.send(Event::TurnComplete {
+            session: SessionId(1),
+        })
+        .unwrap();
 
         // Give the writer task a moment to flush.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -105,7 +117,7 @@ mod tests {
         // First line is the user_prompt, last is turn_complete.
         let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(first["type"], "user_prompt");
-        let last: serde_json::Value  = serde_json::from_str(lines[2]).unwrap();
+        let last: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
         assert_eq!(last["type"], "turn_complete");
     }
 

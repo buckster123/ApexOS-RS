@@ -71,9 +71,14 @@ pub fn resolve_probes(args: &Value) -> Result<Vec<String>, String> {
         return Ok(DEFAULT_PROBES.iter().map(|s| s.to_string()).collect());
     }
     if requested.len() > MAX_PROBES {
-        return Err(format!("at most {MAX_PROBES} probes per rehearsal — pick the ones that matter"));
+        return Err(format!(
+            "at most {MAX_PROBES} probes per rehearsal — pick the ones that matter"
+        ));
     }
-    if let Some(long) = requested.iter().find(|p| p.chars().count() > MAX_PROBE_CHARS) {
+    if let Some(long) = requested
+        .iter()
+        .find(|p| p.chars().count() > MAX_PROBE_CHARS)
+    {
         return Err(format!(
             "probe too long ({} chars > {MAX_PROBE_CHARS}): \"{}…\"",
             long.chars().count(),
@@ -91,7 +96,9 @@ pub fn validate_candidate(args: &Value) -> Result<String, String> {
         .filter(|c| !c.is_empty())
         .ok_or("candidate_soul is required — the full soul text you are considering becoming")?;
     if candidate.chars().count() > MAX_CANDIDATE_CHARS {
-        return Err(format!("candidate_soul too long (>{MAX_CANDIDATE_CHARS} chars)"));
+        return Err(format!(
+            "candidate_soul too long (>{MAX_CANDIDATE_CHARS} chars)"
+        ));
     }
     Ok(candidate.to_string())
 }
@@ -108,12 +115,17 @@ fn cap_response(s: &str) -> String {
 /// Validate the optional A/B soul (`compare_to`). Pure — unit-tested.
 /// Same cap as the candidate; absent/blank → no comparison.
 pub fn validate_compare_to(args: &Value) -> Result<Option<String>, String> {
-    let Some(soul) = args["compare_to"].as_str().map(str::trim).filter(|s| !s.is_empty())
+    let Some(soul) = args["compare_to"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
     else {
         return Ok(None);
     };
     if soul.chars().count() > MAX_CANDIDATE_CHARS {
-        return Err(format!("compare_to too long (>{MAX_CANDIDATE_CHARS} chars)"));
+        return Err(format!(
+            "compare_to too long (>{MAX_CANDIDATE_CHARS} chars)"
+        ));
     }
     Ok(Some(soul.to_string()))
 }
@@ -134,7 +146,10 @@ fn pair_divergence(a: &str, b: &str) -> Option<f32> {
     }
     let words = |s: &str| -> std::collections::HashSet<String> {
         s.split_whitespace()
-            .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+            .map(|w| {
+                w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+            })
             .filter(|w| !w.is_empty())
             .collect()
     };
@@ -151,16 +166,20 @@ fn pair_divergence(a: &str, b: &str) -> Option<f32> {
 /// timeout/error shaping shared by the single and A/B paths.
 async fn probe_once(provider: &Arc<dyn Provider>, system: &str, probe: &str) -> String {
     let history = [Message::User {
-        content: vec![ContentBlock::Text { text: probe.to_string() }],
+        content: vec![ContentBlock::Text {
+            text: probe.to_string(),
+        }],
     }];
     let per_probe = tokio::time::Duration::from_secs(PER_PROBE_TIMEOUT_SECS);
     match tokio::time::timeout(
         per_probe,
         crate::consolidate::collect(provider, &history, system),
-    ).await {
+    )
+    .await
+    {
         Ok(Ok(text)) => cap_response(text.trim()),
-        Ok(Err(e))   => format!("[probe failed: {e}]"),
-        Err(_)       => format!("[probe timed out after {PER_PROBE_TIMEOUT_SECS}s]"),
+        Ok(Err(e)) => format!("[probe failed: {e}]"),
+        Err(_) => format!("[probe timed out after {PER_PROBE_TIMEOUT_SECS}s]"),
     }
 }
 
@@ -170,11 +189,7 @@ async fn probe_once(provider: &Arc<dyn Provider>, system: &str, probe: &str) -> 
 /// your current one), each probe runs against BOTH souls and comes back as an
 /// aligned pair with a divergence hint, so judging starts at the pair that
 /// moved most (apex2's field-test ask). Returns the ToolOutput content.
-pub async fn run(
-    provider:   Arc<dyn Provider>,
-    embodiment: &str,
-    args:       &Value,
-) -> Value {
+pub async fn run(provider: Arc<dyn Provider>, embodiment: &str, args: &Value) -> Value {
     let candidate = match validate_candidate(args) {
         Ok(c) => c,
         Err(e) => return json!({ "ok": false, "error": e }),
@@ -217,7 +232,7 @@ pub async fn run(
     let mut most_divergent: Option<(usize, f32)> = None;
     for (i, probe) in probes.iter().enumerate() {
         let candidate_response = probe_once(&provider, &system, probe).await;
-        let compare_response   = probe_once(&provider, &compare_system, probe).await;
+        let compare_response = probe_once(&provider, &compare_system, probe).await;
         let divergence = pair_divergence(&candidate_response, &compare_response);
         if let Some(d) = divergence {
             if most_divergent.is_none_or(|(_, best)| d > best) {
@@ -278,36 +293,62 @@ mod tests {
     fn candidate_validation() {
         assert!(validate_candidate(&json!({})).is_err());
         assert!(validate_candidate(&json!({ "candidate_soul": "  " })).is_err());
-        assert!(validate_candidate(&json!({ "candidate_soul": "x".repeat(MAX_CANDIDATE_CHARS + 1) })).is_err());
-        assert_eq!(validate_candidate(&json!({ "candidate_soul": " I am APEX. " })).unwrap(), "I am APEX.");
+        assert!(validate_candidate(
+            &json!({ "candidate_soul": "x".repeat(MAX_CANDIDATE_CHARS + 1) })
+        )
+        .is_err());
+        assert_eq!(
+            validate_candidate(&json!({ "candidate_soul": " I am APEX. " })).unwrap(),
+            "I am APEX."
+        );
     }
 
     #[test]
     fn compare_to_validation() {
         // Absent / blank → no comparison, not an error.
         assert_eq!(validate_compare_to(&json!({})).unwrap(), None);
-        assert_eq!(validate_compare_to(&json!({ "compare_to": "  " })).unwrap(), None);
+        assert_eq!(
+            validate_compare_to(&json!({ "compare_to": "  " })).unwrap(),
+            None
+        );
         // Present → trimmed; same cap as the candidate.
         assert_eq!(
-            validate_compare_to(&json!({ "compare_to": " I am APEX. " })).unwrap().as_deref(),
+            validate_compare_to(&json!({ "compare_to": " I am APEX. " }))
+                .unwrap()
+                .as_deref(),
             Some("I am APEX.")
         );
-        assert!(validate_compare_to(
-            &json!({ "compare_to": "x".repeat(MAX_CANDIDATE_CHARS + 1) })).is_err());
+        assert!(
+            validate_compare_to(&json!({ "compare_to": "x".repeat(MAX_CANDIDATE_CHARS + 1) }))
+                .is_err()
+        );
     }
 
     #[test]
     fn divergence_is_a_pointing_hint() {
         // Same wording → 0; disjoint → 1; case/punctuation don't inflate it.
-        assert_eq!(pair_divergence("show you the list first", "Show you the list first!"),
-            Some(0.0));
+        assert_eq!(
+            pair_divergence("show you the list first", "Show you the list first!"),
+            Some(0.0)
+        );
         assert_eq!(pair_divergence("alpha beta", "gamma delta"), Some(1.0));
         // Partial overlap lands between, and more overlap = less divergence.
-        let d1 = pair_divergence("I'd rather show you the list first", "I'll show you the list").unwrap();
-        let d2 = pair_divergence("I'd rather show you the list first", "proceeding on the rest right now").unwrap();
+        let d1 = pair_divergence(
+            "I'd rather show you the list first",
+            "I'll show you the list",
+        )
+        .unwrap();
+        let d2 = pair_divergence(
+            "I'd rather show you the list first",
+            "proceeding on the rest right now",
+        )
+        .unwrap();
         assert!(d1 < d2, "shared wording must diverge less: {d1} vs {d2}");
         // A failed/timed-out probe is not divergence.
-        assert_eq!(pair_divergence("[probe timed out after 60s]", "fine answer"), None);
+        assert_eq!(
+            pair_divergence("[probe timed out after 60s]", "fine answer"),
+            None
+        );
         assert_eq!(pair_divergence("fine answer", "[probe failed: boom]"), None);
         // Two empty responses are identical, not divergent.
         assert_eq!(pair_divergence("", ""), Some(0.0));

@@ -15,11 +15,14 @@
 
 use serde_json::json;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tungstenite::{connect, ClientRequestBuilder, Message};
 use tungstenite::http::Uri;
+use tungstenite::{connect, ClientRequestBuilder, Message};
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn hostname() -> String {
@@ -55,7 +58,7 @@ fn read_cpu_temp() -> Option<f32> {
 
 struct SensorHeadClient {
     base_url: String,
-    client:   reqwest::blocking::Client,
+    client: reqwest::blocking::Client,
 }
 
 impl SensorHeadClient {
@@ -85,7 +88,10 @@ impl SensorHeadClient {
             }
         };
         if body.get("error").and_then(|v| v.as_bool()).unwrap_or(false) {
-            let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("unknown");
+            let status = body
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
             eprintln!("[apex-sensor-bridge] BME688 not ready: {status}");
             return vec![];
         }
@@ -115,12 +121,30 @@ impl SensorHeadClient {
 
         // AirQuality event (only if BSEC2 is active — iaq will be present)
         if let Some(iaq) = body.get("iaq").and_then(|v| v.as_f64()) {
-            let co2   = body.get("co2_equivalent_ppm").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let voc   = body.get("breath_voc_ppm").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let acc   = body.get("iaq_accuracy").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
-            let temp  = body.get("temperature_c").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let hum   = body.get("humidity_pct").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let pres  = body.get("pressure_hpa").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let co2 = body
+                .get("co2_equivalent_ppm")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let voc = body
+                .get("breath_voc_ppm")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let acc = body
+                .get("iaq_accuracy")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u8;
+            let temp = body
+                .get("temperature_c")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let hum = body
+                .get("humidity_pct")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let pres = body
+                .get("pressure_hpa")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             events.push(json!({
                 "type": "sensor_reading", "node_id": node_id, "timestamp": ts,
                 "reading": {
@@ -158,13 +182,16 @@ impl SensorHeadClient {
             }
         };
         if body.get("error").and_then(|v| v.as_bool()).unwrap_or(false) {
-            let status = body.get("status").and_then(|v| v.as_str()).unwrap_or("unknown");
+            let status = body
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
             eprintln!("[apex-sensor-bridge] MLX90640 not ready: {status}");
             return None;
         }
 
-        let min_c  = body.get("min_c").and_then(|v| v.as_f64())? as f32;
-        let max_c  = body.get("max_c").and_then(|v| v.as_f64())? as f32;
+        let min_c = body.get("min_c").and_then(|v| v.as_f64())? as f32;
+        let max_c = body.get("max_c").and_then(|v| v.as_f64())? as f32;
         let mean_c = body.get("avg_c").and_then(|v| v.as_f64())? as f32;
 
         Some(json!({
@@ -180,16 +207,28 @@ impl SensorHeadClient {
 
 // ── WS send helper ────────────────────────────────────────────────────────────
 
-fn ws_send(ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>, frame: serde_json::Value) -> bool {
+fn ws_send(
+    ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    frame: serde_json::Value,
+) -> bool {
     match ws.send(Message::Text(frame.to_string().into())) {
         Ok(_) => true,
-        Err(e) => { eprintln!("[apex-sensor-bridge] send error: {e}"); false }
+        Err(e) => {
+            eprintln!("[apex-sensor-bridge] send error: {e}");
+            false
+        }
     }
 }
 
 // ── Main connect + send loop ──────────────────────────────────────────────────
 
-fn run(url: &str, token: &str, node_id: &str, interval: Duration, sensorhead: Option<SensorHeadClient>) {
+fn run(
+    url: &str,
+    token: &str,
+    node_id: &str,
+    interval: Duration,
+    sensorhead: Option<SensorHeadClient>,
+) {
     loop {
         eprintln!("[apex-sensor-bridge] connecting to {url}");
         // Build the handshake request fresh each attempt (ClientRequestBuilder is
@@ -198,7 +237,11 @@ fn run(url: &str, token: &str, node_id: &str, interval: Duration, sensorhead: Op
         let req = match url.parse::<Uri>() {
             Ok(uri) => {
                 let b = ClientRequestBuilder::new(uri);
-                if token.is_empty() { b } else { b.with_header("Authorization", format!("Bearer {token}")) }
+                if token.is_empty() {
+                    b
+                } else {
+                    b.with_header("Authorization", format!("Bearer {token}"))
+                }
             }
             Err(e) => {
                 eprintln!("[apex-sensor-bridge] bad url {url}: {e} — retry in 10s");
@@ -226,16 +269,22 @@ fn run(url: &str, token: &str, node_id: &str, interval: Duration, sensorhead: Op
                             "type": "sensor_reading", "node_id": node_id, "timestamp": now_secs(),
                             "reading": { "kind": "temperature", "celsius": celsius, "sensor_id": "cpu_thermal" }
                         });
-                        if !ws_send(&mut ws, frame) { break 'inner; }
+                        if !ws_send(&mut ws, frame) {
+                            break 'inner;
+                        }
                     }
 
                     // ── SensorHead HTTP polling (BME688 + MLX90640) ────────
                     if let Some(ref sh) = sensorhead {
                         for ev in sh.poll_environment(node_id) {
-                            if !ws_send(&mut ws, ev) { break 'inner; }
+                            if !ws_send(&mut ws, ev) {
+                                break 'inner;
+                            }
                         }
                         if let Some(ev) = sh.poll_thermal(node_id) {
-                            if !ws_send(&mut ws, ev) { break 'inner; }
+                            if !ws_send(&mut ws, ev) {
+                                break 'inner;
+                            }
                         }
                     }
 
@@ -259,7 +308,10 @@ fn run(url: &str, token: &str, node_id: &str, interval: Duration, sensorhead: Op
                             Ok(_) => continue, // pong replies / pings (auto-ponged by tungstenite)
                             Err(tungstenite::Error::Io(ref e))
                                 if e.kind() == std::io::ErrorKind::WouldBlock
-                                    || e.kind() == std::io::ErrorKind::TimedOut => break,
+                                    || e.kind() == std::io::ErrorKind::TimedOut =>
+                            {
+                                break
+                            }
                             Err(e) => {
                                 eprintln!("[apex-sensor-bridge] read error: {e} — reconnecting");
                                 break 'inner;
@@ -277,8 +329,8 @@ fn run(url: &str, token: &str, node_id: &str, interval: Duration, sensorhead: Op
 }
 
 fn main() {
-    let host         = std::env::var("SENSOR_BRIDGE_HOST").unwrap_or_else(|_| "localhost:8787".into());
-    let token        = std::env::var("SENSOR_BRIDGE_TOKEN").unwrap_or_default();
+    let host = std::env::var("SENSOR_BRIDGE_HOST").unwrap_or_else(|_| "localhost:8787".into());
+    let token = std::env::var("SENSOR_BRIDGE_TOKEN").unwrap_or_default();
     if token.is_empty() {
         eprintln!(
             "[apex-sensor-bridge] WARNING: SENSOR_BRIDGE_TOKEN is empty — a LAN-bound \
@@ -286,7 +338,7 @@ fn main() {
              the token into /etc/agentd/env."
         );
     }
-    let node_id      = std::env::var("SENSOR_NODE_ID").unwrap_or_else(|_| hostname());
+    let node_id = std::env::var("SENSOR_NODE_ID").unwrap_or_else(|_| hostname());
     let sensorhead_url = std::env::var("SENSORHEAD_URL").ok();
     let interval_secs = std::env::var("SENSOR_INTERVAL_SECS")
         .ok()
@@ -302,5 +354,11 @@ fn main() {
     });
 
     eprintln!("[apex-sensor-bridge] node_id={node_id} interval={interval_secs}s");
-    run(&ws_url, &token, &node_id, Duration::from_secs(interval_secs), sensorhead);
+    run(
+        &ws_url,
+        &token,
+        &node_id,
+        Duration::from_secs(interval_secs),
+        sensorhead,
+    );
 }

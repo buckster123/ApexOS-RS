@@ -91,10 +91,16 @@ fn local_ipv4() -> Option<Ipv4Addr> {
     }
 }
 
-async fn probe(client: reqwest::Client, host: String, port: u16, kind: String) -> Option<DiscoveredEndpoint> {
+async fn probe(
+    client: reqwest::Client,
+    host: String,
+    port: u16,
+    kind: String,
+) -> Option<DiscoveredEndpoint> {
     let addr = format!("{host}:{port}");
     // Cheap reachability gate first, so dead hosts cost 250ms not an HTTP timeout.
-    let connect = tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await;
+    let connect =
+        tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::TcpStream::connect(&addr)).await;
     if !matches!(connect, Ok(Ok(_))) {
         return None;
     }
@@ -131,7 +137,11 @@ pub async fn discover(extra_hosts: Vec<String>) -> Vec<DiscoveredEndpoint> {
 
     let candidates: Vec<(String, u16, String)> = hosts
         .into_iter()
-        .flat_map(|h| OAI_PROBE_PORTS.iter().map(move |&(p, k)| (h.clone(), p, k.to_string())))
+        .flat_map(|h| {
+            OAI_PROBE_PORTS
+                .iter()
+                .map(move |&(p, k)| (h.clone(), p, k.to_string()))
+        })
         .collect();
 
     let mut found: Vec<DiscoveredEndpoint> = stream::iter(candidates)
@@ -144,7 +154,10 @@ pub async fn discover(extra_hosts: Vec<String>) -> Vec<DiscoveredEndpoint> {
     found.sort_by(|a, b| {
         let a_local = a.host == "127.0.0.1";
         let b_local = b.host == "127.0.0.1";
-        b_local.cmp(&a_local).then(a.host.cmp(&b.host)).then(a.url.cmp(&b.url))
+        b_local
+            .cmp(&a_local)
+            .then(a.host.cmp(&b.host))
+            .then(a.url.cmp(&b.url))
     });
     found
 }
@@ -167,7 +180,10 @@ mod tests {
     #[test]
     fn parse_models_accepts_openai_shape_only() {
         let ok = serde_json::json!({"data": [{"id": "qwen3:27b"}, {"id": "moondream"}]});
-        assert_eq!(parse_models_json(&ok).unwrap(), vec!["qwen3:27b", "moondream"]);
+        assert_eq!(
+            parse_models_json(&ok).unwrap(),
+            vec!["qwen3:27b", "moondream"]
+        );
 
         // SensorHead-ish / arbitrary JSON must not count as compute.
         assert!(parse_models_json(&serde_json::json!({"frame": [1, 2, 3]})).is_none());
@@ -175,7 +191,12 @@ mod tests {
         assert!(parse_models_json(&serde_json::Value::Null).is_none());
 
         // Empty model list is still a valid (idle) server.
-        assert_eq!(parse_models_json(&serde_json::json!({"data": []})).unwrap().len(), 0);
+        assert_eq!(
+            parse_models_json(&serde_json::json!({"data": []}))
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]

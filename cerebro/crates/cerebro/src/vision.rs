@@ -76,8 +76,8 @@ impl VisionConfig {
         let backend = std::env::var("CEREBRO_VISION_BACKEND")
             .map(|s| VisionBackend::parse(&s))
             .unwrap_or(VisionBackend::Auto);
-        let ollama_url = std::env::var("CEREBRO_VISION_URL")
-            .unwrap_or_else(|_| DEFAULT_OLLAMA_URL.to_string());
+        let ollama_url =
+            std::env::var("CEREBRO_VISION_URL").unwrap_or_else(|_| DEFAULT_OLLAMA_URL.to_string());
         let ollama_model = std::env::var("CEREBRO_VISION_MODEL")
             .unwrap_or_else(|_| DEFAULT_OLLAMA_MODEL.to_string());
         let anthropic_key = std::env::var("ANTHROPIC_API_KEY")
@@ -333,7 +333,7 @@ async fn describe_anthropic(
 use std::sync::{Arc, OnceLock};
 
 static CLIP_IMAGE: OnceLock<Option<Arc<fastembed::ImageEmbedding>>> = OnceLock::new();
-static CLIP_TEXT:  OnceLock<Option<Arc<fastembed::TextEmbedding>>> = OnceLock::new();
+static CLIP_TEXT: OnceLock<Option<Arc<fastembed::TextEmbedding>>> = OnceLock::new();
 
 fn clip_image_model() -> Option<Arc<fastembed::ImageEmbedding>> {
     CLIP_IMAGE.get_or_init(|| {
@@ -346,13 +346,23 @@ fn clip_image_model() -> Option<Arc<fastembed::ImageEmbedding>> {
 }
 
 fn clip_text_model() -> Option<Arc<fastembed::TextEmbedding>> {
-    CLIP_TEXT.get_or_init(|| {
-        use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
-        match TextEmbedding::try_new(InitOptions::new(EmbeddingModel::ClipVitB32)) {
-            Ok(m)  => { tracing::info!("CLIP text tower loaded (clip-ViT-B-32-text, 512-dim)"); Some(Arc::new(m)) }
-            Err(e) => { tracing::warn!("CLIP text tower load failed ({e}) — text→image recall unavailable"); None }
-        }
-    }).clone()
+    CLIP_TEXT
+        .get_or_init(|| {
+            use fastembed::{EmbeddingModel, InitOptions, TextEmbedding};
+            match TextEmbedding::try_new(InitOptions::new(EmbeddingModel::ClipVitB32)) {
+                Ok(m) => {
+                    tracing::info!("CLIP text tower loaded (clip-ViT-B-32-text, 512-dim)");
+                    Some(Arc::new(m))
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "CLIP text tower load failed ({e}) — text→image recall unavailable"
+                    );
+                    None
+                }
+            }
+        })
+        .clone()
 }
 
 /// Embed raw image bytes into the CLIP image space (512-dim). `Err` if the tower
@@ -361,7 +371,9 @@ pub async fn clip_embed_image(bytes: Vec<u8>) -> Result<Vec<f32>> {
     tokio::task::spawn_blocking(move || {
         let model = clip_image_model().ok_or_else(|| anyhow!("CLIP image tower unavailable"))?;
         let mut out = model.embed_bytes(&[bytes.as_slice()], None)?;
-        if out.is_empty() { return Err(anyhow!("CLIP image embed produced no vector")); }
+        if out.is_empty() {
+            return Err(anyhow!("CLIP image embed produced no vector"));
+        }
         Ok(out.remove(0))
     })
     .await?
@@ -372,7 +384,9 @@ pub async fn clip_embed_text(text: String) -> Result<Vec<f32>> {
     tokio::task::spawn_blocking(move || {
         let model = clip_text_model().ok_or_else(|| anyhow!("CLIP text tower unavailable"))?;
         let mut out = model.embed(vec![text], None)?;
-        if out.is_empty() { return Err(anyhow!("CLIP text embed produced no vector")); }
+        if out.is_empty() {
+            return Err(anyhow!("CLIP text embed produced no vector"));
+        }
         Ok(out.remove(0))
     })
     .await?
@@ -396,8 +410,14 @@ mod tests {
 
     #[test]
     fn detects_media_type_from_magic_bytes() {
-        assert_eq!(detect_media_type(&[0xFF, 0xD8, 0xFF, 0x00], Path::new("x")), "image/jpeg");
-        assert_eq!(detect_media_type(&[0x89, b'P', b'N', b'G'], Path::new("x")), "image/png");
+        assert_eq!(
+            detect_media_type(&[0xFF, 0xD8, 0xFF, 0x00], Path::new("x")),
+            "image/jpeg"
+        );
+        assert_eq!(
+            detect_media_type(&[0x89, b'P', b'N', b'G'], Path::new("x")),
+            "image/png"
+        );
         assert_eq!(detect_media_type(b"GIF89a", Path::new("x")), "image/gif");
         let webp = b"RIFF\x00\x00\x00\x00WEBPVP8 ";
         assert_eq!(detect_media_type(webp, Path::new("x")), "image/webp");
@@ -406,10 +426,19 @@ mod tests {
     #[test]
     fn falls_back_to_extension_then_png() {
         // Unknown magic, known extension.
-        assert_eq!(detect_media_type(&[0, 1, 2, 3], Path::new("a.jpeg")), "image/jpeg");
-        assert_eq!(detect_media_type(&[0, 1, 2, 3], Path::new("a.WEBP")), "image/webp");
+        assert_eq!(
+            detect_media_type(&[0, 1, 2, 3], Path::new("a.jpeg")),
+            "image/jpeg"
+        );
+        assert_eq!(
+            detect_media_type(&[0, 1, 2, 3], Path::new("a.WEBP")),
+            "image/webp"
+        );
         // Unknown everything → safe default.
-        assert_eq!(detect_media_type(&[0, 1, 2, 3], Path::new("a.bin")), "image/png");
+        assert_eq!(
+            detect_media_type(&[0, 1, 2, 3], Path::new("a.bin")),
+            "image/png"
+        );
     }
 
     #[test]
@@ -439,7 +468,10 @@ mod tests {
             anthropic_key: None,
             anthropic_model: ANTHROPIC_VISION_MODEL.into(),
         };
-        let img = PreparedImage { b64: "AAAA".into(), media_type: "image/png".into() };
+        let img = PreparedImage {
+            b64: "AAAA".into(),
+            media_type: "image/png".into(),
+        };
         let err = describe(&cfg, &img, None).await.unwrap_err().to_string();
         assert!(err.contains("disabled"), "got: {err}");
     }
@@ -453,7 +485,10 @@ mod tests {
             anthropic_key: None,
             anthropic_model: ANTHROPIC_VISION_MODEL.into(),
         };
-        let img = PreparedImage { b64: "AAAA".into(), media_type: "image/png".into() };
+        let img = PreparedImage {
+            b64: "AAAA".into(),
+            media_type: "image/png".into(),
+        };
         let err = describe(&cfg, &img, None).await.unwrap_err().to_string();
         assert!(err.contains("ANTHROPIC_API_KEY"), "got: {err}");
     }

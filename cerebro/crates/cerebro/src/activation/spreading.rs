@@ -4,8 +4,10 @@ use chrono::{DateTime, Utc};
 use petgraph::{graph::NodeIndex, visit::EdgeRef, Direction, Graph};
 
 use crate::{
-    config::{LINK_DECAY_HALFLIFE_DAYS, SPREADING_ACTIVATION_THRESHOLD, SPREADING_DECAY_PER_HOP,
-             SPREADING_MAX_ACTIVATED, SPREADING_MAX_HOPS},
+    config::{
+        LINK_DECAY_HALFLIFE_DAYS, SPREADING_ACTIVATION_THRESHOLD, SPREADING_DECAY_PER_HOP,
+        SPREADING_MAX_ACTIVATED, SPREADING_MAX_HOPS,
+    },
     models::AssociativeLink,
     types::MemoryId,
 };
@@ -123,7 +125,8 @@ pub fn spread_traced(
 ) -> (HashMap<NodeIndex, f32>, Vec<petgraph::graph::EdgeIndex>) {
     let (activated, events) = spread_events(graph, seeds, visible_nodes);
     let mut seen: HashSet<petgraph::graph::EdgeIndex> = HashSet::new();
-    let walked = events.iter()
+    let walked = events
+        .iter()
         .filter(|e| seen.insert(e.edge))
         .map(|e| e.edge)
         .collect();
@@ -136,10 +139,10 @@ pub fn spread_traced(
 /// activation the walk delivered — clients normalize for display.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraceEvent {
-    pub hop:    u8,
+    pub hop: u8,
     pub source: NodeIndex,
     pub target: NodeIndex,
-    pub edge:   petgraph::graph::EdgeIndex,
+    pub edge: petgraph::graph::EdgeIndex,
     pub amount: f32,
 }
 
@@ -166,12 +169,12 @@ pub fn spread_events(
     // page the spread broke before hop 1 and spreading activation was silently a
     // no-op. (Also why the colony measured never_traversed_links_pct at exactly
     // 100.0 for so long — the walk never happened on mature brains.)
-    let max_new       = SPREADING_MAX_ACTIVATED;
+    let max_new = SPREADING_MAX_ACTIVATED;
     let decay_per_hop = SPREADING_DECAY_PER_HOP;
-    let max_hops      = SPREADING_MAX_HOPS;
-    let threshold     = SPREADING_ACTIVATION_THRESHOLD;
-    let halflife      = LINK_DECAY_HALFLIFE_DAYS;
-    let now           = chrono::Utc::now();
+    let max_hops = SPREADING_MAX_HOPS;
+    let threshold = SPREADING_ACTIVATION_THRESHOLD;
+    let halflife = LINK_DECAY_HALFLIFE_DAYS;
+    let now = chrono::Utc::now();
     let mut new_count = 0usize;
 
     // Initialise activation map with seeds (last weight wins on duplicate ids,
@@ -210,7 +213,7 @@ pub fn spread_events(
                     }
 
                     let link = edge.weight();
-                    let type_weight    = link.link_type.activation_weight();
+                    let type_weight = link.link_type.activation_weight();
                     let decayed_weight = decayed_link_weight(link, now, halflife);
                     let spread_amt = source_activation * decayed_weight * type_weight * hop_decay;
 
@@ -218,10 +221,10 @@ pub fn spread_events(
                         continue;
                     }
                     events.push(TraceEvent {
-                        hop:    hop + 1,
+                        hop: hop + 1,
                         source: node,
                         target: neighbor,
-                        edge:   edge.id(),
+                        edge: edge.id(),
                         amount: spread_amt,
                     });
 
@@ -248,10 +251,7 @@ pub fn spread_events(
     }
 
     // Normalise to [0, 1].
-    let max_val = activated
-        .values()
-        .copied()
-        .fold(f32::MIN, f32::max);
+    let max_val = activated.values().copied().fold(f32::MIN, f32::max);
     if max_val > 0.0 {
         for v in activated.values_mut() {
             *v /= max_val;
@@ -268,7 +268,10 @@ mod tests {
 
     fn link() -> AssociativeLink {
         AssociativeLink::new(
-            MemoryId("a".into()), MemoryId("b".into()), LinkType::Semantic, 1.0,
+            MemoryId("a".into()),
+            MemoryId("b".into()),
+            LinkType::Semantic,
+            1.0,
         )
     }
 
@@ -277,25 +280,35 @@ mod tests {
         // Chain a → b → c → d → e (directed edges). With MAX_HOPS = 2 and seed
         // {a}: frontier = {a, b, c} — d is 3 hops out, e is 4.
         let mut g: Graph<MemoryId, AssociativeLink> = Graph::new();
-        let ids: Vec<NodeIndex> =
-            ["a", "b", "c", "d", "e"].iter().map(|s| g.add_node(MemoryId((*s).into()))).collect();
+        let ids: Vec<NodeIndex> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|s| g.add_node(MemoryId((*s).into())))
+            .collect();
         for w in ids.windows(2) {
             g.add_edge(w[0], w[1], link());
         }
         let frontier = reachable_frontier(&g, &[(ids[0], 1.0)]);
         assert_eq!(frontier.len(), 3, "seed + 2 hops");
-        assert!(frontier.contains(&ids[0]) && frontier.contains(&ids[1]) && frontier.contains(&ids[2]));
+        assert!(
+            frontier.contains(&ids[0]) && frontier.contains(&ids[1]) && frontier.contains(&ids[2])
+        );
         assert!(!frontier.contains(&ids[3]) && !frontier.contains(&ids[4]));
 
         // Undirected: seeding from the TARGET side reaches back up the chain.
         let frontier = reachable_frontier(&g, &[(ids[4], 1.0)]);
-        assert!(frontier.contains(&ids[2]), "incoming edges must be walked too");
+        assert!(
+            frontier.contains(&ids[2]),
+            "incoming edges must be walked too"
+        );
         assert!(!frontier.contains(&ids[1]));
 
         // The frontier is a superset of what spread visits: every node spread
         // activates must be in the frontier (all-visible map over the frontier).
         let visible: std::collections::HashMap<NodeIndex, bool> =
-            reachable_frontier(&g, &[(ids[0], 1.0)]).into_iter().map(|n| (n, true)).collect();
+            reachable_frontier(&g, &[(ids[0], 1.0)])
+                .into_iter()
+                .map(|n| (n, true))
+                .collect();
         let activated = spread(&g, &[(ids[0], 1.0)], &visible);
         for idx in activated.keys() {
             assert!(visible.contains_key(idx), "spread escaped the frontier");
@@ -314,8 +327,10 @@ mod tests {
     #[test]
     fn spread_events_agrees_with_spread_and_traced() {
         let mut g: Graph<MemoryId, AssociativeLink> = Graph::new();
-        let ids: Vec<NodeIndex> =
-            ["a", "b", "c", "d"].iter().map(|s| g.add_node(MemoryId((*s).into()))).collect();
+        let ids: Vec<NodeIndex> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|s| g.add_node(MemoryId((*s).into())))
+            .collect();
         for w in ids.windows(2) {
             g.add_edge(w[0], w[1], link());
         }
@@ -332,7 +347,10 @@ mod tests {
 
         let unique_edges: HashSet<_> = events.iter().map(|e| e.edge).collect();
         let walked_set: HashSet<_> = walked.into_iter().collect();
-        assert_eq!(unique_edges, walked_set, "traced walk = deduped event edges");
+        assert_eq!(
+            unique_edges, walked_set,
+            "traced walk = deduped event edges"
+        );
 
         let mut last_hop = 0;
         for e in &events {
@@ -360,21 +378,29 @@ mod tests {
             .map(|i| g.add_node(MemoryId(format!("seed{i}"))))
             .collect();
         let neighbor = g.add_node(MemoryId("assoc-only".into()));
-        g.add_edge(seed_idx[0], neighbor, AssociativeLink::new(
-            MemoryId("seed0".into()), MemoryId("assoc-only".into()),
-            LinkType::Semantic, 1.0,
-        ));
+        g.add_edge(
+            seed_idx[0],
+            neighbor,
+            AssociativeLink::new(
+                MemoryId("seed0".into()),
+                MemoryId("assoc-only".into()),
+                LinkType::Semantic,
+                1.0,
+            ),
+        );
 
-        let mut visible: HashMap<NodeIndex, bool> =
-            seed_idx.iter().map(|&i| (i, true)).collect();
+        let mut visible: HashMap<NodeIndex, bool> = seed_idx.iter().map(|&i| (i, true)).collect();
         visible.insert(neighbor, true);
-        let seeds: Vec<(NodeIndex, f32)> =
-            seed_idx.iter().map(|&i| (i, 1.0)).collect();
+        let seeds: Vec<(NodeIndex, f32)> = seed_idx.iter().map(|&i| (i, 1.0)).collect();
 
         let (activated, events) = spread_events(&g, &seeds, &visible);
-        assert!(!events.is_empty(),
-            "a full seed page must not disable spreading (the pre-fix no-op)");
-        assert!(activated.contains_key(&neighbor),
-            "the association-only neighbor must be reachable past 50 seeds");
+        assert!(
+            !events.is_empty(),
+            "a full seed page must not disable spreading (the pre-fix no-op)"
+        );
+        assert!(
+            activated.contains_key(&neighbor),
+            "the association-only neighbor must be reachable past 50 seeds"
+        );
     }
 }

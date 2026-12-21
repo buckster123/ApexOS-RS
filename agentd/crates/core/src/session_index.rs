@@ -4,7 +4,9 @@
 //! catch-up at boot, search prefers it and falls back to a file scan. No
 //! embeddings. Worker/spawn rows are never written (the search corpus law).
 
-use crate::transcript::{clip_snippet, fts_match_query, query_terms, searchable_text, TranscriptHit};
+use crate::transcript::{
+    clip_snippet, fts_match_query, query_terms, searchable_text, TranscriptHit,
+};
 use crate::{is_spawn_session, is_worker_session, Message};
 use rusqlite::{params, Connection, OpenFlags};
 use std::io::BufRead;
@@ -27,7 +29,8 @@ impl SessionIndex {
         }
         let conn = Connection::open_with_flags(
             &path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_FULL_MUTEX,
         )
         .map_err(|e| format!("open {}: {e}", path.display()))?;
@@ -111,7 +114,8 @@ impl SessionIndex {
         if is_worker_session(session_id) || is_spawn_session(session_id) {
             return Ok(0);
         }
-        let file = std::fs::File::open(jsonl).map_err(|e| format!("catch-up {}: {e}", jsonl.display()))?;
+        let file =
+            std::fs::File::open(jsonl).map_err(|e| format!("catch-up {}: {e}", jsonl.display()))?;
         let reader = std::io::BufReader::new(file);
         let mut rows: Vec<(u32, &'static str, String)> = Vec::new();
         let mut index = 0u32;
@@ -121,7 +125,9 @@ impl SessionIndex {
             if line.is_empty() {
                 continue;
             }
-            let Ok(msg) = serde_json::from_str::<Message>(line) else { continue };
+            let Ok(msg) = serde_json::from_str::<Message>(line) else {
+                continue;
+            };
             let (role, body) = searchable_text(&msg);
             rows.push((index, role, body));
             index += 1;
@@ -188,7 +194,12 @@ impl SessionIndex {
 
     /// BM25-filtered recency ring: MATCH the quoted AND query, order by msg_index
     /// descending, take `max`, return most-recent last (S1 display law).
-    pub fn search(&self, session_id: u64, query: &str, max: usize) -> Result<Vec<TranscriptHit>, String> {
+    pub fn search(
+        &self,
+        session_id: u64,
+        query: &str,
+        max: usize,
+    ) -> Result<Vec<TranscriptHit>, String> {
         let Some(match_q) = fts_match_query(query) else {
             return Ok(Vec::new());
         };
@@ -220,7 +231,11 @@ impl SessionIndex {
             let index = idx.parse().unwrap_or(0);
             hits.push(TranscriptHit {
                 index,
-                role: if role == "assistant" { "assistant" } else { "user" },
+                role: if role == "assistant" {
+                    "assistant"
+                } else {
+                    "user"
+                },
                 snippet: clip_snippet(&body, &terms),
             });
         }
@@ -232,8 +247,8 @@ impl SessionIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ContentBlock;
     use crate::transcript::fts_match_query;
+    use crate::ContentBlock;
 
     fn user(text: &str) -> Message {
         Message::User {
@@ -332,8 +347,16 @@ mod tests {
         std::fs::create_dir_all(dir.join("archive")).unwrap();
         let live = dir.join("2.jsonl");
         let archived = dir.join("archive/9.jsonl");
-        std::fs::write(&live, serde_json::to_string(&user("live needle")).unwrap() + "\n").unwrap();
-        std::fs::write(&archived, serde_json::to_string(&user("archived needle")).unwrap() + "\n").unwrap();
+        std::fs::write(
+            &live,
+            serde_json::to_string(&user("live needle")).unwrap() + "\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &archived,
+            serde_json::to_string(&user("archived needle")).unwrap() + "\n",
+        )
+        .unwrap();
         idx.catch_up_dir(&dir).unwrap();
         assert_eq!(idx.search(2, "needle", 5).unwrap().len(), 1);
         assert_eq!(idx.search(9, "needle", 5).unwrap().len(), 1);

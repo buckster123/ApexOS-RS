@@ -18,11 +18,11 @@ use transport::{Frame, StdioTransport};
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .with_writer(std::io::stderr)  // MCP uses stdout for JSON-RPC; logs go to stderr
+        .with_writer(std::io::stderr) // MCP uses stdout for JSON-RPC; logs go to stderr
         .init();
 
     let config = cerebro::config::Config::from_env()?;
-    let brain  = Arc::new(CerebroCortex::new(config).await?);
+    let brain = Arc::new(CerebroCortex::new(config).await?);
 
     info!("cerebro-mcp starting");
 
@@ -52,7 +52,10 @@ async fn main() -> Result<()> {
     let init_resp = if init_req["method"].as_str() == Some("initialize") {
         dispatch::handle_initialize(&init_req)
     } else {
-        tracing::warn!("first message was not 'initialize': {:?}", init_req["method"]);
+        tracing::warn!(
+            "first message was not 'initialize': {:?}",
+            init_req["method"]
+        );
         dispatch::method_not_found(&init_req)
     };
     transport.write(&init_resp).await?;
@@ -87,8 +90,13 @@ async fn main() -> Result<()> {
 
         // Notifications carry no "id" — never send a response to them.
         let is_notification = msg["id"].is_null()
-            || msg["method"].as_str().map(|m| m.starts_with("notifications/")).unwrap_or(false);
-        if is_notification { continue; }
+            || msg["method"]
+                .as_str()
+                .map(|m| m.starts_with("notifications/"))
+                .unwrap_or(false);
+        if is_notification {
+            continue;
+        }
 
         let method = msg["method"].as_str().unwrap_or("").to_string();
         let resp = match method.as_str() {

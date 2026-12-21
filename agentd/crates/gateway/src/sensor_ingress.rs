@@ -50,7 +50,11 @@ mod tests {
     fn accepts_sensor_reading() {
         let ev = SensorIngress::parse(temp_frame()).unwrap().into_event();
         match ev {
-            Event::SensorReading { node_id, reading, timestamp } => {
+            Event::SensorReading {
+                node_id,
+                reading,
+                timestamp,
+            } => {
                 assert_eq!(node_id, "pi");
                 assert_eq!(timestamp, 1);
                 assert!(matches!(

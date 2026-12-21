@@ -11,7 +11,9 @@ impl Default for ProceduralEngine {
 }
 
 impl ProceduralEngine {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self {
+        Self
+    }
 }
 
 #[cfg(test)]

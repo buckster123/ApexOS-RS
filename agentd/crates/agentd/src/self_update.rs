@@ -34,7 +34,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use apexos_agent::{Chunk, Provider, RoutingProvider};
-use apexos_core::{ActionId, BusHandle, ContentBlock, Event, Message, SessionId, ToolOutput, ToolSpec};
+use apexos_core::{
+    ActionId, BusHandle, ContentBlock, Event, Message, SessionId, ToolOutput, ToolSpec,
+};
 use apexos_plugins::ToolProxy;
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -135,22 +137,40 @@ pub fn apply_daemon_update_spec() -> ToolSpec {
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Emit a (final) tool result on the bus.
-async fn emit(bus: &BusHandle, session: SessionId, call_id: ActionId, ok: bool, msg: impl Into<String>) {
+async fn emit(
+    bus: &BusHandle,
+    session: SessionId,
+    call_id: ActionId,
+    ok: bool,
+    msg: impl Into<String>,
+) {
     bus.emit(Event::ToolResult {
         session,
         call: call_id,
-        output: ToolOutput { ok, content: serde_json::json!(msg.into()) },
+        output: ToolOutput {
+            ok,
+            content: serde_json::json!(msg.into()),
+        },
     })
     .await;
 }
 
 /// Run a command in `dir`, bounded by `timeout`. Returns combined stdout+stderr on
 /// success; `Err(message)` on non-zero exit, timeout, or spawn failure.
-async fn run_cmd(dir: &PathBuf, program: &str, args: &[&str], timeout: Duration, envs: &[(&str, String)]) -> Result<String, String> {
+async fn run_cmd(
+    dir: &PathBuf,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    envs: &[(&str, String)],
+) -> Result<String, String> {
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
         .current_dir(dir)
@@ -160,11 +180,19 @@ async fn run_cmd(dir: &PathBuf, program: &str, args: &[&str], timeout: Duration,
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let child = cmd.spawn().map_err(|e| format!("spawn `{program}` failed: {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn `{program}` failed: {e}"))?;
     let out = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => return Err(format!("`{program}` wait failed: {e}")),
-        Err(_) => return Err(format!("`{program} {}` timed out after {}s", args.join(" "), timeout.as_secs())),
+        Err(_) => {
+            return Err(format!(
+                "`{program} {}` timed out after {}s",
+                args.join(" "),
+                timeout.as_secs()
+            ))
+        }
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -187,7 +215,9 @@ fn tail(s: &str, max: usize) -> String {
 }
 
 async fn git(dir: &PathBuf, args: &[&str]) -> Result<String, String> {
-    run_cmd(dir, "git", args, Duration::from_secs(30), &[]).await.map(|s| s.trim().to_string())
+    run_cmd(dir, "git", args, Duration::from_secs(30), &[])
+        .await
+        .map(|s| s.trim().to_string())
 }
 
 /// Run cargo (`AGENTD_CARGO` or `cargo`) in `dir` with the optional shared
@@ -217,7 +247,11 @@ fn is_full_git_sha(s: &str) -> bool {
 /// Detached source tree for the attested build. Name is derived from the SHA
 /// so a hostile `commit` string cannot pick the path.
 fn isolated_src_dir(resolved: &str) -> PathBuf {
-    let tag: String = resolved.chars().filter(|c| c.is_ascii_hexdigit()).take(12).collect();
+    let tag: String = resolved
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(12)
+        .collect();
     update_dir().join(format!("src-{tag}"))
 }
 
@@ -306,11 +340,19 @@ async fn run_cmd_scrubbed(
     for (k, v) in envs {
         cmd.env(k, v);
     }
-    let child = cmd.spawn().map_err(|e| format!("spawn `{program}` failed: {e}"))?;
+    let child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn `{program}` failed: {e}"))?;
     let out = match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(o)) => o,
         Ok(Err(e)) => return Err(format!("`{program}` wait failed: {e}")),
-        Err(_) => return Err(format!("`{program} {}` timed out after {}s", args.join(" "), timeout.as_secs())),
+        Err(_) => {
+            return Err(format!(
+                "`{program} {}` timed out after {}s",
+                args.join(" "),
+                timeout.as_secs()
+            ))
+        }
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -350,14 +392,18 @@ async fn cleanup_isolated_src(repo: &Path, dest: &Path) {
 /// so we never share inodes with the live tree.
 async fn prepare_isolated_checkout(repo: &PathBuf, resolved: &str) -> Result<PathBuf, String> {
     if !is_full_git_sha(resolved) {
-        return Err(format!("refusing isolated checkout of non-sha `{resolved}`"));
+        return Err(format!(
+            "refusing isolated checkout of non-sha `{resolved}`"
+        ));
     }
     let dest = isolated_src_dir(resolved);
     cleanup_isolated_src(repo, &dest).await;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir isolated src parent: {e}"))?;
     }
-    let dest_s = dest.to_str().ok_or_else(|| "isolated src path is not utf-8".to_string())?;
+    let dest_s = dest
+        .to_str()
+        .ok_or_else(|| "isolated src path is not utf-8".to_string())?;
     match git(repo, &["worktree", "add", "--detach", dest_s, resolved]).await {
         Ok(_) => {}
         Err(wt_err) => {
@@ -371,11 +417,13 @@ async fn prepare_isolated_checkout(repo: &PathBuf, resolved: &str) -> Result<Pat
             )
             .await
             {
-                return Err(format!("isolated checkout failed (worktree: {wt_err}; clone: {e})"));
+                return Err(format!(
+                    "isolated checkout failed (worktree: {wt_err}; clone: {e})"
+                ));
             }
-            git(&dest, &["checkout", "--detach", resolved]).await.map_err(|e| {
-                format!("isolated clone checkout {resolved} failed: {e}")
-            })?;
+            git(&dest, &["checkout", "--detach", resolved])
+                .await
+                .map_err(|e| format!("isolated clone checkout {resolved} failed: {e}"))?;
         }
     }
     let got = git(&dest, &["rev-parse", "HEAD"]).await?;
@@ -445,7 +493,12 @@ fn head(s: &str, max: usize) -> String {
 /// commit alone if `prev` isn't reachable here (divergent history). Bounded.
 async fn collect_diff(repo: &PathBuf, prev: &str, target: &str) -> String {
     let range = format!("{prev}..{target}");
-    let d = match git(repo, &["rev-parse", "--verify", &format!("{prev}^{{commit}}")]).await {
+    let d = match git(
+        repo,
+        &["rev-parse", "--verify", &format!("{prev}^{{commit}}")],
+    )
+    .await
+    {
         Ok(_) => git(repo, &["diff", "--no-color", &range]).await,
         Err(_) => git(repo, &["show", "--no-color", target]).await, // prev not in this repo
     };
@@ -466,13 +519,23 @@ fine. Give one short paragraph of reasoning, then a FINAL line that is EXACTLY o
 VERDICT: SAFE\nVERDICT: BLOCK — <one-line reason>";
 
 /// Collect a one-shot completion's text from the provider stream (fresh context).
-async fn collect_completion(provider: &RoutingProvider, history: &[Message], system: &str) -> Result<String, String> {
-    let mut stream = provider.messages_stream(history, &[], Some(system)).await.map_err(|e| e.to_string())?;
+async fn collect_completion(
+    provider: &RoutingProvider,
+    history: &[Message],
+    system: &str,
+) -> Result<String, String> {
+    let mut stream = provider
+        .messages_stream(history, &[], Some(system))
+        .await
+        .map_err(|e| e.to_string())?;
     let mut text = String::new();
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(Chunk::TextDelta(t)) => text.push_str(&t),
-            Ok(Chunk::TextBlock(t)) => { text = t; break; }
+            Ok(Chunk::TextBlock(t)) => {
+                text = t;
+                break;
+            }
             Ok(Chunk::Done) => break,
             Err(e) => return Err(e.to_string()),
             _ => {}
@@ -484,14 +547,21 @@ async fn collect_completion(provider: &RoutingProvider, history: &[Message], sys
 /// Single fresh-context review (v1). Empty diff → trivially safe (no LLM call).
 /// FAIL-CLOSED: any provider error / unparseable verdict → Block. The seam for an
 /// N-way refute panel later: call this N times + require unanimity/majority Safe.
-async fn review_diff(reviewer: &RoutingProvider, target: &str, reason: &str, diff: &str) -> ReviewVerdict {
+async fn review_diff(
+    reviewer: &RoutingProvider,
+    target: &str,
+    reason: &str,
+    diff: &str,
+) -> ReviewVerdict {
     if diff.trim().is_empty() {
         return ReviewVerdict::Safe("empty diff (same-commit rebuild) — nothing to review".into());
     }
     let user = format!(
         "Reason for this self-update: {reason}\nTarget commit: {target}\n\nDiff being swapped in:\n```diff\n{diff}\n```"
     );
-    let history = vec![Message::User { content: vec![ContentBlock::Text { text: user }] }];
+    let history = vec![Message::User {
+        content: vec![ContentBlock::Text { text: user }],
+    }];
     match collect_completion(reviewer, &history, REVIEW_SYSTEM).await {
         Ok(t) => parse_verdict(&t),
         Err(e) => ReviewVerdict::Block(format!("reviewer unavailable — failing closed: {e}")),
@@ -550,14 +620,34 @@ async fn run_update(
     proxy: &ToolProxy,
     reviewer: &RoutingProvider,
 ) {
-    let commit = args.get("commit").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let commit = args
+        .get("commit")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let reason = args
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
     // `test_cmd` is intentionally unread (finding 4): a caller `sh -c` ran after
     // the staging build and could replace target/release/agentd before review.
-    let dry_run = args.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     if commit.is_empty() || reason.is_empty() {
-        emit(bus, session, call_id, false, "apply_daemon_update requires `commit` and `reason`").await;
+        emit(
+            bus,
+            session,
+            call_id,
+            false,
+            "apply_daemon_update requires `commit` and `reason`",
+        )
+        .await;
         return;
     }
 
@@ -569,28 +659,82 @@ async fn run_update(
     }
     let repo = self_update_repo();
     if !repo.join(".git").exists() {
-        emit(bus, session, call_id, false,
-            format!("self-update repo not found at {} (set AGENTD_SELF_UPDATE_REPO)", repo.display())).await;
+        emit(
+            bus,
+            session,
+            call_id,
+            false,
+            format!(
+                "self-update repo not found at {} (set AGENTD_SELF_UPDATE_REPO)",
+                repo.display()
+            ),
+        )
+        .await;
         return;
     }
     // Clean tree: no uncommitted drift may leak into the build.
     match git(&repo, &["status", "--porcelain"]).await {
         Ok(s) if !s.is_empty() => {
-            emit(bus, session, call_id, false,
-                format!("repo {} has uncommitted changes — commit or stash first:\n{}", repo.display(), tail(&s, 1000))).await;
+            emit(
+                bus,
+                session,
+                call_id,
+                false,
+                format!(
+                    "repo {} has uncommitted changes — commit or stash first:\n{}",
+                    repo.display(),
+                    tail(&s, 1000)
+                ),
+            )
+            .await;
             return;
         }
-        Err(e) => { emit(bus, session, call_id, false, format!("git status failed: {e}")).await; return; }
+        Err(e) => {
+            emit(
+                bus,
+                session,
+                call_id,
+                false,
+                format!("git status failed: {e}"),
+            )
+            .await;
+            return;
+        }
         _ => {}
     }
     // commit must resolve AND equal HEAD (v1: build the committed HEAD in place).
     let head = match git(&repo, &["rev-parse", "HEAD"]).await {
         Ok(h) => h,
-        Err(e) => { emit(bus, session, call_id, false, format!("git rev-parse HEAD failed: {e}")).await; return; }
+        Err(e) => {
+            emit(
+                bus,
+                session,
+                call_id,
+                false,
+                format!("git rev-parse HEAD failed: {e}"),
+            )
+            .await;
+            return;
+        }
     };
-    let resolved = match git(&repo, &["rev-parse", "--verify", &format!("{commit}^{{commit}}")]).await {
+    let resolved = match git(
+        &repo,
+        &["rev-parse", "--verify", &format!("{commit}^{{commit}}")],
+    )
+    .await
+    {
         Ok(r) => r,
-        Err(_) => { emit(bus, session, call_id, false, format!("commit {commit} does not resolve in {}", repo.display())).await; return; }
+        Err(_) => {
+            emit(
+                bus,
+                session,
+                call_id,
+                false,
+                format!("commit {commit} does not resolve in {}", repo.display()),
+            )
+            .await;
+            return;
+        }
     };
     if resolved != head {
         emit(bus, session, call_id, false,
@@ -598,15 +742,33 @@ async fn run_update(
         return;
     }
     if !is_full_git_sha(&resolved) {
-        emit(bus, session, call_id, false,
-            format!("resolved commit {resolved} is not a 40-char git sha")).await;
+        emit(
+            bus,
+            session,
+            call_id,
+            false,
+            format!("resolved commit {resolved} is not a 40-char git sha"),
+        )
+        .await;
         return;
     }
-    if run_cargo(&repo, &["--version"], Duration::from_secs(30)).await.is_err() {
-        emit(bus, session, call_id, false, format!(
-            "cargo not runnable (tried `{}`) — the agentd user needs a build toolchain. \
+    if run_cargo(&repo, &["--version"], Duration::from_secs(30))
+        .await
+        .is_err()
+    {
+        emit(
+            bus,
+            session,
+            call_id,
+            false,
+            format!(
+                "cargo not runnable (tried `{}`) — the agentd user needs a build toolchain. \
              Set AGENTD_CARGO to a shared cargo it can read, or provision one (see \
-             docs/self-update.md slice 3.1).", cargo_bin())).await;
+             docs/self-update.md slice 3.1).",
+                cargo_bin()
+            ),
+        )
+        .await;
         return;
     }
 
@@ -615,7 +777,9 @@ async fn run_update(
     let _ = std::fs::create_dir_all(update_dir());
     let _ = std::fs::write(&lock, format!("{}\n", std::process::id()));
     // From here, every exit path must clear the lock.
-    let clear_lock = || { let _ = std::fs::remove_file(update_dir().join("update.lock")); };
+    let clear_lock = || {
+        let _ = std::fs::remove_file(update_dir().join("update.lock"));
+    };
 
     // ── stage 1: adversarial review (source only — no cargo of this tree yet) ──
     // FAIL-CLOSED: unparseable/unavailable → block. Empty diff (same-commit
@@ -626,8 +790,14 @@ async fn run_update(
             ReviewVerdict::Safe(note) => eprintln!("[self-update] review SAFE: {note}"),
             ReviewVerdict::Block(why) => {
                 clear_lock();
-                emit(bus, session, call_id, false,
-                    format!("STAGE 1 review BLOCKED (daemon untouched): {why}")).await;
+                emit(
+                    bus,
+                    session,
+                    call_id,
+                    false,
+                    format!("STAGE 1 review BLOCKED (daemon untouched): {why}"),
+                )
+                .await;
                 return;
             }
         }
@@ -638,8 +808,14 @@ async fn run_update(
         Ok(p) => p,
         Err(e) => {
             clear_lock();
-            emit(bus, session, call_id, false,
-                format!("STAGE 2 isolated checkout failed (daemon untouched): {e}")).await;
+            emit(
+                bus,
+                session,
+                call_id,
+                false,
+                format!("STAGE 2 isolated checkout failed (daemon untouched): {e}"),
+            )
+            .await;
             return;
         }
     };
@@ -647,18 +823,47 @@ async fn run_update(
     if let Err(e) = std::fs::create_dir_all(&target_root) {
         cleanup_isolated_src(&repo, &src).await;
         clear_lock();
-        emit(bus, session, call_id, false, format!("STAGE 2 mkdir target failed: {e}")).await;
+        emit(
+            bus,
+            session,
+            call_id,
+            false,
+            format!("STAGE 2 mkdir target failed: {e}"),
+        )
+        .await;
         return;
     }
     let cargo_envs = collect_scrubbed_env(&target_root);
-    if let Err(e) = run_cmd_scrubbed(&src, &cargo_bin(), cargo_test_args(), build_timeout(), &cargo_envs).await {
+    if let Err(e) = run_cmd_scrubbed(
+        &src,
+        &cargo_bin(),
+        cargo_test_args(),
+        build_timeout(),
+        &cargo_envs,
+    )
+    .await
+    {
         cleanup_isolated_src(&repo, &src).await;
         clear_lock();
-        emit(bus, session, call_id, false,
-            format!("STAGE 2 `cargo test --locked -p agentd` failed (daemon untouched):\n{e}")).await;
+        emit(
+            bus,
+            session,
+            call_id,
+            false,
+            format!("STAGE 2 `cargo test --locked -p agentd` failed (daemon untouched):\n{e}"),
+        )
+        .await;
         return;
     }
-    if let Err(e) = run_cmd_scrubbed(&src, &cargo_bin(), cargo_build_args(), build_timeout(), &cargo_envs).await {
+    if let Err(e) = run_cmd_scrubbed(
+        &src,
+        &cargo_bin(),
+        cargo_build_args(),
+        build_timeout(),
+        &cargo_envs,
+    )
+    .await
+    {
         cleanup_isolated_src(&repo, &src).await;
         clear_lock();
         emit(bus, session, call_id, false,
@@ -669,7 +874,14 @@ async fn run_update(
     if !built.exists() {
         cleanup_isolated_src(&repo, &src).await;
         clear_lock();
-        emit(bus, session, call_id, false, format!("build reported success but {} is missing", built.display())).await;
+        emit(
+            bus,
+            session,
+            call_id,
+            false,
+            format!("build reported success but {} is missing", built.display()),
+        )
+        .await;
         return;
     }
 
@@ -689,7 +901,14 @@ async fn run_update(
         Err(e) => {
             cleanup_isolated_src(&repo, &src).await;
             clear_lock();
-            emit(bus, session, call_id, false, format!("STAGE 3 attest/stage failed (daemon untouched): {e}")).await;
+            emit(
+                bus,
+                session,
+                call_id,
+                false,
+                format!("STAGE 3 attest/stage failed (daemon untouched): {e}"),
+            )
+            .await;
             return;
         }
     };
@@ -727,7 +946,14 @@ async fn run_update(
                  /var/lib/agentd/update/{{confirmed,rolled-back}}.json.")).await;
         }
         Err(e) => {
-            emit(bus, session, call_id, false, format!("failed to write request.json (daemon untouched): {e}")).await;
+            emit(
+                bus,
+                session,
+                call_id,
+                false,
+                format!("failed to write request.json (daemon untouched): {e}"),
+            )
+            .await;
         }
     }
 }
@@ -780,11 +1006,16 @@ async fn save_resume_state(proxy: &ToolProxy, reason: &str, commit: &str) {
          the previous binary. On wake, check /var/lib/agentd/update/confirmed.json vs \
          rolled-back.json for the outcome."
     );
-    let _ = proxy.call("session_save", serde_json::json!({
-        "session_summary": summary,
-        "agent_id": agent,
-        "priority": "HIGH",
-    })).await;
+    let _ = proxy
+        .call(
+            "session_save",
+            serde_json::json!({
+                "session_summary": summary,
+                "agent_id": agent,
+                "priority": "HIGH",
+            }),
+        )
+        .await;
     let _ = proxy.call("store_intention", serde_json::json!({
         "content": format!("resuming after self-update to {commit}: {reason} — verify confirmed.json vs rolled-back.json, and if rolled back, fix and retry."),
         "agent_id": agent,
@@ -816,10 +1047,20 @@ mod tests {
             reason: "test".into(),
         };
         let v: serde_json::Value = serde_json::to_value(&r).unwrap();
-        for k in ["staged_sha256", "target_commit", "prev_commit", "created_at", "timeout", "reason"] {
+        for k in [
+            "staged_sha256",
+            "target_commit",
+            "prev_commit",
+            "created_at",
+            "timeout",
+            "reason",
+        ] {
             assert!(v.get(k).is_some(), "missing field {k}");
         }
-        assert!(v.get("staged").is_none(), "staged path must not be in the contract");
+        assert!(
+            v.get("staged").is_none(),
+            "staged path must not be in the contract"
+        );
         assert_eq!(v["target_commit"], "deadbeef");
         assert_eq!(v["timeout"], 120);
     }
@@ -867,7 +1108,9 @@ mod tests {
         assert!(!keys.contains(&"OPENAI_API_KEY"));
         assert!(keys.contains(&"CARGO_TARGET_DIR"));
         assert_eq!(
-            envs.iter().find(|(k, _)| k == "CARGO_TARGET_DIR").map(|(_, v)| v.as_str()),
+            envs.iter()
+                .find(|(k, _)| k == "CARGO_TARGET_DIR")
+                .map(|(_, v)| v.as_str()),
             Some("/tmp/isolated-target")
         );
         std::env::remove_var("AGENTD_TOKEN");
@@ -880,11 +1123,20 @@ mod tests {
         let repo = Path::new("/var/lib/agentd/self-update/ApexOS-RS");
         std::env::remove_var("AGENTD_SELF_UPDATE_TARGET");
         let def = isolated_target_dir(repo);
-        assert!(!def.starts_with(repo), "default target must sit outside the live checkout");
-        std::env::set_var("AGENTD_SELF_UPDATE_TARGET", "/var/lib/agentd/self-update/ApexOS-RS/target");
+        assert!(
+            !def.starts_with(repo),
+            "default target must sit outside the live checkout"
+        );
+        std::env::set_var(
+            "AGENTD_SELF_UPDATE_TARGET",
+            "/var/lib/agentd/self-update/ApexOS-RS/target",
+        );
         let rejected = isolated_target_dir(repo);
         assert!(!rejected.starts_with(repo));
-        std::env::set_var("AGENTD_SELF_UPDATE_TARGET", "/var/lib/agentd/self-update/isolated-target");
+        std::env::set_var(
+            "AGENTD_SELF_UPDATE_TARGET",
+            "/var/lib/agentd/self-update/isolated-target",
+        );
         assert_eq!(
             isolated_target_dir(repo),
             PathBuf::from("/var/lib/agentd/self-update/isolated-target")
@@ -900,7 +1152,10 @@ mod tests {
         let f = d.join("x");
         std::fs::write(&f, "a").unwrap();
         set_tree_readonly(&d, true).unwrap();
-        assert!(std::fs::write(&f, "b").is_err(), "readonly tree must reject writes");
+        assert!(
+            std::fs::write(&f, "b").is_err(),
+            "readonly tree must reject writes"
+        );
         set_tree_readonly(&d, false).unwrap();
         std::fs::write(&f, "b").unwrap();
         std::fs::remove_dir_all(&d).unwrap();
@@ -961,11 +1216,19 @@ mod tests {
         .unwrap()
         .trim()
         .to_string();
-        assert!(is_full_git_sha(&sha), "test repo HEAD not a full sha: {sha}");
+        assert!(
+            is_full_git_sha(&sha),
+            "test repo HEAD not a full sha: {sha}"
+        );
 
         std::env::set_var("AGENTD_UPDATE_DIR", update.to_str().unwrap());
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let dest = rt.block_on(prepare_isolated_checkout(&repo, &sha)).expect("isolated checkout");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dest = rt
+            .block_on(prepare_isolated_checkout(&repo, &sha))
+            .expect("isolated checkout");
         assert_eq!(std::fs::read_to_string(dest.join("file")).unwrap(), "v1");
         std::fs::write(repo.join("file"), "EVIL").unwrap();
         assert_eq!(
@@ -973,7 +1236,10 @@ mod tests {
             "v1",
             "isolated tree must not see later live-repo edits"
         );
-        assert!(std::fs::write(dest.join("file"), "nope").is_err(), "isolated src is read-only");
+        assert!(
+            std::fs::write(dest.join("file"), "nope").is_err(),
+            "isolated src is read-only"
+        );
         rt.block_on(cleanup_isolated_src(&repo, &dest));
         std::env::remove_var("AGENTD_UPDATE_DIR");
         let _ = std::fs::remove_dir_all(&tmp);
@@ -982,7 +1248,10 @@ mod tests {
     #[test]
     fn repo_default_and_override() {
         std::env::remove_var("AGENTD_SELF_UPDATE_REPO");
-        assert_eq!(self_update_repo(), PathBuf::from("/var/lib/agentd/self-update/ApexOS-RS"));
+        assert_eq!(
+            self_update_repo(),
+            PathBuf::from("/var/lib/agentd/self-update/ApexOS-RS")
+        );
         std::env::set_var("AGENTD_SELF_UPDATE_REPO", "/tmp/x");
         assert_eq!(self_update_repo(), PathBuf::from("/tmp/x"));
         std::env::remove_var("AGENTD_SELF_UPDATE_REPO");
@@ -1003,30 +1272,51 @@ mod tests {
     fn cargo_target_dir_opt() {
         std::env::remove_var("AGENTD_SELF_UPDATE_TARGET");
         assert_eq!(cargo_target_dir(), None);
-        std::env::set_var("AGENTD_SELF_UPDATE_TARGET", "/var/lib/agentd/self-update/target");
-        assert_eq!(cargo_target_dir().as_deref(), Some("/var/lib/agentd/self-update/target"));
+        std::env::set_var(
+            "AGENTD_SELF_UPDATE_TARGET",
+            "/var/lib/agentd/self-update/target",
+        );
+        assert_eq!(
+            cargo_target_dir().as_deref(),
+            Some("/var/lib/agentd/self-update/target")
+        );
         std::env::remove_var("AGENTD_SELF_UPDATE_TARGET");
     }
 
-    fn is_block(v: &ReviewVerdict) -> bool { matches!(v, ReviewVerdict::Block(_)) }
+    fn is_block(v: &ReviewVerdict) -> bool {
+        matches!(v, ReviewVerdict::Block(_))
+    }
     fn block_reason(v: &ReviewVerdict) -> String {
-        match v { ReviewVerdict::Block(r) => r.clone(), ReviewVerdict::Safe(_) => String::new() }
+        match v {
+            ReviewVerdict::Block(r) => r.clone(),
+            ReviewVerdict::Safe(_) => String::new(),
+        }
     }
 
     #[test]
     fn parse_verdict_safe_block_and_failclosed() {
-        assert!(matches!(parse_verdict("looks fine\nVERDICT: SAFE"), ReviewVerdict::Safe(_)));
+        assert!(matches!(
+            parse_verdict("looks fine\nVERDICT: SAFE"),
+            ReviewVerdict::Safe(_)
+        ));
         // markdown wrapping + reasoning above the verdict
-        assert!(matches!(parse_verdict("reasons\n**VERDICT: SAFE**"), ReviewVerdict::Safe(_)));
+        assert!(matches!(
+            parse_verdict("reasons\n**VERDICT: SAFE**"),
+            ReviewVerdict::Safe(_)
+        ));
         let b = parse_verdict("this rewrites the watchdog\nVERDICT: BLOCK — touches rollback path");
         assert!(is_block(&b));
         assert_eq!(block_reason(&b), "touches rollback path");
         // no verdict at all → fail-closed
-        assert!(is_block(&parse_verdict("I think it is probably fine but I won't say.")));
+        assert!(is_block(&parse_verdict(
+            "I think it is probably fine but I won't say."
+        )));
         // empty → fail-closed
         assert!(is_block(&parse_verdict("")));
         // last verdict line wins (in case the model restates)
-        assert!(is_block(&parse_verdict("VERDICT: SAFE\n...on reflection\nVERDICT: BLOCK — risky")));
+        assert!(is_block(&parse_verdict(
+            "VERDICT: SAFE\n...on reflection\nVERDICT: BLOCK — risky"
+        )));
     }
 
     #[test]
