@@ -42,10 +42,14 @@ struct PendingApproval {
     nonce: u64,
 }
 
-/// Non-zero CSPRNG nonce. Zero is reserved for "missing" on the wire.
+/// Maximum safe integer mask (`2^53 - 1`) so browser `JSON.parse()` IEEE-754
+/// numbers preserve every bit of `ApprovalPending.nonce` without rounding (`C-09`).
+const JS_SAFE_NONCE_MASK: u64 = (1u64 << 53) - 1;
+
+/// Non-zero 53-bit CSPRNG nonce. Zero is reserved for "missing" on the wire.
 fn mint_approval_nonce() -> u64 {
     loop {
-        let n: u64 = rand::random();
+        let n: u64 = rand::random::<u64>() & JS_SAFE_NONCE_MASK;
         if n != 0 {
             return n;
         }
@@ -524,11 +528,24 @@ impl Supervisor {
                         // workspace-rule tool can't smuggle a write past the gate
                         // via `output_path`/`dest`/etc. Most-restrictive wins:
                         // Ask if ANY candidate path would Ask under the rule.
-                        let path_keys = ["path", "output_path", "dest", "destination", "target", "to"];
+                        let path_keys = [
+                            "path",
+                            "output_path",
+                            "dest",
+                            "destination",
+                            "target",
+                            "to",
+                            "file_path",
+                            "worktree",
+                            "cwd",
+                        ];
                         let candidates: Vec<String> = path_keys
                             .iter()
                             .filter_map(|k| call.args[*k].as_str().map(str::to_owned))
                             .collect();
+                        let caller_agent_id =
+                            apexos_core::resolve_agent_id(&self.session_bindings, session);
+                        let caller_ws_root = apexos_core::agent_workspace_root(&caller_agent_id);
 
                         // ── Enterprise tool-gate (feature = "enterprise") ─────────
                         // Runs *in front of* civilian PolicyEngine. Deny is hard
@@ -623,10 +640,12 @@ impl Supervisor {
                         let (mut decision, node_yolo) = {
                             let plugin = self.tool_registry.get(&call.tool).map(|p| p.0.as_str());
                             let pol = self.policy.read().await;
+                            let ws_opt = Some(caller_ws_root.as_path());
                             let d = if candidates.is_empty() {
-                                pol.check_for(&call.tool, plugin, None)
+                                pol.check_for_in(&call.tool, plugin, None, ws_opt)
                             } else if candidates.iter().any(|p| {
-                                pol.check_for(&call.tool, plugin, Some(p.as_str())) == Decision::Ask
+                                pol.check_for_in(&call.tool, plugin, Some(p.as_str()), ws_opt)
+                                    == Decision::Ask
                             }) {
                                 Decision::Ask
                             } else {
@@ -2187,24 +2206,21 @@ impl Supervisor {
             };
 
             tokio::spawn(async move {
-                // Step 1: check for existing instance
-                if vs.instance.read().await.is_some() {
-                    let phase_str = match *vs.phase.read().await {
-                        VastPhase::Launching { ref phase } => format!("launching ({})", phase),
-                        VastPhase::Ready => "ready".into(),
-                        VastPhase::Destroying => "destroying".into(),
-                        VastPhase::Idle => "idle".into(),
-                    };
+                // Step 1: atomically gate Idle -> Launching so concurrent launches
+                // cannot rent two billing GPUs before instance_id is created.
+                if let Err(phase_str) = vs.try_begin_launch("loading recipe").await {
                     bus.emit(Event::ToolResult {
-                        session, call: call_id,
+                        session,
+                        call: call_id,
                         output: ToolOutput {
                             ok: false,
                             content: serde_json::json!(format!(
-                                "vast_launch: instance already exists (status: {}). Call vast_destroy first.",
+                                "vast_launch: instance already active (status: {}). Call vast_destroy first.",
                                 phase_str
                             )),
                         },
-                    }).await;
+                    })
+                    .await;
                     return;
                 }
 
@@ -2212,6 +2228,7 @@ impl Supervisor {
                 let rf = match load_recipes() {
                     Ok(r) => r,
                     Err(e) => {
+                        *vs.phase.write().await = VastPhase::Idle;
                         bus.emit(Event::ToolResult {
                             session,
                             call: call_id,
@@ -2227,6 +2244,7 @@ impl Supervisor {
                 let recipe = match rf.recipes.iter().find(|r| r.name == recipe_name) {
                     Some(r) => r.clone(),
                     None => {
+                        *vs.phase.write().await = VastPhase::Idle;
                         bus.emit(Event::ToolResult {
                             session,
                             call: call_id,
@@ -2245,6 +2263,7 @@ impl Supervisor {
                 let tier = match rf.gpu_tiers.get(&recipe.gpu) {
                     Some(t) => t.clone(),
                     None => {
+                        *vs.phase.write().await = VastPhase::Idle;
                         bus.emit(Event::ToolResult {
                             session,
                             call: call_id,
@@ -2410,6 +2429,19 @@ impl Supervisor {
                     }
                 };
                 eprintln!("[vast] instance created: {instance_id}");
+                let launched_at = chrono::Utc::now().to_rfc3339();
+                // Persist provisional instance.json IMMEDIATELY after create so a
+                // daemon restart during the 5-min SSH poll never orphans a billing GPU.
+                *vs.instance.write().await = Some(VastInstance {
+                    id: instance_id.clone(),
+                    recipe: recipe.name.clone(),
+                    ssh_host: String::new(),
+                    ssh_port: 0,
+                    local_port,
+                    cost_per_hr,
+                    launched_at: launched_at.clone(),
+                });
+                vs.persist_instance().await;
                 bus.emit(Event::VastInstanceLaunched {
                     instance_id: instance_id.clone(),
                     recipe: recipe.name.clone(),
@@ -2455,17 +2487,37 @@ impl Supervisor {
                     match found {
                         Some(v) => v,
                         None => {
-                            // cleanup orphaned instance
-                            let _ = vastai(&["destroy", "instance", &instance_id]).await;
-                            *vs.phase.write().await = VastPhase::Idle;
+                            let destroy_note = match vastai(&["destroy", "instance", &instance_id])
+                                .await
+                            {
+                                Ok(_) => {
+                                    vs.clear_instance().await;
+                                    "remote instance destroyed".to_string()
+                                }
+                                Err(e)
+                                    if crate::vast::is_vast_instance_already_gone(
+                                        &e.to_string(),
+                                    ) =>
+                                {
+                                    vs.clear_instance().await;
+                                    "remote instance already gone".to_string()
+                                }
+                                Err(e) => {
+                                    *vs.phase.write().await = VastPhase::Ready;
+                                    format!(
+                                            "WARNING: destroy of instance {instance_id} failed ({e}); \
+                                             instance.json preserved — run vast_destroy immediately"
+                                        )
+                                }
+                            };
                             bus.emit(Event::ToolResult {
                                 session,
                                 call: call_id,
                                 output: ToolOutput {
                                     ok: false,
-                                    content: serde_json::json!(
-                                        "timed out waiting for instance to come up (5 min)"
-                                    ),
+                                    content: serde_json::json!(format!(
+                                        "timed out waiting for instance {instance_id} to come up (5 min) — {destroy_note}"
+                                    )),
                                 },
                             })
                             .await;
@@ -2476,7 +2528,6 @@ impl Supervisor {
                 eprintln!("[vast] SSH ready: {ssh_host}:{ssh_port}");
 
                 // Step 6: write instance state + persist
-                let now = chrono::Utc::now().to_rfc3339();
                 let inst = VastInstance {
                     id: instance_id.clone(),
                     recipe: recipe.name.clone(),
@@ -2484,7 +2535,7 @@ impl Supervisor {
                     ssh_port,
                     local_port,
                     cost_per_hr,
-                    launched_at: now,
+                    launched_at,
                 };
                 *vs.instance.write().await = Some(inst.clone());
                 vs.persist_instance().await;
@@ -2526,14 +2577,35 @@ impl Supervisor {
                 let tunnel_child = match ssh.spawn() {
                     Ok(c) => c,
                     Err(e) => {
-                        let _ = vastai(&["destroy", "instance", &instance_id]).await;
-                        vs.clear_instance().await;
+                        let destroy_note = match vastai(&["destroy", "instance", &instance_id])
+                            .await
+                        {
+                            Ok(_) => {
+                                vs.clear_instance().await;
+                                "remote instance destroyed".to_string()
+                            }
+                            Err(de)
+                                if crate::vast::is_vast_instance_already_gone(&de.to_string()) =>
+                            {
+                                vs.clear_instance().await;
+                                "remote instance already gone".to_string()
+                            }
+                            Err(de) => {
+                                *vs.phase.write().await = VastPhase::Ready;
+                                format!(
+                                    "WARNING: destroy of {instance_id} failed ({de}); \
+                                         instance.json preserved — run vast_destroy"
+                                )
+                            }
+                        };
                         bus.emit(Event::ToolResult {
                             session,
                             call: call_id,
                             output: ToolOutput {
                                 ok: false,
-                                content: serde_json::json!(format!("SSH tunnel spawn failed: {e}")),
+                                content: serde_json::json!(format!(
+                                    "SSH tunnel spawn failed: {e} ({destroy_note})"
+                                )),
                             },
                         })
                         .await;
@@ -2575,14 +2647,31 @@ impl Supervisor {
                     }
                 }
                 if !ready {
-                    let _ = vastai(&["destroy", "instance", &instance_id]).await;
-                    vs.clear_instance().await;
+                    let destroy_note = match vastai(&["destroy", "instance", &instance_id]).await {
+                        Ok(_) => {
+                            vs.clear_instance().await;
+                            "remote instance destroyed".to_string()
+                        }
+                        Err(de) if crate::vast::is_vast_instance_already_gone(&de.to_string()) => {
+                            vs.clear_instance().await;
+                            "remote instance already gone".to_string()
+                        }
+                        Err(de) => {
+                            *vs.phase.write().await = VastPhase::Ready;
+                            format!(
+                                "WARNING: destroy of {instance_id} failed ({de}); \
+                                 instance.json preserved — run vast_destroy"
+                            )
+                        }
+                    };
                     bus.emit(Event::ToolResult {
                         session,
                         call: call_id,
                         output: ToolOutput {
                             ok: false,
-                            content: serde_json::json!("model failed to load in 20 minutes"),
+                            content: serde_json::json!(format!(
+                                "model failed to load in 20 minutes ({destroy_note})"
+                            )),
                         },
                     })
                     .await;
@@ -2626,19 +2715,38 @@ impl Supervisor {
                                 fails += 1;
                                 eprintln!("[vast] keepalive fail {fails}/3");
                                 if fails >= 3 {
-                                    eprintln!("[vast] tunnel lost after 3 failures — tearing down");
-                                    // The keepalive owns recovery: kill the tunnel
-                                    // child + clear instance/phase/instance.json
-                                    // RIGHT HERE, so the phase doesn't stay Ready, the
-                                    // forward doesn't leak, and a stale Ready instance
-                                    // isn't reloaded on next boot. (vast_destroy does
-                                    // the same; whoever takes the tunnel lock first
-                                    // wins, and clear_instance is idempotent.)
+                                    eprintln!("[vast] tunnel lost after 3 failures — destroying remote GPU {id_ka}");
                                     if let Some(mut t) = vs_ka.tunnel.lock().await.take() {
                                         let _ = t.child.kill().await;
                                     }
-                                    vs_ka.clear_instance().await;
-                                    // Tell main.rs to revert the inference backend.
+                                    // Never clear instance.json without destroying the remote
+                                    // billing contract first (C-11 / House Doctrine #4 & #7).
+                                    match vastai(&["destroy", "instance", &id_ka]).await {
+                                        Ok(_) => {
+                                            eprintln!(
+                                                "[vast] keepalive destroyed instance {id_ka}"
+                                            );
+                                            vs_ka.clear_instance().await;
+                                            bus_ka
+                                                .emit(Event::VastInstanceDestroyed {
+                                                    instance_id: id_ka.clone(),
+                                                })
+                                                .await;
+                                        }
+                                        Err(e)
+                                            if crate::vast::is_vast_instance_already_gone(
+                                                &e.to_string(),
+                                            ) =>
+                                        {
+                                            vs_ka.clear_instance().await;
+                                        }
+                                        Err(e) => {
+                                            eprintln!(
+                                                "[vast] CRITICAL: tunnel lost AND destroy of {id_ka} failed ({e}) — \
+                                                 preserving instance.json so vast_destroy can retry"
+                                            );
+                                        }
+                                    }
                                     bus_ka
                                         .emit(Event::VastTunnelLost {
                                             instance_id: id_ka.clone(),
@@ -2721,10 +2829,34 @@ impl Supervisor {
                     }
                 }
 
-                // Destroy Vast instance
+                // Destroy Vast instance — NEVER return fake success or wipe
+                // instance.json when the remote billing contract is still alive!
                 match vastai(&["destroy", "instance", &instance_id]).await {
-                    Ok(_) => eprintln!("[vast] instance {instance_id} destroyed"),
-                    Err(e) => eprintln!("[vast] destroy error (continuing): {e}"),
+                    Ok(_) => {
+                        eprintln!("[vast] instance {instance_id} destroyed");
+                    }
+                    Err(e) if crate::vast::is_vast_instance_already_gone(&e.to_string()) => {
+                        eprintln!("[vast] instance {instance_id} already gone ({e})");
+                    }
+                    Err(e) => {
+                        eprintln!("[vast] destroy error (preserving instance.json): {e}");
+                        *vs.phase.write().await = VastPhase::Ready;
+                        bus.emit(Event::ToolResult {
+                            session,
+                            call: call_id,
+                            output: ToolOutput {
+                                ok: false,
+                                content: serde_json::json!({
+                                    "status":      "destroy_failed",
+                                    "instance_id": instance_id,
+                                    "error":       e.to_string(),
+                                    "message":     "Remote Vast.ai teardown failed; instance.json preserved so you can retry vast_destroy and verify 0 active billing instances."
+                                }),
+                            },
+                        })
+                        .await;
+                        return;
+                    }
                 }
 
                 vs.clear_instance().await;
@@ -2836,6 +2968,25 @@ impl Supervisor {
                     // never model-supplied, never strippable by the child.
                     if apexos_core::is_spawn_session(session.0) {
                         stamp_spawn_provenance(&mut call.args, &call.tool);
+                    }
+                    // `cerebro-mcp` runs as `User=agentd` without Landlock, so
+                    // file-reading tools (`ingest_file` `file_path`, `describe_image`
+                    // & `search_vision` `path`) MUST be confined to the caller's
+                    // workspace + secret denylist before leaving the supervisor (`H-19`).
+                    if let Err(err_msg) = confine_cerebro_file_args(&mut call.args, &agent_id) {
+                        let call_id = call.id;
+                        tokio::spawn(async move {
+                            bus.emit(Event::ToolResult {
+                                session,
+                                call: call_id,
+                                output: ToolOutput {
+                                    ok: false,
+                                    content: serde_json::json!(err_msg),
+                                },
+                            })
+                            .await;
+                        });
+                        return;
                     }
                 } else if stamps_workspace(&pid.0, &call.tool) {
                     // System-stamp the caller's workspace so the shared (single)
@@ -2983,10 +3134,17 @@ impl Supervisor {
         if let Some(stderr) = child.stderr.take() {
             let id = plugin_id.clone();
             tokio::spawn(async move {
-                use tokio::io::AsyncBufReadExt;
-                let mut lines = tokio::io::BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    eprintln!("[plugin:{id}] {line}");
+                let mut reader = tokio::io::BufReader::new(stderr);
+                loop {
+                    match crate::mcp::read_bounded_line(&mut reader, 64 * 1024).await {
+                        Ok(crate::mcp::BoundedLine::Line(line)) => {
+                            eprintln!("[plugin:{id}] {line}");
+                        }
+                        Ok(crate::mcp::BoundedLine::Oversized { head }) => {
+                            eprintln!("[plugin:{id}] {head}… (stderr line truncated at 64 KiB)");
+                        }
+                        Ok(crate::mcp::BoundedLine::Eof) | Err(_) => break,
+                    }
                 }
             });
         }
@@ -3374,30 +3532,54 @@ pub(crate) async fn find_peer(node_id: &str) -> Option<(String, Option<String>)>
     crate::wifi_lan::lookup_peer(node_id).map(|p| (p.ws_url, p.token))
 }
 
-/// Confine a mesh-relay SOURCE path to `agent_id`'s workspace root. Rejects `..`
-/// and requires the canonical result to stay inside the workspace — the read can't
-/// escape the (system-stamped) per-agent root. Mirrors the FS-tool confine rule.
-fn confine_mesh_source(agent_id: &str, rel: &str) -> Result<std::path::PathBuf, String> {
-    let p = std::path::Path::new(rel);
-    if p.components().any(|c| c == std::path::Component::ParentDir) {
-        return Err("path traversal (..) is not allowed".to_string());
-    }
-    let root = apexos_core::agent_workspace_root(agent_id);
-    let joined = if p.is_absolute() {
-        p.to_path_buf()
-    } else {
-        root.join(p)
+/// Confine any file-bearing arguments on a `cerebro` MCP tool call
+/// (`ingest_file`'s `file_path`, `describe_image` / `search_vision`'s `path`)
+/// to `agent_id`'s workspace root + secret denylist (`H-19`). Rewrites relative
+/// paths to their canonical workspace paths so `cerebro-mcp` resolves the exact
+/// vetted inode.
+fn confine_cerebro_file_args(args: &mut serde_json::Value, agent_id: &str) -> Result<(), String> {
+    let Some(obj) = args.as_object_mut() else {
+        return Ok(());
     };
-    let canon = std::fs::canonicalize(&joined).map_err(|e| format!("{rel}: {e}"))?;
-    let root_canon = std::fs::canonicalize(&root).map_err(|e| format!("workspace: {e}"))?;
-    if !canon.starts_with(&root_canon) {
-        return Err(format!("{rel} escapes the workspace"));
+    let ws = apexos_core::agent_workspace_root(agent_id);
+    let _ = std::fs::create_dir_all(&ws);
+    let ws_canon = apexos_confine::canonicalize_lenient(&ws).unwrap_or_else(|| ws.clone());
+
+    for key in ["file_path", "path"] {
+        let Some(raw_str) = obj
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let p = std::path::Path::new(&raw_str);
+        let candidate = if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            ws_canon.join(p)
+        };
+        let canon = apexos_confine::confine_fs(
+            &candidate,
+            apexos_confine::Access::Read,
+            &ws_canon,
+            &[],
+            apexos_confine::is_default_secret_path,
+        )
+        .map_err(|d| format!("cerebro {key} denied: {d:?}"))?;
+        obj.insert(
+            key.to_string(),
+            serde_json::Value::String(canon.to_string_lossy().into_owned()),
+        );
     }
-    Ok(canon)
+    Ok(())
 }
 
 /// Like [`confine_mesh_source`] but returns the root fd + relative path so the
-/// caller can `openat2` instead of `std::fs` on a checked pathname.
+/// caller can `openat2` instead of `std::fs` on a checked pathname, enforcing
+/// `is_default_secret_path` even inside the workspace (`H-15`).
 fn confine_mesh_io(
     agent_id: &str,
     rel: &str,
@@ -3419,14 +3601,19 @@ fn confine_mesh_io(
         apexos_confine::Access::Read,
         &root_canon,
         &[],
-        |_| false,
+        apexos_confine::is_default_secret_path,
     )
-    .map_err(|_| format!("{rel} escapes the workspace"))
+    .map_err(|d| match d {
+        apexos_confine::Denied::Secret(_) => format!("access to {rel} is blocked (sensitive)"),
+        _ => format!("{rel} escapes the workspace"),
+    })
 }
+
+const MESH_FILE_SEND_CAP_BYTES: usize = 5 * 1024 * 1024;
 
 /// Send a workspace file to a registered peer's token-gated `/api/mesh/file`.
 /// Raw bytes in the body (binary-safe), remote relative path in the `x-dest` header.
-/// 5 MB cap. Confinement at BOTH ends (source here, dest on the receiver).
+/// 5 MB cap (enforced BEFORE buffering into RAM). Confinement at BOTH ends.
 async fn mesh_file_send(
     node: Option<&str>,
     agent_id: &str,
@@ -3448,14 +3635,11 @@ async fn mesh_file_send(
         Ok(p) => p,
         Err(e) => return err(format!("mesh_file_send: {e}")),
     };
-    let bytes = match root.read(&rel) {
+    let bytes = match root.read_max(&rel, MESH_FILE_SEND_CAP_BYTES) {
         Ok(b) => b,
         Err(e) => return err(format!("mesh_file_send: read {path}: {e}")),
     };
     let n = bytes.len();
-    if n > 5 * 1024 * 1024 {
-        return err(format!("mesh_file_send: {path} is {n} bytes (> 5 MB cap)"));
-    }
     let filename = rel
         .file_name()
         .and_then(|f| f.to_str())
@@ -3478,14 +3662,13 @@ async fn mesh_file_send(
     let try_http = !apexos_core::mesh_lanes::installed()
         || lanes.contains(&apexos_core::mesh_router::TransportId::WifiLan);
 
-    let queue = |why: String| {
+    let queue = |why: String, payload: Vec<u8>| {
         let log_dir = crate::courier::log_dir_env();
-        let abs2 = root.display().join(&rel);
         let node2 = node.to_string();
         let name2 = filename.clone();
         async move {
             let queued = tokio::task::spawn_blocking(move || {
-                crate::courier::queue_artifact(&log_dir, &abs2, &node2, &name2)
+                crate::courier::queue_bytes(&log_dir, &payload, &node2, &name2)
             })
             .await
             .unwrap_or_else(|je| Err(format!("join: {je}")));
@@ -3510,13 +3693,14 @@ async fn mesh_file_send(
     };
 
     if !try_http {
-        return queue("WifiLan down — Bulk refused the LAN".into()).await;
+        return queue("WifiLan down — Bulk refused the LAN".into(), bytes).await;
     }
 
     let http_base = dest
         .ws_url
         .replacen("ws://", "http://", 1)
         .replacen("wss://", "https://", 1);
+    let fallback_bytes = bytes.clone();
     let mut req = reqwest::Client::new()
         .post(format!("{http_base}/api/mesh/file"))
         .header("x-dest", &remote)
@@ -3547,18 +3731,17 @@ async fn mesh_file_send(
                         "delivery failed"
                     },
                 );
-                queue(format!("{detail} (status {status})")).await
+                queue(format!("{detail} (status {status})"), fallback_bytes).await
             }
         }
-        Err(e) => queue(e.to_string()).await,
+        Err(e) => queue(e.to_string(), fallback_bytes).await,
     }
 }
 
 /// `courier_queue(node, path)`: put one workspace file on the Tier-4 courier
-/// lane (ApexNET P2 — `docs/apexnet.md` §7). Confined source (the caller's
-/// system-stamped workspace), content-addressed into `<log_dir>/outbox.jsonl`;
-/// if an exo-workspace stick is already mounted, the outbox drains onto it
-/// immediately and the manifest gossip goes out over Tier 1.
+/// lane (ApexNET P2 — `docs/apexnet.md` §7). Confined source via `Beneath`
+/// (`openat2`), spooled content-addressed into `<log_dir>/courier_spool/<root>`
+/// at queue time so post-queue workspace symlink swaps cannot exfiltrate host secrets.
 async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOutput {
     let err = |m: String| ToolOutput {
         ok: false,
@@ -3571,11 +3754,11 @@ async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOu
     if path.is_empty() {
         return err("courier_queue: missing 'path'".into());
     }
-    let abs = match confine_mesh_source(agent_id, path) {
+    let (root_fd, rel) = match confine_mesh_io(agent_id, path) {
         Ok(p) => p,
         Err(e) => return err(format!("courier_queue: {e}")),
     };
-    let name = abs
+    let name = rel
         .file_name()
         .and_then(|f| f.to_str())
         .unwrap_or("file")
@@ -3601,9 +3784,9 @@ async fn courier_queue(node: Option<&str>, agent_id: &str, path: &str) -> ToolOu
     };
 
     let log_dir = crate::courier::log_dir_env();
-    let (abs_c, node_c, name_c) = (abs.clone(), node.clone(), name.clone());
+    let (node_c, name_c) = (node.clone(), name.clone());
     let queued = tokio::task::spawn_blocking(move || {
-        crate::courier::queue_artifact(&log_dir, &abs_c, &node_c, &name_c)
+        crate::courier::queue_artifact_beneath(&log_dir, &root_fd, &rel, &node_c, &name_c)
     })
     .await
     .unwrap_or_else(|e| Err(format!("join: {e}")));
@@ -4329,9 +4512,9 @@ mod tests {
     fn mesh_source_rejects_traversal() {
         // The `..` guard short-circuits before any workspace canonicalize, so this
         // is testable without a real workspace on disk.
-        let e = confine_mesh_source("APEX", "../../etc/passwd").unwrap_err();
+        let e = confine_mesh_io("APEX", "../../etc/passwd").unwrap_err();
         assert!(e.contains("traversal"), "got: {e}");
-        let e = confine_mesh_source("APEX", "notes/../../x").unwrap_err();
+        let e = confine_mesh_io("APEX", "notes/../../x").unwrap_err();
         assert!(e.contains("traversal"), "got: {e}");
     }
 
@@ -4484,5 +4667,48 @@ mod tests {
         assert!(!is_valid_host("1.2.3.4; reboot"));
         assert!(!is_valid_host("$(id)"));
         assert!(!is_valid_host(""));
+    }
+
+    #[test]
+    fn mint_approval_nonce_is_strictly_53_bit_js_safe() {
+        for _ in 0..1024 {
+            let n = mint_approval_nonce();
+            assert!(n > 0 && n <= JS_SAFE_NONCE_MASK);
+            assert_eq!((n as f64) as u64, n, "nonce {n} lost precision in IEEE-754");
+        }
+    }
+
+    #[test]
+    fn cerebro_file_args_are_confined_to_caller_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var("AGENTD_WORKSPACE").ok();
+        std::env::set_var("AGENTD_WORKSPACE", dir.path());
+
+        let luma_ws = apexos_core::agent_workspace_root("LUMA");
+        std::fs::create_dir_all(&luma_ws).unwrap();
+        std::fs::write(luma_ws.join("paper.md"), "# ok").unwrap();
+        std::fs::write(dir.path().join("owner.md"), "# owner").unwrap();
+
+        // Relative path inside LUMA's workspace resolves cleanly.
+        let mut ok_args = serde_json::json!({ "file_path": "paper.md" });
+        assert!(confine_cerebro_file_args(&mut ok_args, "LUMA").is_ok());
+        assert!(ok_args["file_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("workspaces/LUMA/paper.md"));
+
+        // Escape to Owner's workspace or /etc/agentd/peers.toml is denied!
+        let mut escape = serde_json::json!({
+            "file_path": dir.path().join("owner.md").to_string_lossy()
+        });
+        assert!(confine_cerebro_file_args(&mut escape, "LUMA").is_err());
+
+        let mut secret = serde_json::json!({ "path": "/etc/agentd/peers.toml" });
+        assert!(confine_cerebro_file_args(&mut secret, "APEX").is_err());
+
+        match prev {
+            Some(v) => std::env::set_var("AGENTD_WORKSPACE", v),
+            None => std::env::remove_var("AGENTD_WORKSPACE"),
+        }
     }
 }

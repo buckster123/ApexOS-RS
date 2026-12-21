@@ -464,6 +464,7 @@ name = "apexos-tools"
 version = "0.1.0"
 dependencies = [
  "apexos-confine",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

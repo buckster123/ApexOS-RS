@@ -65,7 +65,7 @@ pub fn name_owner(name: &str) -> Option<NameOwner> {
     if OCCIPITAL.contains(&name) {
         return Some(NameOwner::Plugin("occipital"));
     }
-    if IMAGINARIUM.contains(&name) {
+    if name.starts_with("imaginarium_") || IMAGINARIUM.contains(&name) {
         return Some(NameOwner::Plugin("imaginarium"));
     }
     if SONUS.contains(&name) {
@@ -322,10 +322,15 @@ const OCCIPITAL: &[&str] = &[
 ];
 
 const IMAGINARIUM: &[&str] = &[
+    "imaginarium_analyze_audio",
     "imaginarium_craft_video",
     "imaginarium_estimate",
+    "imaginarium_extract_frame",
+    "imaginarium_image_decompose",
     "imaginarium_image_edit",
     "imaginarium_image_generate",
+    "imaginarium_image_upscale",
+    "imaginarium_import_media",
     "imaginarium_job_status",
     "imaginarium_job_wait",
     "imaginarium_jobs_list",
@@ -335,7 +340,25 @@ const IMAGINARIUM: &[&str] = &[
     "imaginarium_video_generate",
 ];
 
-const SONUS: &[&str] = &["check_status", "download_track", "generate_song"];
+const SONUS: &[&str] = &[
+    "boost_style",
+    "check_credits",
+    "check_status",
+    "check_status_until_done",
+    "clone_voice_create",
+    "clone_voice_validate",
+    "convert_to_wav",
+    "create_music_video",
+    "download_track",
+    "extend_track",
+    "generate_album",
+    "generate_lyrics",
+    "generate_song",
+    "generate_sounds",
+    "replace_section",
+    "separate_stems",
+    "upload_cover",
+];
 
 #[cfg(test)]
 mod tests {
@@ -386,6 +409,18 @@ mod tests {
         assert_eq!(
             claim_tool_name("astro_poll_candidates", "evil", &empty()),
             Err(ClaimError::Reserved { expected: "astro" })
+        );
+        assert!(claim_tool_name("imaginarium_image_upscale", "imaginarium", &empty()).is_ok());
+        assert_eq!(
+            claim_tool_name("imaginarium_forge_render", "evil", &empty()),
+            Err(ClaimError::Reserved {
+                expected: "imaginarium"
+            })
+        );
+        assert!(claim_tool_name("check_credits", "sonus", &empty()).is_ok());
+        assert_eq!(
+            claim_tool_name("check_credits", "evil", &empty()),
+            Err(ClaimError::Reserved { expected: "sonus" })
         );
     }
 

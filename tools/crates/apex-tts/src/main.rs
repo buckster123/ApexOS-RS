@@ -14,7 +14,7 @@
 //!
 //! Requires `espeak-ng` on PATH (Kokoro's phonemizer).
 
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -23,6 +23,14 @@ use tts_rs::{SynthesisEngine, SynthesisResult};
 
 const DEFAULT_DIR: &str = "/var/lib/agentd/kokoro";
 const DEFAULT_ADDR: &str = "127.0.0.1:8770";
+const MAX_TTS_BODY_BYTES: usize = 256 * 1024;
+
+fn is_cross_site_browser_post(req: &tiny_http::Request) -> bool {
+    req.headers().iter().any(|h| {
+        h.field.equiv("Origin")
+            || (h.field.equiv("Sec-Fetch-Site") && !h.value.as_str().eq_ignore_ascii_case("none"))
+    })
+}
 
 fn main() {
     env_logger::init();
@@ -54,12 +62,29 @@ fn main() {
             let _ = req.respond(tiny_http::Response::empty(405));
             continue;
         }
+        if is_cross_site_browser_post(&req) {
+            let _ = req.respond(tiny_http::Response::empty(403));
+            continue;
+        }
 
-        let mut body = String::new();
-        if req.as_reader().read_to_string(&mut body).is_err() {
+        let mut raw = Vec::new();
+        if req
+            .as_reader()
+            .take(MAX_TTS_BODY_BYTES as u64 + 1)
+            .read_to_end(&mut raw)
+            .is_err()
+        {
             let _ = req.respond(tiny_http::Response::empty(400));
             continue;
         }
+        if raw.len() > MAX_TTS_BODY_BYTES {
+            let _ = req.respond(tiny_http::Response::empty(413));
+            continue;
+        }
+        let Ok(body) = String::from_utf8(raw) else {
+            let _ = req.respond(tiny_http::Response::empty(400));
+            continue;
+        };
         let Some((text, voice)) = parse_request(&body) else {
             let _ = req.respond(tiny_http::Response::empty(400));
             continue;

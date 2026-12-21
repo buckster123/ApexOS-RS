@@ -47,10 +47,14 @@ const CARGO_DIR: &str = "cargo";
 const MANIFEST_FILE: &str = "manifest.json";
 const RECEIPTS_FILE: &str = "receipts.json";
 const MARKER_FILE: &str = "apexos-workspace.toml";
+const SPOOL_DIR: &str = "courier_spool";
 
 /// Artifact size ceiling for the queue (honest refusal, not silent truncation
 /// — bump when someone actually carries more).
 pub const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_SEALED_META_BYTES: usize = 16 * 1024 * 1024;
+
+static COURIER_A2A_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 // ── Environment wrappers ────────────────────────────────────────────────────
 
@@ -187,18 +191,25 @@ pub fn upgraded_marker(existing: &str, stick_id: &str, node: &str, now_iso: &str
 }
 
 /// Read the marker at `mount`, minting + persisting a stick_id if it lacks
-/// one (v1 sticks upgrade on first plug — no re-prep needed). Errors are
-/// strings for the notice surface.
+/// one (v1 sticks upgrade on first plug — no re-prep needed). Uses `Beneath`
+/// (`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`) so a malicious USB stick
+/// with a symlinked `apexos-workspace.toml` cannot read or overwrite host files.
 pub fn ensure_stick_id(mount: &Path, node: &str) -> Result<String, String> {
-    let path = mount.join(MARKER_FILE);
-    let raw = std::fs::read_to_string(&path).map_err(|e| format!("marker read: {e}"))?;
+    let stick = apexos_confine::Beneath::open(mount).map_err(|e| format!("mount open: {e}"))?;
+    let rel = Path::new(MARKER_FILE);
+    let raw_bytes = stick
+        .read_max(rel, 64 * 1024)
+        .map_err(|e| format!("marker read: {e}"))?;
+    let raw = String::from_utf8(raw_bytes).map_err(|_| "marker is not valid UTF-8".to_string())?;
     let marker = parse_marker(&raw).ok_or("marker is not parseable TOML")?;
     if let Some(id) = marker.stick_id {
         return Ok(id);
     }
     let id = mint_stick_id();
     let upgraded = upgraded_marker(&raw, &id, node, &now_iso());
-    std::fs::write(&path, upgraded).map_err(|e| format!("marker upgrade write: {e}"))?;
+    stick
+        .write(rel, upgraded.as_bytes(), false)
+        .map_err(|e| format!("marker upgrade write: {e}"))?;
     Ok(id)
 }
 
@@ -294,22 +305,28 @@ pub struct Receipt {
 }
 
 fn read_sealed_list<T: serde::de::DeserializeOwned>(
-    path: &Path,
+    mount: &Path,
+    rel_file: &str,
     psk: &Psk,
     stick_id: &str,
     domain: &str,
 ) -> Result<Vec<T>, String> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(r) => r,
+    let stick = apexos_confine::Beneath::open(mount).map_err(|e| format!("{domain} mount: {e}"))?;
+    let rel = Path::new(COURIER_DIR).join(rel_file);
+    let raw_bytes = match stick.read_max(&rel, MAX_SEALED_META_BYTES) {
+        Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{domain} read: {e}")),
     };
+    let raw =
+        String::from_utf8(raw_bytes).map_err(|_| format!("{domain}: envelope is not UTF-8"))?;
     let v = open_json(psk, stick_id, domain, &raw).map_err(|e| format!("{domain}: {e}"))?;
     serde_json::from_value(v["entries"].clone()).map_err(|e| format!("{domain} decode: {e}"))
 }
 
 fn write_sealed_list<T: Serialize>(
-    path: &Path,
+    mount: &Path,
+    rel_file: &str,
     psk: &Psk,
     stick_id: &str,
     domain: &str,
@@ -317,10 +334,11 @@ fn write_sealed_list<T: Serialize>(
 ) -> Result<(), String> {
     let v = serde_json::json!({ "entries": entries });
     let sealed = seal_json(psk, stick_id, domain, &v)?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("{domain} mkdir: {e}"))?;
-    }
-    std::fs::write(path, sealed).map_err(|e| format!("{domain} write: {e}"))
+    let stick = apexos_confine::Beneath::open(mount).map_err(|e| format!("{domain} mount: {e}"))?;
+    let rel = Path::new(COURIER_DIR).join(rel_file);
+    stick
+        .write(&rel, sealed.as_bytes(), false)
+        .map_err(|e| format!("{domain} write: {e}"))
 }
 
 pub fn read_manifest(
@@ -328,12 +346,7 @@ pub fn read_manifest(
     psk: &Psk,
     stick_id: &str,
 ) -> Result<Vec<ManifestEntry>, String> {
-    read_sealed_list(
-        &mount.join(COURIER_DIR).join(MANIFEST_FILE),
-        psk,
-        stick_id,
-        "manifest",
-    )
+    read_sealed_list(mount, MANIFEST_FILE, psk, stick_id, "manifest")
 }
 
 pub fn write_manifest(
@@ -342,22 +355,11 @@ pub fn write_manifest(
     stick_id: &str,
     entries: &[ManifestEntry],
 ) -> Result<(), String> {
-    write_sealed_list(
-        &mount.join(COURIER_DIR).join(MANIFEST_FILE),
-        psk,
-        stick_id,
-        "manifest",
-        entries,
-    )
+    write_sealed_list(mount, MANIFEST_FILE, psk, stick_id, "manifest", entries)
 }
 
 pub fn read_receipts(mount: &Path, psk: &Psk, stick_id: &str) -> Result<Vec<Receipt>, String> {
-    read_sealed_list(
-        &mount.join(COURIER_DIR).join(RECEIPTS_FILE),
-        psk,
-        stick_id,
-        "receipts",
-    )
+    read_sealed_list(mount, RECEIPTS_FILE, psk, stick_id, "receipts")
 }
 
 pub fn write_receipts(
@@ -366,13 +368,7 @@ pub fn write_receipts(
     stick_id: &str,
     receipts: &[Receipt],
 ) -> Result<(), String> {
-    write_sealed_list(
-        &mount.join(COURIER_DIR).join(RECEIPTS_FILE),
-        psk,
-        stick_id,
-        "receipts",
-        receipts,
-    )
+    write_sealed_list(mount, RECEIPTS_FILE, psk, stick_id, "receipts", receipts)
 }
 
 // ── The outbox (charter §6.5, courier-fed for P2) ───────────────────────────
@@ -425,32 +421,75 @@ pub fn outbox_save(log_dir: &Path, entries: &[OutboxEntry]) -> Result<(), String
     std::fs::write(outbox_path(log_dir), out).map_err(|e| format!("outbox write: {e}"))
 }
 
-/// Queue one artifact for the next courier stick. `abs_path` must already be
-/// confined by the caller (`confine_mesh_source` — the system-stamped
-/// workspace rule); this re-checks only size and readability.
-pub fn queue_artifact(
+fn spool_path(log_dir: &Path, root: &str) -> PathBuf {
+    log_dir.join(SPOOL_DIR).join(root)
+}
+
+fn read_outbox_bytes(log_dir: &Path, entry: &OutboxEntry) -> Result<Vec<u8>, String> {
+    let spooled = spool_path(log_dir, &entry.root);
+    if spooled.is_file() {
+        let dir = apexos_confine::Beneath::open(&log_dir.join(SPOOL_DIR))
+            .map_err(|e| format!("spool open: {e}"))?;
+        return dir
+            .read_max(Path::new(&entry.root), MAX_ARTIFACT_BYTES as usize)
+            .map_err(|e| format!("spool read: {e}"));
+    }
+    // Legacy pre-spool row fallback: refuse symlinks and secret paths, and bound read.
+    let p = Path::new(&entry.path);
+    if apexos_confine::is_default_secret_path(p) {
+        return Err("source path is blocked (sensitive)".into());
+    }
+    let meta = std::fs::symlink_metadata(p).map_err(|e| format!("source: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("source is a symlink or not a regular file".into());
+    }
+    let parent = p.parent().ok_or("source has no parent")?;
+    let name = p.file_name().ok_or("source has no filename")?;
+    let beneath =
+        apexos_confine::Beneath::open(parent).map_err(|e| format!("source parent: {e}"))?;
+    beneath
+        .read_max(Path::new(name), MAX_ARTIFACT_BYTES as usize)
+        .map_err(|e| format!("source read: {e}"))
+}
+
+fn gc_unused_spool(log_dir: &Path, entries: &[OutboxEntry], candidate_root: &str) {
+    if candidate_root.is_empty() {
+        return;
+    }
+    let still_needed = entries
+        .iter()
+        .any(|e| e.receipted_at.is_none() && e.root == candidate_root);
+    if !still_needed {
+        let _ = std::fs::remove_file(spool_path(log_dir, candidate_root));
+    }
+}
+
+/// Queue pre-read confined bytes directly into the content-addressed courier
+/// spool (`<log_dir>/courier_spool/<blake3>`), closing post-queue workspace
+/// symlink-swap TOCTOU (`H-15`).
+pub fn queue_bytes(
     log_dir: &Path,
-    abs_path: &Path,
+    bytes: &[u8],
     dest_node: &str,
     name: &str,
 ) -> Result<OutboxEntry, String> {
-    let meta = std::fs::metadata(abs_path).map_err(|e| format!("source: {e}"))?;
-    if !meta.is_file() {
-        return Err("source is not a regular file".into());
-    }
-    if meta.len() > MAX_ARTIFACT_BYTES {
+    if bytes.len() as u64 > MAX_ARTIFACT_BYTES {
         return Err(format!(
             "source is {} bytes (> {} MiB courier cap)",
-            meta.len(),
+            bytes.len(),
             MAX_ARTIFACT_BYTES / (1024 * 1024)
         ));
     }
-    let bytes = std::fs::read(abs_path).map_err(|e| format!("source read: {e}"))?;
-    let root = hex32(&blob_root(&bytes));
+    let root = hex32(&blob_root(bytes));
+    let spool_dir = log_dir.join(SPOOL_DIR);
+    std::fs::create_dir_all(&spool_dir).map_err(|e| format!("spool mkdir: {e}"))?;
+    let spooled = spool_dir.join(&root);
+    if !spooled.exists() {
+        std::fs::write(&spooled, bytes).map_err(|e| format!("spool write: {e}"))?;
+    }
+
     let _g = lock();
     let mut entries = outbox_load(log_dir);
-    // Same file, same destination, still undelivered → idempotent (re-queue
-    // refreshes nothing, invents nothing).
     if let Some(existing) = entries
         .iter()
         .find(|e| e.root == root && e.dest == dest_node && e.receipted_at.is_none())
@@ -461,10 +500,10 @@ pub fn queue_artifact(
     let entry = OutboxEntry {
         id,
         dest: dest_node.to_string(),
-        path: abs_path.to_string_lossy().into_owned(),
+        path: spooled.to_string_lossy().into_owned(),
         name: name.to_string(),
         root,
-        len: meta.len(),
+        len: bytes.len() as u64,
         created_at: now_iso(),
         loaded_on: None,
         receipted_at: None,
@@ -473,6 +512,51 @@ pub fn queue_artifact(
     entries.push(entry.clone());
     outbox_save(log_dir, &entries)?;
     Ok(entry)
+}
+
+/// Queue one artifact from an open `Beneath` workspace fd (`openat2`
+/// `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`) with bounded read + immediate spool.
+pub fn queue_artifact_beneath(
+    log_dir: &Path,
+    workspace_fd: &apexos_confine::Beneath,
+    rel_path: &Path,
+    dest_node: &str,
+    name: &str,
+) -> Result<OutboxEntry, String> {
+    let bytes = workspace_fd
+        .read_max(rel_path, MAX_ARTIFACT_BYTES as usize)
+        .map_err(|e| format!("source read: {e}"))?;
+    queue_bytes(log_dir, &bytes, dest_node, name)
+}
+
+/// Queue one artifact for the next courier stick. Rejects symlinks, secret
+/// paths, and files exceeding `MAX_ARTIFACT_BYTES`, and spools immutable bytes
+/// into `<log_dir>/courier_spool/<root>` at queue time.
+pub fn queue_artifact(
+    log_dir: &Path,
+    abs_path: &Path,
+    dest_node: &str,
+    name: &str,
+) -> Result<OutboxEntry, String> {
+    if apexos_confine::is_default_secret_path(abs_path) {
+        return Err("source path is blocked (sensitive)".into());
+    }
+    let meta = std::fs::symlink_metadata(abs_path).map_err(|e| format!("source: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("source is not a regular file".into());
+    }
+    if meta.len() > MAX_ARTIFACT_BYTES {
+        return Err(format!(
+            "source is {} bytes (> {} MiB courier cap)",
+            meta.len(),
+            MAX_ARTIFACT_BYTES / (1024 * 1024)
+        ));
+    }
+    let parent = abs_path.parent().ok_or("source has no parent")?;
+    let fname = abs_path.file_name().ok_or("source has no filename")?;
+    let beneath =
+        apexos_confine::Beneath::open(parent).map_err(|e| format!("source parent: {e}"))?;
+    queue_artifact_beneath(log_dir, &beneath, Path::new(fname), dest_node, name)
 }
 
 // ── Destination resolution (field note 08-07: "apex2" vs "ApexOS-2") ────────
@@ -576,6 +660,7 @@ pub fn outbox_cancel(log_dir: &Path, id: u64) -> Result<(OutboxEntry, Option<Str
     }
     let entry = entries.remove(idx);
     outbox_save(log_dir, &entries)?;
+    gc_unused_spool(log_dir, &entries, &entry.root);
     let caveat = entry.loaded_on.as_ref().map(|stick| {
         format!(
             "already loaded on stick {stick} — that copy still travels; \
@@ -887,16 +972,26 @@ pub fn process_plug(
         } else {
             report.unannounced += 1;
         }
-        let cargo_path = mount.join(COURIER_DIR).join(CARGO_DIR).join(&entry.root);
+        let cargo_rel = Path::new(COURIER_DIR).join(CARGO_DIR).join(&entry.root);
         let verdict: Result<(), String> = (|| {
             let origin = safe_origin(&entry.origin)?;
-            let bytes = std::fs::read(&cargo_path).map_err(|e| format!("cargo read: {e}"))?;
+            let stick_fd =
+                apexos_confine::Beneath::open(mount).map_err(|e| format!("stick open: {e}"))?;
+            let bytes = stick_fd
+                .read_max(&cargo_rel, MAX_ARTIFACT_BYTES as usize)
+                .map_err(|e| format!("cargo read: {e}"))?;
             if hex32(&blob_root(&bytes)) != entry.root {
                 return Err("blake3 mismatch — cargo does not match its announced root".into());
             }
-            let dir = workspace.join("courier").join("incoming").join(&origin);
-            std::fs::create_dir_all(&dir).map_err(|e| format!("incoming mkdir: {e}"))?;
-            std::fs::write(dir.join(safe_name(&entry.name, &entry.root)), &bytes)
+            let _ = std::fs::create_dir_all(workspace);
+            let ws_fd = apexos_confine::Beneath::open(workspace)
+                .map_err(|e| format!("workspace open: {e}"))?;
+            let incoming_rel = Path::new("courier")
+                .join("incoming")
+                .join(&origin)
+                .join(safe_name(&entry.name, &entry.root));
+            ws_fd
+                .write(&incoming_rel, &bytes, false)
                 .map_err(|e| format!("incoming write: {e}"))?;
             Ok(())
         })();
@@ -962,23 +1057,17 @@ pub fn process_plug(
                 continue;
             }
             let load: Result<(), String> = (|| {
-                let bytes = std::fs::read(&e.path).map_err(|err| format!("source read: {err}"))?;
+                let bytes = read_outbox_bytes(log_dir, e)?;
                 let root = hex32(&blob_root(&bytes));
                 if root != e.root {
-                    // The file changed since queueing — carry what exists NOW,
-                    // and say so.
-                    report.notes.push(format!(
-                        "{}: source changed since queueing — carrying current bytes",
-                        e.name
-                    ));
-                    e.root = root;
-                    e.len = bytes.len() as u64;
+                    return Err("spooled artifact integrity mismatch".into());
                 }
-                let cargo_dir = mount.join(COURIER_DIR).join(CARGO_DIR);
-                std::fs::create_dir_all(&cargo_dir).map_err(|err| format!("cargo mkdir: {err}"))?;
-                let cargo_path = cargo_dir.join(&e.root);
-                if !cargo_path.exists() {
-                    std::fs::write(&cargo_path, &bytes)
+                let stick_fd = apexos_confine::Beneath::open(mount)
+                    .map_err(|err| format!("stick open: {err}"))?;
+                let cargo_rel = Path::new(COURIER_DIR).join(CARGO_DIR).join(&e.root);
+                if !stick_fd.exists(&cargo_rel) {
+                    stick_fd
+                        .write(&cargo_rel, &bytes, false)
                         .map_err(|err| format!("cargo write: {err}"))?;
                 }
                 if e.shipment_id.is_empty() {
@@ -1181,7 +1270,7 @@ pub async fn drain_outbox_over_lan() -> usize {
         let Some(dest) = crate::wifi_lan::lookup_peer(&entry.dest) else {
             continue;
         };
-        let bytes = match std::fs::read(&entry.path) {
+        let bytes = match read_outbox_bytes(&log_dir, &entry) {
             Ok(b) => b,
             Err(_) => continue,
         };
@@ -1260,23 +1349,34 @@ impl apexos_core::mesh_router::MeshTransport for CourierTransport {
         };
         let env: crate::wifi_lan::A2aEnvelope = serde_json::from_slice(&body)
             .map_err(|e| SendError::Failed(format!("courier: envelope: {e}")))?;
-        let ws = workspace_env().join("courier-pending");
-        let _ = std::fs::create_dir_all(&ws);
-        let name = format!("a2a-{}-{}.md", env.node, chrono::Utc::now().timestamp());
-        let path = ws.join(&name);
+        let ws_root = workspace_env();
+        let _ = std::fs::create_dir_all(&ws_root);
+        let ws_fd = apexos_confine::Beneath::open(&ws_root)
+            .map_err(|e| SendError::Failed(format!("courier: workspace: {e}")))?;
+        let safe_node = safe_origin(&env.node).unwrap_or_else(|_| "peer".into());
+        let seq = COURIER_A2A_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!(
+            "a2a-{}-{}-{}.md",
+            safe_node,
+            chrono::Utc::now().timestamp_millis(),
+            seq
+        );
+        let rel = Path::new("courier-pending").join(&name);
         let text = format!(
             "# queued a2a for {}\n\nfrom: {}\nsession: {}\n\n{}\n",
             env.node, env.from, env.session_id, env.message
         );
-        std::fs::write(&path, text.as_bytes())
+        ws_fd
+            .write(&rel, text.as_bytes(), false)
             .map_err(|e| SendError::Failed(format!("courier: write: {e}")))?;
         let log_dir = log_dir_env();
         let dest = env.node.clone();
-        let queued =
-            tokio::task::spawn_blocking(move || queue_artifact(&log_dir, &path, &dest, &name))
-                .await
-                .map_err(|e| SendError::Failed(format!("courier: join: {e}")))?
-                .map_err(SendError::Failed)?;
+        let queued = tokio::task::spawn_blocking(move || {
+            queue_artifact_beneath(&log_dir, &ws_fd, &rel, &dest, &name)
+        })
+        .await
+        .map_err(|e| SendError::Failed(format!("courier: join: {e}")))?
+        .map_err(SendError::Failed)?;
         Ok(SendReceipt {
             via: TransportId::Courier,
             bytes: queued.len as usize,
@@ -1789,5 +1889,44 @@ mod tests {
         let n = compose_plug_notice(&r).unwrap();
         assert!(n.contains("report.md"));
         assert!(n.contains("blake3 verified"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_queue_symlink_swap_and_stick_symlink_attacks_fail_closed() {
+        let stick = tmp();
+        let a_log = tmp();
+        let a_ws = tmp();
+        let secret_dir = tmp();
+        let k = psk();
+        write_marker_v1(stick.path(), "work");
+
+        let host_secret = secret_dir.path().join("host-secret.txt");
+        std::fs::write(&host_secret, b"TOP_SECRET_PSK").unwrap();
+
+        // 1. Queue an honest file, then swap it for a symlink to host_secret before plug!
+        let src = a_ws.path().join("doc.txt");
+        std::fs::write(&src, b"public payload").unwrap();
+        let entry = queue_artifact(a_log.path(), &src, "apex-b", "doc.txt").unwrap();
+        std::fs::remove_file(&src).unwrap();
+        std::os::unix::fs::symlink(&host_secret, &src).unwrap();
+
+        // Plug drains the immutable queue-time spool, NEVER the swapped symlink target.
+        let out_a = process_plug(stick.path(), "apex-a", a_ws.path(), a_log.path(), Some(&k));
+        assert_eq!(out_a.report.loaded.len(), 1);
+        let cargo = stick
+            .path()
+            .join(COURIER_DIR)
+            .join(CARGO_DIR)
+            .join(&entry.root);
+        assert_eq!(std::fs::read(&cargo).unwrap(), b"public payload");
+
+        // 2. Direct symlink queueing is rejected up front.
+        assert!(queue_artifact(a_log.path(), &src, "apex-b", "evil.txt").is_err());
+
+        // 3. Hostile USB stick with symlinked apexos-workspace.toml is refused via openat2.
+        let evil_stick = tmp();
+        std::os::unix::fs::symlink(&host_secret, evil_stick.path().join(MARKER_FILE)).unwrap();
+        assert!(ensure_stick_id(evil_stick.path(), "apex-a").is_err());
     }
 }
