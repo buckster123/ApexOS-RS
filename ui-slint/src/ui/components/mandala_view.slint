@@ -64,6 +64,8 @@ export component MandalaView {
         // ── The trees, flattened (depth = indent) ───────────────────────
         sv := ScrollView {
             vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            viewport-width: self.visible-width;
             VerticalLayout {
                 padding: 12px;
                 spacing: 2px;

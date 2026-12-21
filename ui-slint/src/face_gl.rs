@@ -65,6 +65,7 @@ pub struct FaceGl {
     u_head: Option<glow::UniformLocation>,
     u_anim: Option<glow::UniformLocation>,
     u_cheek: Option<glow::UniformLocation>,
+    destroyed: bool,
 }
 
 const VERT: &str = r#"#version 100
@@ -404,6 +405,7 @@ impl FaceGl {
                 u_head,
                 u_anim,
                 u_cheek,
+                destroyed: false,
             })
         }
     }
@@ -503,14 +505,25 @@ impl FaceGl {
             self.gl.viewport(0, 0, win_w as i32, win_h as i32);
         }
     }
+
+    /// Destroy GL program/buffers explicitly during `RenderingTeardown` while
+    /// the owning OpenGL context is guaranteed current (`H-22`).
+    pub fn destroy(&mut self) {
+        if !self.destroyed {
+            unsafe {
+                self.gl.delete_program(self.program);
+                self.gl.delete_buffer(self.vbo);
+                self.gl.delete_vertex_array(self.vao);
+            }
+            self.destroyed = true;
+        }
+    }
 }
 
 impl Drop for FaceGl {
     fn drop(&mut self) {
-        unsafe {
-            self.gl.delete_program(self.program);
-            self.gl.delete_buffer(self.vbo);
-            self.gl.delete_vertex_array(self.vao);
-        }
+        // Never issue glDelete* outside `RenderingTeardown` — on context recreation
+        // or teardown ordering changes, deleting old GL handles in a new context
+        // corrupts femtovg's program/VAO handles (`H-22`).
     }
 }

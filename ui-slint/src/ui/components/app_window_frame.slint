@@ -98,10 +98,11 @@ export component AppWindowFrame inherits Rectangle {
     in property <bool>           recording;
     in property <int>            scroll-tick;
     in property <SysStats>       stats;
+    in property <image>          thermal-image;
     in property <[SessionItem]>  sessions;
-    in property <int>            active-session-id;
+    in property <string>         active-session-id;
     in property <int>            sessions-selected-count;
-    in property <string>         soul-text;
+    in-out property <string>     soul-text;
     in property <string>         policy-mode;
     in property <string>         current-model;
     in property <bool>           api-key-set;
@@ -249,9 +250,9 @@ export component AppWindowFrame inherits Rectangle {
     callback explorer-drive-prep(string, string, string); // dev, name, mode → adopt
     callback toggle-recording();
     callback stop-turn();
-    callback restore-session(int);
+    callback restore-session(string);
     callback refresh-sessions();
-    callback sessions-toggle-select(int);
+    callback sessions-toggle-select(string);
     callback sessions-clear-selection();
     callback sessions-export-selected();
     callback sessions-export-all();
@@ -281,7 +282,7 @@ export component AppWindowFrame inherits Rectangle {
     callback remove-peer(string);        // node_id
     callback start-pairing();
     callback redeem-pairing(string, string);     // peer ws_url, code
-    callback open-mesh-thread(int);              // peer thread SessionId → restore
+    callback open-mesh-thread(string);           // peer thread SessionId → restore
     callback refresh-inference();
     callback refresh-audio();
     callback select-audio(string, string);   // path, name
@@ -568,6 +569,7 @@ export component AppWindowFrame inherits Rectangle {
         if root.kind == AppKind.sensor: SensorView {
             vertical-stretch: 1;
             stats: root.stats;
+            thermal-image: root.thermal-image;
         }
 
         if root.kind == AppKind.sessions: SessionView {
@@ -589,7 +591,7 @@ export component AppWindowFrame inherits Rectangle {
 
         if root.kind == AppKind.settings: SettingsView {
             vertical-stretch: 1;
-            soul-text: root.soul-text;
+            soul-text <=> root.soul-text;
             policy-mode: root.policy-mode;
             current-model: root.current-model;
             api-key-set: root.api-key-set;

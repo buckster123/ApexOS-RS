@@ -108,6 +108,7 @@ export component InferenceView {
                     // API host, so say that instead.
                     Text {
                         text: root.backend == "anthropic" ? "api.anthropic.com"
+                            : root.backend == "gemini" ? "generativelanguage.googleapis.com/v1beta"
                             : root.base-url == "" ? "(default)" : root.base-url;
                         color: Palette.text;
                         font-size: 12px;

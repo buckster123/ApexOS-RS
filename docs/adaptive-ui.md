@@ -85,7 +85,7 @@ confirmation* (the `eject_media` trust pattern), and a skin flip is one tap to r
 
 The UI's shape is per-turn-volatile and must never enter the embodiment block (the
 prompt-cache discipline). So the agent pulls it on demand: ui-slint's loopback snapshot
-server (`APEXOS_UI_SNAPSHOT_ADDR`, :8788) serves **`/state`** beside `/snapshot`:
+server (`APEXOS_UI_SNAPSHOT_ADDR`, :8789) serves **`/state`** beside `/snapshot`:
 
 ```json
 {
@@ -103,7 +103,7 @@ server (`APEXOS_UI_SNAPSHOT_ADDR`, :8788) serves **`/state`** beside `/snapshot`
 ```
 
 `ui_query` fetches it exactly the way `screenshot_mirror` fetches `/snapshot`
-(`APEXOS_UI_STATE_URL`, default `http://127.0.0.1:8788/state`). The mutation tools
+(`APEXOS_UI_STATE_URL`, default `http://127.0.0.1:8789/state`). The mutation tools
 best-effort pre-read it for smarter echoes (e.g. "suppressed: latched") but **never
 require it** — remote-UI dev setups keep working. Deliberately structural, not
 geometric: no rects in the payload.

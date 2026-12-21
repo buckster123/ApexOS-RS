@@ -320,6 +320,36 @@ fn query_token_allowed_for_request(req: &Request) -> bool {
     )
 }
 
+type DownloadTicketMap = HashMap<String, (RequestAuth, std::time::Instant)>;
+
+fn download_tickets() -> &'static std::sync::Mutex<DownloadTicketMap> {
+    static TICKETS: OnceLock<std::sync::Mutex<DownloadTicketMap>> = OnceLock::new();
+    TICKETS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn mint_download_ticket(auth: RequestAuth) -> String {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(30);
+    let now = std::time::Instant::now();
+    let ticket = session_auth::gen_session_token();
+    let mut map = download_tickets().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, exp)| *exp > now);
+    if map.len() >= 256 {
+        map.clear();
+    }
+    map.insert(ticket.clone(), (auth, now + TTL));
+    ticket
+}
+
+fn redeem_download_ticket(ticket: &str) -> Option<RequestAuth> {
+    if ticket.is_empty() {
+        return None;
+    }
+    let now = std::time::Instant::now();
+    let mut map = download_tickets().lock().unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, (_, exp)| *exp > now);
+    map.remove(ticket).map(|(auth, _)| auth)
+}
+
 /// Inserts [`RequestAuth`] so `require_admin` and handlers can see the role.
 async fn require_token(
     State(state): State<GatewayState>,
@@ -330,6 +360,28 @@ async fn require_token(
     if token.is_empty() {
         req.extensions_mut().insert(RequestAuth::Admin);
         return next.run(req).await;
+    }
+    if req.uri().path() == "/api/workspace/download"
+        && matches!(
+            *req.method(),
+            axum::http::Method::GET | axum::http::Method::HEAD
+        )
+    {
+        if let Some(raw_ticket) = req
+            .uri()
+            .query()
+            .unwrap_or("")
+            .split('&')
+            .find_map(|p| p.strip_prefix("ticket="))
+        {
+            let decoded = percent_encoding::percent_decode_str(raw_ticket)
+                .decode_utf8_lossy()
+                .into_owned();
+            if let Some(auth) = redeem_download_ticket(&decoded) {
+                req.extensions_mut().insert(auth);
+                return next.run(req).await;
+            }
+        }
     }
     let from_header = req
         .headers()
@@ -569,6 +621,10 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/workspace/read", get(workspace_read_handler))
         .route("/api/workspace/download", get(workspace_download_handler))
         .route(
+            "/api/workspace/download-ticket",
+            post(workspace_download_ticket_handler),
+        )
+        .route(
             "/api/workspace/upload",
             post(workspace_upload_handler)
                 .layer(axum::extract::DefaultBodyLimit::max(256 * 1024 * 1024)),
@@ -636,6 +692,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/wake", post(wake_handler))
         .route("/api/speak", post(speak_handler))
         .route("/api/imaginarium", get(imaginarium_reach_handler))
+        .route("/api/cerebro", get(cerebro_reach_handler))
         .route("/api/run", post(run_command_handler))
         .route(
             "/api/council",
@@ -1483,7 +1540,17 @@ async fn static_handler(State(state): State<GatewayState>, uri: axum::http::Uri)
     match tokio::fs::read(&full_path).await {
         Ok(bytes) => (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, content_type)],
+            [
+                (header::CONTENT_TYPE, content_type),
+                (header::CACHE_CONTROL, "no-cache"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (header::X_FRAME_OPTIONS, "SAMEORIGIN"),
+                (header::REFERRER_POLICY, "same-origin"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' ws: wss:; style-src 'self' 'unsafe-inline'",
+                ),
+            ],
             bytes,
         )
             .into_response(),
@@ -4600,6 +4667,39 @@ async fn imaginarium_reach_handler() -> impl IntoResponse {
     let (url, token) = imaginarium_reach_from(
         std::env::var("IMAGINARIUM_URL").ok(),
         std::env::var("IMAGINARIUM_TOKEN").ok(),
+    );
+    Json(serde_json::json!({
+        "url": url,
+        "token": token,
+        "configured": !token.is_empty(),
+    }))
+}
+
+fn cerebro_reach_from(
+    url_env: Option<String>,
+    cerebro_tok: Option<String>,
+    agentd_tok: &str,
+) -> (String, String) {
+    let url = url_env
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8765".into());
+    let token = cerebro_tok
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| agentd_tok.trim().to_string());
+    (url, token)
+}
+
+/// GET /api/cerebro (`H-23`, admin-gated) — resolve the real `CEREBRO_API_TOKEN`
+/// (or daemon `AGENTD_TOKEN` fallback) for Lucida (`:8765`) so desktop post-login
+/// `ui-slint` never poisons Lucida's `sessionStorage` with an ephemeral human
+/// session token that `cerebro-api` rejects with `401`.
+async fn cerebro_reach_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let (url, token) = cerebro_reach_from(
+        std::env::var("CEREBRO_WEB_URL").ok(),
+        std::env::var("CEREBRO_API_TOKEN").ok(),
+        state.api_token.as_str(),
     );
     Json(serde_json::json!({
         "url": url,
@@ -8494,7 +8594,37 @@ fn content_type_for(ext: &str) -> &'static str {
     }
 }
 
-/// GET /api/workspace/download?path=<rel> — serve a workspace file to the browser/PWA
+async fn workspace_download_ticket_handler(
+    Extension(auth): Extension<RequestAuth>,
+) -> impl IntoResponse {
+    let ticket = mint_download_ticket(auth);
+    Json(serde_json::json!({ "ok": true, "ticket": ticket, "expires_in": 30 }))
+}
+
+/// Build an RFC 6266 / RFC 5987 `Content-Disposition` value preserving spaces
+/// and UTF-8 filenames (`M-22`).
+fn attachment_disposition(raw_name: &str) -> String {
+    let ascii: String = raw_name
+        .chars()
+        .map(|c| {
+            if (c.is_ascii_graphic() || c == ' ') && c != '"' && c != '\\' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded: String = raw_name
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
+}
 /// (the phone-handoff file browser; also inline image preview). Confined to the workspace;
 /// `?token=` is accepted by `require_token`, so a plain `<a download>` link works.
 async fn workspace_download_handler(
@@ -8538,27 +8668,17 @@ async fn workspace_download_handler(
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    // ASCII-sanitise the filename for the (latin1) Content-Disposition header.
-    let name: String = path_rel
+    let raw_name = path_rel
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("download")
-        .chars()
-        .map(|c| {
-            if c.is_ascii_graphic() && c != '"' && c != '\\' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
+        .unwrap_or("download");
     (
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, content_type_for(&ext).to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{name}\""),
+                attachment_disposition(raw_name),
             ),
         ],
         bytes,

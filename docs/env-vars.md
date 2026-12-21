@@ -234,8 +234,8 @@ Seed-only note: the four plan pickers below persist to `AGENTD_VOICE_CONFIG` —
 
 | Var | Default | Purpose |
 |-----|---------|---------|
-| `APEXOS_UI_SNAPSHOT_ADDR` | `127.0.0.1:8788` | loopback bind for the screen-mirror snapshot server (`/snapshot` PNG + `/state` JSON) |
-| `APEXOS_UI_SNAPSHOT_URL` / `APEXOS_UI_STATE_URL` | `http://127.0.0.1:8788/snapshot` / `…/state` | where the `screenshot_mirror` / `ui_*` tools fetch them; connection-refused degrades gracefully on headless nodes |
+| `APEXOS_UI_SNAPSHOT_ADDR` | `127.0.0.1:8789` | loopback bind for the screen-mirror snapshot server (`/snapshot` PNG + `/state` JSON) |
+| `APEXOS_UI_SNAPSHOT_URL` / `APEXOS_UI_STATE_URL` | `http://127.0.0.1:8789/snapshot` / `…/state` | where the `screenshot_mirror` / `ui_*` tools fetch them; connection-refused degrades gracefully on headless nodes |
 | `APEX_FACE_GL` | auto | GL/SDF face wherever a real GL context exists; `0` forces the 2D face |
 | `APEX_FACE_AUTOOPEN` / `APEX_FACE_STATE` / `APEX_SKETCH_AUTOOPEN` / `APEX_OCCIPITAL_DEMO` | unset | dev hooks: auto-open Face/Sketchpad at launch, pin a face emote, open the Occipital reader with a sample payload — no agentd needed |
 | `FONTCONFIG_FILE` | UI-generated | the UI writes `$XDG_CACHE_HOME/apexos-rs/fonts.conf` (mono emoji, no tofu) and sets this — a pre-set value is respected as an operator override |

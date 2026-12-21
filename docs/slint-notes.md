@@ -176,7 +176,7 @@ only on the real-GL path, so the 2D Nano fallback pays nothing).
 winit/femtovg — taking a snapshot re-runs a render pass, which fires `AfterRendering`,
 so raw-GL draws land in the PNG. This makes the loopback snapshot server
 (`APEXOS_UI_SNAPSHOT_ADDR`, `/snapshot`) a way to verify GL work headlessly:
-`curl …:8788/snapshot -o shot.png` and inspect.
+`curl …:8789/snapshot -o shot.png` and inspect.
 
 ---
 

@@ -43,13 +43,13 @@ export component SessionView {
     min-height: 0px;
 
     in property <[SessionItem]> sessions;
-    in property <int>           active-session-id: 0;
+    in property <string>        active-session-id: "0";
     in-out property <bool>      select-mode: false;
     in property <int>           selected-count: 0;
 
-    callback restore-session(int);
+    callback restore-session(string);
     callback refresh();
-    callback toggle-select(int);
+    callback toggle-select(string);
     callback clear-selection();
     callback export-selected();
     callback export-all();
