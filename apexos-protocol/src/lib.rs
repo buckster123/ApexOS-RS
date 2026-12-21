@@ -17,6 +17,9 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+compile_error!("apexos-protocol requires either the `std` or `alloc` feature");
+
 #[cfg(not(feature = "std"))]
 extern crate alloc;
 
@@ -36,6 +39,32 @@ use std::collections::HashMap;
 pub type Map<K, V> = HashMap<K, V>;
 #[cfg(not(feature = "std"))]
 pub type Map<K, V> = BTreeMap<K, V>;
+
+mod finite_f32 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f32(if v.is_finite() { *v } else { 0.0 })
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+        let v = f32::deserialize(d)?;
+        Ok(if v.is_finite() { v } else { 0.0 })
+    }
+}
+
+mod finite_f64 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_f64(if v.is_finite() { *v } else { 0.0 })
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        let v = f64::deserialize(d)?;
+        Ok(if v.is_finite() { v } else { 0.0 })
+    }
+}
 
 // ── ID newtypes (cheap, copyable, type-safe) ───────────────────────────────
 
@@ -286,14 +315,17 @@ pub enum EvolutionProposal {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SensorReading {
     Temperature {
+        #[serde(with = "finite_f32")]
         celsius: f32,
         sensor_id: String,
     },
     Humidity {
+        #[serde(with = "finite_f32")]
         percent: f32,
         sensor_id: String,
     },
     Pressure {
+        #[serde(with = "finite_f32")]
         hpa: f32,
         sensor_id: String,
     },
@@ -302,6 +334,7 @@ pub enum SensorReading {
         sensor_id: String,
     },
     Distance {
+        #[serde(with = "finite_f32")]
         cm: f32,
         sensor_id: String,
     },
@@ -311,19 +344,28 @@ pub enum SensorReading {
     },
     /// BME688 BSEC2 air quality bundle (IAQ, CO₂ eq, VOC eq + T/RH/P)
     AirQuality {
+        #[serde(with = "finite_f32")]
         iaq: f32,
+        #[serde(with = "finite_f32")]
         co2_eq_ppm: f32,
+        #[serde(with = "finite_f32")]
         voc_ppm: f32,
         accuracy: u8,
+        #[serde(with = "finite_f32")]
         temperature_c: f32,
+        #[serde(with = "finite_f32")]
         humidity_pct: f32,
+        #[serde(with = "finite_f32")]
         pressure_hpa: f32,
         sensor_id: String,
     },
     /// MLX90640 32×24 thermal frame summary (no raw array — keep events small)
     ThermalFrame {
+        #[serde(with = "finite_f32")]
         min_c: f32,
+        #[serde(with = "finite_f32")]
         max_c: f32,
+        #[serde(with = "finite_f32")]
         mean_c: f32,
         sensor_id: String,
     },
@@ -485,7 +527,9 @@ pub enum Event {
     SensorAlert {
         node_id: String,
         kind: String,
+        #[serde(with = "finite_f32")]
         value: f32,
+        #[serde(with = "finite_f32")]
         threshold: f32,
         sensor_id: String,
     },
@@ -534,6 +578,7 @@ pub enum Event {
     CouncilRoundDone {
         council_id: String,
         round: u32,
+        #[serde(with = "finite_f32")]
         convergence: f32,
         agreements: Vec<String>,
     },
@@ -559,6 +604,7 @@ pub enum Event {
     VastInstanceLaunched {
         instance_id: String,
         recipe: String,
+        #[serde(with = "finite_f64")]
         cost_per_hr: f64,
     },
     /// Emitted when the SSH tunnel is up and model health check passes.

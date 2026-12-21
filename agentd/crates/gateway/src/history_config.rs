@@ -47,7 +47,7 @@ pub fn sanitize_budget(raw: u64) -> usize {
     if raw == 0 {
         0
     } else {
-        (raw as usize).max(10_000)
+        usize::try_from(raw).unwrap_or(usize::MAX).max(10_000)
     }
 }
 

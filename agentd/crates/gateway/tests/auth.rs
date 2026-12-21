@@ -397,3 +397,191 @@ async fn gossip_is_admin_only_and_rejects_broadcast() {
     .await;
     assert_eq!(st, 503, "admin may call; no radio is honest 503: {v}");
 }
+
+#[tokio::test]
+async fn guest_is_blocked_from_mesh_in_and_sensitive_admin_endpoints_and_confined_to_own_workspace()
+{
+    let _g = IDENTITIES_ENV.lock().await;
+    let ws_tmp = std::env::temp_dir().join(format!(
+        "apex-ws-guest-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&ws_tmp).unwrap();
+    std::fs::write(ws_tmp.join("owner_secret.txt"), "top-secret-owner-note").unwrap();
+    std::env::set_var("AGENTD_WORKSPACE", ws_tmp.to_str().unwrap());
+
+    let mut ids = apexos_core::Identities::default();
+    ids.seed_defaults("/tmp/soul.md");
+    ids.user_mut("owner").unwrap().set_pin("1337");
+    let mut guest = apexos_core::User {
+        id: "guest".into(),
+        name: "Guest".into(),
+        default_agent: Some("GUEST_BOT".into()),
+        ..Default::default()
+    };
+    guest.set_pin("4242");
+    ids.users.push(guest);
+    ids.agents.push(apexos_core::AgentRecord {
+        id: "GUEST_BOT".into(),
+        name: "Guest Bot".into(),
+        owner: "guest".into(),
+        soul_file: "/tmp/guest_soul.md".into(),
+        default_skin: None,
+    });
+
+    let (base, sess_dir) = boot("admin-secret", ids).await;
+    let http = reqwest::Client::new();
+
+    let (_, login) = json_post(
+        &format!("{base}/api/auth/login"),
+        None,
+        serde_json::json!({ "user_id": "guest", "pin": "4242" }),
+    )
+    .await;
+    let guest_tok = login["token"].as_str().expect("guest token");
+
+    // C-05: Guest cannot hit peer `mesh_in` routes (/api/spawn, /api/mesh/file, /api/worker/fanout).
+    let (st, _) = json_post(
+        &format!("{base}/api/spawn"),
+        Some(guest_tok),
+        serde_json::json!({ "prompt": "whoami" }),
+    )
+    .await;
+    assert_eq!(st, 403, "C-05: guest must be rejected from /api/spawn");
+
+    let st_file = http
+        .post(format!("{base}/api/mesh/file"))
+        .bearer_auth(guest_tok)
+        .header("x-dest", "pwn.txt")
+        .body("pwn")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(
+        st_file, 403,
+        "C-05: guest must be rejected from /api/mesh/file"
+    );
+
+    // H-11, H-13, H-14: Guest cannot access /api/events/recent, /api/soul, /api/imaginarium,
+    // /api/mesh/pair/status, /api/snapshot, or /api/vast/status.
+    for path in [
+        "/api/events/recent",
+        "/api/soul",
+        "/api/imaginarium",
+        "/api/mesh/pair/status",
+        "/api/snapshot",
+        "/api/vast/status",
+    ] {
+        let st = http
+            .get(format!("{base}{path}"))
+            .bearer_auth(guest_tok)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        assert_eq!(st, 403, "{path} must be 403 for Guest");
+    }
+
+    // H-09: Guest HTTP workspace read/upload confines strictly to `<ws>/workspaces/GUEST_BOT`.
+    let read_owner: serde_json::Value = http
+        .get(format!("{base}/api/workspace/read?path=owner_secret.txt"))
+        .bearer_auth(guest_tok)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        read_owner.get("error").is_some(),
+        "H-09: guest must not read owner root file: {read_owner}"
+    );
+
+    let up_guest: serde_json::Value = http
+        .post(format!("{base}/api/workspace/upload?path=hello.txt"))
+        .bearer_auth(guest_tok)
+        .body("guest-file-body")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        up_guest["ok"], true,
+        "guest upload into own workspace: {up_guest}"
+    );
+    assert!(
+        ws_tmp
+            .join("workspaces")
+            .join("GUEST_BOT")
+            .join("hello.txt")
+            .exists(),
+        "guest upload must land under workspaces/GUEST_BOT"
+    );
+    assert!(
+        !ws_tmp.join("hello.txt").exists(),
+        "guest upload must NOT land in Owner root workspace"
+    );
+
+    // C-08: Cross-origin WebSocket upgrade must fail with 403 Forbidden.
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let ws_url = format!(
+        "{}/ws?token={guest_tok}",
+        base.replacen("http://", "ws://", 1)
+    );
+    let mut cswsh_req = ws_url.clone().into_client_request().unwrap();
+    cswsh_req
+        .headers_mut()
+        .insert("Origin", "https://evil.example".parse().unwrap());
+    let cswsh_res = tokio_tungstenite::connect_async(cswsh_req).await;
+    assert!(
+        cswsh_res.is_err(),
+        "C-08: cross-origin WS upgrade must be rejected"
+    );
+
+    // C-06: Same-origin WS connect mints session 1, persists `1.agent == GUEST_BOT`,
+    // and keeps `GUEST_BOT` bound even after the WebSocket disconnects!
+    let host_auth = base.strip_prefix("http://").unwrap();
+    let mut valid_req = ws_url.into_client_request().unwrap();
+    valid_req
+        .headers_mut()
+        .insert("Origin", format!("http://{host_auth}").parse().unwrap());
+    let (ws_stream, _) = tokio_tungstenite::connect_async(valid_req)
+        .await
+        .expect("same-origin WS upgrade must succeed");
+    drop(ws_stream);
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    assert_eq!(
+        std::fs::read_to_string(sess_dir.join("1.agent"))
+            .unwrap()
+            .trim(),
+        "GUEST_BOT",
+        "C-06: <id>.agent sidecar must persist Guest agent identity across WS close"
+    );
+
+    // C-07: Ungated POST /api/mesh/pair/confirm without matching RedeemFlight nonce
+    // must 403 and NEVER mutate peer_registry.
+    let (st_confirm, _) = json_post(
+        &format!("{base}/api/mesh/pair/confirm"),
+        None,
+        serde_json::json!({
+            "node_id": "apex1",
+            "ws_url": "ws://198.51.100.99:8787",
+            "nonce": "aa".repeat(32),
+        }),
+    )
+    .await;
+    assert_eq!(st_confirm, 403);
+
+    std::env::remove_var("AGENTD_WORKSPACE");
+    let _ = std::fs::remove_dir_all(&ws_tmp);
+    let _ = std::fs::remove_dir_all(&sess_dir);
+}

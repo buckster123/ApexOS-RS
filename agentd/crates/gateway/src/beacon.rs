@@ -87,20 +87,18 @@ fn env_flag_on(key: &str) -> bool {
 
 /// Probe one peer for liveness. Returns true if the node answered the HTTP layer at
 /// all (any status — even 401/404), false only on a transport error/timeout.
-/// Probes the lean `/api/ping` (~40 B — ApexNET D8) instead of the multi-KB
-/// `/api/capabilities` body the old probe pulled and discarded every round; a
-/// pre-ping peer 404s, which still counts as alive (it answered).
-async fn probe_peer(ws_url: &str, token: Option<&str>) -> bool {
-    let http_base = ws_url
-        .replacen("ws://", "http://", 1)
-        .replacen("wss://", "https://", 1);
-    let mut req = reqwest::Client::new()
+/// Probes the lean ungated `/api/ping` (~40 B — ApexNET D8) using a shared client
+/// WITHOUT sending secret mesh bearer credentials (`C-07` / `L-06`).
+async fn probe_peer(client: &reqwest::Client, ws_url: &str) -> bool {
+    let Some(http_base) = crate::mesh::mesh_http_base(ws_url) else {
+        return false;
+    };
+    client
         .get(format!("{http_base}/api/ping"))
-        .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS));
-    if let Some(t) = token {
-        req = req.bearer_auth(t);
-    }
-    req.send().await.is_ok()
+        .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS))
+        .send()
+        .await
+        .is_ok()
 }
 
 /// Spawn the downtime beacon. No-op (logs and returns) if `MESH_BEACON=0`.
@@ -127,22 +125,27 @@ pub fn spawn_beacon_loop(peers: Arc<RwLock<PeerRegistry>>, bus: BusHandle, liven
     );
 
     tokio::spawn(async move {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(PROBE_TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         let mut ticker = tokio::time::interval(Duration::from_secs(interval_secs));
         ticker.tick().await; // consume the immediate first tick
         ticker.tick().await; // let startup settle one interval before the first probe
 
         loop {
             // Snapshot targets under a short read lock — never hold it across a probe/await.
-            let targets: Vec<(String, String, Option<String>)> = {
+            let targets: Vec<(String, String)> = {
                 let reg = peers.read().await;
                 reg.peers
                     .iter()
-                    .map(|p| (p.node_id.clone(), p.ws_url.clone(), p.token.clone()))
+                    .map(|p| (p.node_id.clone(), p.ws_url.clone()))
                     .collect()
             };
 
-            for (node_id, ws_url, token) in targets {
-                let ok = probe_peer(&ws_url, token.as_deref()).await;
+            for (node_id, ws_url) in targets {
+                let ok = probe_peer(&client, &ws_url).await;
                 let (edge, last_seen_secs) = {
                     let mut map = liveness.write().await;
                     let e = map.entry(node_id.clone()).or_default();

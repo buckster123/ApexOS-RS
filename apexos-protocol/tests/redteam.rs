@@ -16,11 +16,60 @@
 //! Design note: this file asserts *properties*, not network behaviour, so it is
 //! fully offline and deterministic.
 
-use apexos_protocol::Event;
+use apexos_protocol::{ClientEvent, Event, SensorReading};
 
 /// Decode without ever panicking — the return says accepted/rejected.
 fn decode(s: &str) -> Result<Event, serde_json::Error> {
     serde_json::from_str::<Event>(s)
+}
+
+#[test]
+fn non_finite_floats_coalesce_to_zero_and_round_trip() {
+    let ev = Event::SensorReading {
+        node_id: "n1".into(),
+        timestamp: 1,
+        reading: SensorReading::Temperature {
+            celsius: f32::NAN,
+            sensor_id: "cpu".into(),
+        },
+    };
+    let json = serde_json::to_string(&ev).expect("serialize NaN event");
+    assert!(
+        !json.contains("null"),
+        "NaN must not serialize to null: {json}"
+    );
+    let back: Event = serde_json::from_str(&json).expect("round-trip NaN event");
+    match back {
+        Event::SensorReading {
+            reading: SensorReading::Temperature { celsius, .. },
+            ..
+        } => assert_eq!(celsius, 0.0),
+        other => panic!("unexpected: {other:?}"),
+    }
+}
+
+#[test]
+fn client_event_corpus_rejects_internal_variants_and_never_panics() {
+    let hostile = [
+        "",
+        "{}",
+        r#"{"type":"tool_requested","session":1,"call":{"id":1,"name":"run_command","args":{}}}"#,
+        r#"{"type":"tool_result","session":1,"call":1,"output":{"ok":true,"content":""}}"#,
+        r#"{"type":"spawn_agent","parent":1,"call_id":1,"prompt":"x"}"#,
+        r#"{"type":"evolution_proposed","id":1,"proposed_by":0,"proposal":{"kind":"update_system_prompt","content":"x","reason":"x"}}"#,
+        r#"{"type":"user_approval","action":"bad","granted":true}"#,
+    ];
+    for frame in hostile {
+        assert!(
+            serde_json::from_str::<ClientEvent>(frame).is_err(),
+            "hostile ClientEvent frame must fail closed: {frame}"
+        );
+    }
+    let valid = r#"{"type":"user_prompt","text":"hello"}"#;
+    assert!(matches!(
+        serde_json::from_str::<ClientEvent>(valid),
+        Ok(ClientEvent::UserPrompt { .. })
+    ));
 }
 
 // ── 1. The crown jewel: no input panics ──────────────────────────────────────

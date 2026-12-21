@@ -200,47 +200,111 @@ pub struct MeshPeerAuth {
 }
 
 /// In-flight redeem on the initiator — `pair/confirm` must echo this nonce
-/// (proves the remote answered at the claimed URL) before we store them.
+/// (proves the remote answered at the claimed URL) and park the minted inbound
+/// token here (`C-07`) so `pair_redeem_handler` commits `PeerRegistry` only
+/// against the operator-requested `peer_ws`.
 pub struct RedeemFlight {
     pub peer_http: String,
     pub nonce: String,
     pub expires_at: std::time::Instant,
+    pub confirmed_inbound: Option<String>,
 }
 
-/// 256-bit mesh credential (64 hex). Same source as session tokens.
+/// 256-bit mesh credential (64 hex) via `libc::getrandom` (`M-09`).
 pub fn gen_mesh_token() -> String {
-    use std::io::Read;
     let mut buf = [0u8; 32];
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf));
+    crate::session_auth::fill_os_random(&mut buf);
+    assert!(
+        buf.iter().any(|&b| b != 0),
+        "CSPRNG returned all-zero mesh token"
+    );
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn is_mesh_token_shape(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) && s.bytes().any(|b| b != b'0')
 }
 
-/// Rewrite `ws://`/`wss://` to http(s). Rejects anything that is not a
-/// host:port HTTP URL — redeem must never POST secrets at a caller-chosen
-/// `file:` / empty / garbage target.
+/// Rewrite `ws://`/`wss://` to canonical `http(s)://host[:port]` (`H-11`).
+/// Rejects userinfo (`@`), query/fragment/non-root paths (preventing arbitrary
+/// SSRF path smuggling), unspecified (`0.0.0.0`/`::`), link-local metadata
+/// (`169.254.0.0/16`, `fe80::/10`), and multicast targets.
 pub fn mesh_http_base(ws_url: &str) -> Option<String> {
     let s = ws_url.trim();
-    let http = if let Some(rest) = s.strip_prefix("ws://") {
-        format!("http://{rest}")
-    } else if let Some(rest) = s.strip_prefix("wss://") {
-        format!("https://{rest}")
-    } else if s.starts_with("http://") || s.starts_with("https://") {
-        s.to_string()
+    let (scheme, rest) = if let Some(r) = s.strip_prefix("ws://") {
+        ("http://", r)
+    } else if let Some(r) = s.strip_prefix("wss://") {
+        ("https://", r)
+    } else if let Some(r) = s.strip_prefix("http://") {
+        ("http://", r)
     } else {
-        return None;
+        let r = s.strip_prefix("https://")?;
+        ("https://", r)
     };
-    let rest = http
-        .strip_prefix("https://")
-        .or_else(|| http.strip_prefix("http://"))?;
-    let host = rest.split('/').next().unwrap_or("");
-    if host.is_empty() || host.contains('@') || host.contains(' ') {
+    if rest.contains('?') || rest.contains('#') || rest.contains('\\') {
         return None;
     }
-    Some(http.trim_end_matches('/').to_string())
+    // Allow at most a trailing `/` or `/ws` (some operators paste the full `/ws` URL),
+    // never arbitrary subpaths.
+    let (authority, path_tail) = match rest.split_once('/') {
+        Some((a, tail)) => (a, tail),
+        None => (rest, ""),
+    };
+    if !matches!(path_tail, "" | "ws") {
+        return None;
+    }
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let (host_part, port_part) = if let Some(rest_v6) = authority.strip_prefix('[') {
+        let (v6, after) = rest_v6.split_once(']')?;
+        let port = if after.is_empty() {
+            None
+        } else {
+            Some(after.strip_prefix(':')?)
+        };
+        (v6, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h, Some(p)),
+            _ => (authority, None),
+        }
+    };
+    if host_part.is_empty() {
+        return None;
+    }
+    if let Some(p) = port_part {
+        let port_num: u16 = p.parse().ok()?;
+        if port_num == 0 {
+            return None;
+        }
+    }
+    if let Ok(ip) = host_part.parse::<std::net::IpAddr>() {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                if v4.is_unspecified()
+                    || v4.octets()[0] == 0
+                    || v4.is_link_local()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+                {
+                    return None;
+                }
+            }
+            std::net::IpAddr::V6(v6) => {
+                if v6.is_unspecified() || v6.is_multicast() || (v6.segments()[0] & 0xffc0) == 0xfe80
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(format!("{scheme}{authority}"))
 }
 
 /// Refuse to persist the node admin token as a mesh credential.
@@ -256,15 +320,22 @@ pub fn is_node_admin_token(candidate: &str, admin: &str) -> bool {
 pub const PAIR_TTL_SECS: u64 = 300;
 pub const PAIR_MAX_ATTEMPTS: u8 = 5;
 
-/// A fresh 6-digit pairing code from the OS CSPRNG (/dev/urandom).
+/// A fresh 6-digit pairing code from `libc::getrandom` (`M-09`, rejection-sampled
+/// to avoid modulo bias and never returning a fallback `"000000"` on FD exhaustion).
 pub fn gen_pair_code() -> String {
-    use std::io::Read;
-    let mut buf = [0u8; 4];
-    let n = std::fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut buf).map(|_| u32::from_le_bytes(buf)))
-        .unwrap_or(0)
-        % 1_000_000;
-    format!("{n:06}")
+    loop {
+        let mut buf = [0u8; 4];
+        crate::session_auth::fill_os_random(&mut buf);
+        let raw = u32::from_le_bytes(buf);
+        // Reject top tail so `raw % 1_000_000` is strictly uniform; exclude 000000.
+        const LIMIT: u32 = u32::MAX - (u32::MAX % 1_000_000);
+        if raw < LIMIT {
+            let n = raw % 1_000_000;
+            if n != 0 {
+                return format!("{n:06}");
+            }
+        }
+    }
 }
 
 /// Parse `avahi-browse -rpt _apexos._tcp --no-db-lookup` stdout into (node_id, ip) pairs.

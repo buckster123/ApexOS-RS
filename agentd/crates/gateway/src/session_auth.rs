@@ -130,6 +130,10 @@ pub fn session_owner_file(dir: &Path, id: u64) -> PathBuf {
     dir.join(format!("{id}.owner"))
 }
 
+pub fn session_agent_file(dir: &Path, id: u64) -> PathBuf {
+    dir.join(format!("{id}.agent"))
+}
+
 /// Stamp the creating user onto a session once. Never overwrite.
 pub fn write_session_owner(dir: &Path, id: u64, user_id: &str) {
     if user_id.is_empty() {
@@ -145,6 +149,26 @@ pub fn write_session_owner(dir: &Path, id: u64, user_id: &str) {
 
 pub fn read_session_owner(dir: &Path, id: u64) -> Option<String> {
     std::fs::read_to_string(session_owner_file(dir, id))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Persist the session's bound `agent_id` (`C-06`) so a Guest session can never
+/// fall back to `node_agent_id()` (`APEX`) after WS close, daemon restart, or
+/// REST `/api/sessions/:id/{message,image,consolidate}` calls. Overwrites on
+/// legitimate `hello{agent_id}` re-bind among the user's owned agents.
+pub fn write_session_agent(dir: &Path, id: u64, agent_id: &str) {
+    let trimmed = agent_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(session_agent_file(dir, id), trimmed);
+}
+
+pub fn read_session_agent(dir: &Path, id: u64) -> Option<String> {
+    std::fs::read_to_string(session_agent_file(dir, id))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -240,15 +264,39 @@ pub fn gate_agent_bind(auth: &SessionAuth, requested: &str, owned: &[String]) ->
     }
 }
 
-/// A fresh 256-bit session token: hex of 32 bytes from the OS CSPRNG
-/// (`/dev/urandom`, same source as the mesh pairing code — no `rand` dependency).
+/// Fill `buf` from the kernel CSPRNG via `libc::getrandom` (`M-09`), failing closed
+/// instead of silently returning zeroed bytes on file-descriptor exhaustion (`EMFILE`).
+pub(crate) fn fill_os_random(buf: &mut [u8]) {
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let rc = unsafe {
+            libc::getrandom(
+                buf[filled..].as_mut_ptr() as *mut libc::c_void,
+                buf.len() - filled,
+                0,
+            )
+        };
+        if rc > 0 {
+            filled += rc as usize;
+        } else if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+            continue;
+        } else {
+            panic!(
+                "OS CSPRNG getrandom failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+}
+
+/// A fresh 256-bit session token: hex of 32 bytes from `libc::getrandom` (`M-09`).
 pub fn gen_session_token() -> String {
-    use std::io::Read;
     let mut buf = [0u8; 32];
-    // A read failure leaves the buffer zeroed; paired with the empty/zero guards in
-    // `verify`, a degenerate token still can't authorize anything it shouldn't, and
-    // login surfaces no token. In practice /dev/urandom never fails on Linux.
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf));
+    fill_os_random(&mut buf);
+    assert!(
+        buf.iter().any(|&b| b != 0),
+        "CSPRNG returned all-zero session token"
+    );
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
