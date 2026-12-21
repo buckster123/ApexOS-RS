@@ -38,8 +38,13 @@ pub async fn run(
     bindings: &SessionBindings,
     id: u64,
 ) -> Value {
-    let jsonl = match tokio::fs::read_to_string(sessions_dir.join(format!("{id}.jsonl"))).await {
-        Ok(t) if !t.trim().is_empty() => t,
+    let path = sessions_dir.join(format!("{id}.jsonl"));
+    let jsonl = match tokio::task::spawn_blocking(move || {
+        apexos_core::session_gzip::read_jsonl_or_gz_to_string(&path)
+    })
+    .await
+    {
+        Ok(Ok(t)) if !t.trim().is_empty() => t,
         _ => return json!({ "ok": false, "error": format!("session {id} not found or empty") }),
     };
 

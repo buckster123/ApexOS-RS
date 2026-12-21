@@ -10,6 +10,17 @@ use tokio::sync::{broadcast, mpsc, RwLock};
 /// Message type: (calling session, tool call id, raw convene_council args)
 pub type CouncilMsg = (SessionId, ActionId, serde_json::Value);
 
+const MAX_COUNCIL_AGENTS: usize = 8;
+const MAX_COUNCIL_ROUNDS: u64 = 8;
+
+/// Strict council ID grammar (`^[A-Za-z0-9_-]{1,64}$`) preventing path traversal
+/// out of `<log_dir>/council/` (`C-02`).
+pub fn is_valid_council_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
 /// Spawn the council handler task.
 ///
 /// Receives `convene_council` tool calls from the supervisor and direct API
@@ -28,26 +39,55 @@ pub fn spawn_council_handler(
     sessions: CouncilSessionsMap,
     council_log_dir: PathBuf,
     tool_proxy: ToolProxy,
+    session_bindings: apexos_core::SessionBindings,
 ) {
     tokio::spawn(async move {
         let mut counter: u64 = 0;
 
         while let Some((session, call_id, args)) = rx.recv().await {
-            // Respect a caller-supplied council_id (used by the gateway for direct API starts)
-            // so the ID is known before the call is made. Fall back to internal counter.
-            let council_id = if let Some(id) = args["council_id"].as_str() {
-                id.to_owned()
-            } else {
-                counter += 1;
-                format!("c{counter}")
+            // Validate caller-supplied council_id strictly (`C-02`).
+            let council_id = match args["council_id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(id) if is_valid_council_id(id) => id.to_owned(),
+                Some(bad) => {
+                    if session.0 != u64::MAX {
+                        let bus_c = bus.clone();
+                        let msg = format!(
+                            "convene_council: invalid council_id {bad:?} (use 1..=64 alphanumeric, '_' or '-' chars)"
+                        );
+                        tokio::spawn(async move {
+                            bus_c
+                                .emit(Event::ToolResult {
+                                    session,
+                                    call: call_id,
+                                    output: ToolOutput {
+                                        ok: false,
+                                        content: serde_json::json!(msg),
+                                    },
+                                })
+                                .await;
+                        });
+                    }
+                    continue;
+                }
+                None => {
+                    counter += 1;
+                    format!("c{counter}")
+                }
             };
 
             let topic = args["topic"].as_str().unwrap_or("").to_owned();
-            let max_rounds = args["max_rounds"].as_u64().unwrap_or(3) as u32;
+            let max_rounds = args["max_rounds"]
+                .as_u64()
+                .unwrap_or(3)
+                .clamp(1, MAX_COUNCIL_ROUNDS) as u32;
             let consensus_threshold = args["consensus_threshold"].as_f64().unwrap_or(0.7) as f32;
 
-            // Parse agents array — supports both string IDs and objects
-            let agent_defs: Vec<CouncilAgentDef> = match args["agents"].as_array() {
+            // Parse agents array — supports both string IDs and objects (`M-03` bounded)
+            let mut agent_defs: Vec<CouncilAgentDef> = match args["agents"].as_array() {
                 Some(arr) => arr.iter().filter_map(parse_agent_def).collect(),
                 None => {
                     // Skip ToolResult for gateway-initiated calls (sentinel session)
@@ -73,6 +113,9 @@ pub fn spawn_council_handler(
                 }
             };
 
+            if agent_defs.len() > MAX_COUNCIL_AGENTS {
+                agent_defs.truncate(MAX_COUNCIL_AGENTS);
+            }
             if agent_defs.is_empty() {
                 if session.0 != u64::MAX {
                     let bus_c = bus.clone();
@@ -130,10 +173,18 @@ pub fn spawn_council_handler(
             let proxy_c = tool_proxy.clone();
             let topic_c = topic.clone();
             let agents_c = agent_defs.clone();
+            let owner_agent = if session.0 == u64::MAX {
+                apexos_core::node_agent_id()
+            } else {
+                apexos_core::resolve_agent_id(&session_bindings, session)
+            };
 
             tokio::spawn(async move {
-                // Start JSONL log writer — self-terminates on CouncilComplete for this id
+                // Start JSONL log writer — self-terminates on CouncilComplete OR
+                // `log_done_tx` signal so a broadcast lag across CouncilComplete
+                // can never deadlock `log_task.await` (`M-03`).
                 let mut event_sub = bcast_c.subscribe();
+                let (log_done_tx, mut log_done_rx) = tokio::sync::oneshot::channel::<()>();
                 let cid_log = cid_done.clone();
                 let log_path = log_dir_c.join(format!("{cid_log}.jsonl"));
                 tokio::fs::create_dir_all(&log_dir_c).await.ok();
@@ -151,22 +202,32 @@ pub fn spawn_council_handler(
                         }
                     };
                     loop {
-                        match event_sub.recv().await {
-                            Ok(ev) => {
-                                let done = matches!(&ev, Event::CouncilComplete { council_id: cid, .. } if cid == &cid_log);
-                                if let Some(line) = council_log_line(&cid_log, &ev) {
-                                    let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+                        tokio::select! {
+                            biased;
+                            res = event_sub.recv() => match res {
+                                Ok(ev) => {
+                                    let done = matches!(&ev, Event::CouncilComplete { council_id: cid, .. } if cid == &cid_log);
+                                    if let Some(line) = council_log_line(&cid_log, &ev) {
+                                        let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+                                    }
+                                    if done {
+                                        break;
+                                    }
                                 }
-                                if done {
-                                    break;
+                                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                                Err(broadcast::error::RecvError::Closed) => break,
+                            },
+                            _ = &mut log_done_rx => {
+                                while let Ok(ev) = event_sub.try_recv() {
+                                    if let Some(line) = council_log_line(&cid_log, &ev) {
+                                        let _ = file.write_all(format!("{line}\n").as_bytes()).await;
+                                    }
                                 }
+                                break;
                             }
-                            // A transient lag (busy bus) must not truncate the
-                            // council log — skip the dropped span and keep recording.
-                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(broadcast::error::RecvError::Closed) => break,
                         }
                     }
+                    let _ = file.flush().await;
                 });
 
                 let synthesis = run_council(
@@ -186,8 +247,9 @@ pub fn spawn_council_handler(
                 )
                 .await;
 
-                // Wait for log writer to flush
-                let _ = log_task.await;
+                // Signal and bound log writer flush
+                let _ = log_done_tx.send(());
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), log_task).await;
 
                 // Clean up butt-in entry
                 butt_map_c.lock().await.remove(&cid_done);
@@ -232,9 +294,10 @@ pub fn spawn_council_handler(
                         .call(
                             "memory_store",
                             serde_json::json!({
-                                "content": content,
-                                "tags":    ["council", "apexos"],
-                                "agent_id": apexos_core::node_agent_id()
+                                "content":    content,
+                                "tags":       ["council", "apexos"],
+                                "visibility": "private",
+                                "agent_id":   owner_agent,
                             }),
                         )
                         .await
@@ -343,4 +406,21 @@ fn parse_agent_def(v: &serde_json::Value) -> Option<CouncilAgentDef> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn council_id_validator_blocks_path_traversal_c02() {
+        assert!(is_valid_council_id("c1"));
+        assert!(is_valid_council_id("mnd4e2"));
+        assert!(is_valid_council_id("council_alpha-01"));
+        assert!(!is_valid_council_id(""));
+        assert!(!is_valid_council_id("../schedules"));
+        assert!(!is_valid_council_id("../sessions/0"));
+        assert!(!is_valid_council_id("a/b"));
+        assert!(!is_valid_council_id(&"x".repeat(65)));
+    }
 }

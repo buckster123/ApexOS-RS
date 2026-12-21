@@ -128,10 +128,13 @@ fn load_oai_key_ring() -> apexos_agent::OaiKeyRing {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let (mut bus, handle, bcast) = Bus::new(SystemState::default());
-    // Command lane (SA-6): prompts / tool calls / approvals cannot ride the
-    // lossy broadcast. Subscribe before run so the first event is not missed.
+    // Command lane (SA-6 / H-06): prompts, tool calls, approvals, and goal/worker
+    // transitions cannot ride the lossy broadcast. Subscribe before run so the
+    // first event is not missed.
     let supervisor_cmd = bus.subscribe_commands();
     let router_cmd = bus.subscribe_commands();
+    let goal_cmd = bus.subscribe_commands();
+    let worker_cmd = bus.subscribe_commands();
     tokio::spawn(bus.run());
 
     // Shared API key + model — readable/writable from both the turn engine and browser UI
@@ -313,18 +316,21 @@ async fn main() -> anyhow::Result<()> {
             .unwrap_or_default();
     let fed_stats = Arc::new(std::sync::Mutex::new(fed_stats));
 
-    // Server-issued session IDs — start above any IDs already loaded from disk
-    // (history JSONL *and* the mesh per-peer map). Worker-range ids are EXCLUDED
-    // from the seed (belt to load_all's braces): the ordinary counter must never
-    // be dragged into `[WORKER_SESSION_BASE, …)` by a persisted worker file, or
-    // the three-way id partition (normal/worker/spawn) collapses forever.
+    // Server-issued session IDs — start above any IDs already on disk across
+    // live `.jsonl`, cold `.jsonl.gz`, `sessions/archive/*`, `mesh_sessions.json`,
+    // and `goals.json` (`C-01`). Worker-range ids are EXCLUDED from the seed.
+    let max_disk_sid =
+        apexos_core::session_gzip::max_session_id_in_dirs(&session_store.sessions_dir);
+    let max_goal_sid = goal::max_goal_session_id(&log_dir.join("goals.json"));
     let max_loaded_sid = initial_histories
         .keys()
         .map(|s| s.0)
         .filter(|&id| id < apexos_core::WORKER_SESSION_BASE)
         .max()
         .unwrap_or(0)
-        .max(max_mesh_sid);
+        .max(max_mesh_sid)
+        .max(max_disk_sid)
+        .max(max_goal_sid);
     let next_session_id = Arc::new(AtomicU64::new(max_loaded_sid + 1));
     let mesh_sessions = Arc::new(std::sync::Mutex::new(mesh_sessions));
 
@@ -879,15 +885,24 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    // Restore rollback snapshots from Cerebro evolution episodes on startup (best-effort).
-    // CerebroCortex needs a moment to start; we wait then populate rollback_store from episodes.
+    // Restore persisted next_evolution_id floor immediately (`H-04b`), then
+    // hydrate rollback snapshots from Cerebro evolution episodes + tags.
+    let next_evo_path = log_dir.join("next_evolution_id");
+    if let Ok(raw) = std::fs::read_to_string(&next_evo_path) {
+        if let Ok(n) = raw.trim().parse::<u64>() {
+            if n > 1 {
+                apexos_plugins::seed_evolution_id(n);
+            }
+        }
+    }
     {
         let proxy = tool_proxy.clone();
         let store = Arc::clone(&rollback_store);
         let identities = Arc::clone(&identities);
+        let evo_floor_path = next_evo_path.clone();
         tokio::spawn(async move {
             tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
-            restore_rollback_store(&proxy, &store, &identities).await;
+            restore_rollback_store(&proxy, &store, &identities, &evo_floor_path).await;
         });
     }
 
@@ -906,6 +921,7 @@ async fn main() -> anyhow::Result<()> {
         tool_proxy,
         Arc::clone(&session_bindings),
         Arc::clone(&identities),
+        next_evo_path,
     );
 
     // Scheduler — load persisted schedules and wire into supervisor.
@@ -941,10 +957,10 @@ async fn main() -> anyhow::Result<()> {
         root_session,
     ));
 
-    // Autonomous goal driver — subscribes to the bus for goal sessions' TurnComplete.
+    // Autonomous goal driver — subscribes to the reliable command lane (`H-06`).
     goal::spawn_goal_driver(
         handle.clone(),
-        bcast.subscribe(),
+        goal_cmd,
         goal_rx,
         Arc::clone(&next_session_id),
         Arc::clone(&next_goal_id),
@@ -953,11 +969,10 @@ async fn main() -> anyhow::Result<()> {
         goal_yolo.clone(),
     );
 
-    // Worker driver (Fabrica W1a) — the goal driver's twin for fanned-out batches.
-    // (Cap computed at boot, above, so /api/capabilities can advertise it.)
+    // Worker driver (Fabrica W1a) — subscribes to the reliable command lane (`H-06`).
     worker::spawn_worker_driver(
         handle.clone(),
-        bcast.subscribe(),
+        worker_cmd,
         worker_rx,
         workers_path,
         batches_path,
@@ -1003,6 +1018,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&council_sessions),
         log_dir.join("council"),
         council_proxy,
+        Arc::clone(&session_bindings),
     );
 
     // Self-update handler — apply_daemon_update routes here (docs/self-update.md
@@ -1223,6 +1239,7 @@ fn spawn_evolution_applier(
     tool_proxy: ToolProxy,
     session_bindings: apexos_core::SessionBindings,
     identities: Arc<RwLock<apexos_core::Identities>>,
+    evo_floor_path: PathBuf,
 ) {
     tokio::spawn(async move {
         loop {
@@ -1230,6 +1247,7 @@ fn spawn_evolution_applier(
                 // propose_evolution: apply, then emit the tool result reflecting the
                 // REAL outcome (deferred ack), then best-effort Cerebro bookkeeping.
                 Some((session, call_id, id, proposal)) = propose_rx.recv() => {
+                    persist_evolution_id_floor(&evo_floor_path, id.0.saturating_add(1));
                     // Per-agent souls (3b-2): an UpdateSystemPrompt from a bound
                     // non-default agent targets ITS soul_file, not the global one.
                     let agent_soul = soul_target_for(session, &session_bindings, &identities).await;
@@ -1313,7 +1331,7 @@ fn spawn_evolution_applier(
                                 let eid = episode_start(&tool_proxy, id, &kind, &evo_agent).await;
                                 let stored = match &eid {
                                     Some(e) => persist_rollback_snapshot(
-                                        &tool_proxy, e, rec, "pre-apply rollback snapshot",
+                                        &tool_proxy, id, e, rec, "pre-apply rollback snapshot",
                                     ).await,
                                     None => None,
                                 };
@@ -1396,7 +1414,7 @@ fn spawn_evolution_applier(
                                 if !is_soul_rewrite {
                                     if let Some(ref eid) = episode_id {
                                         persist_rollback_snapshot(
-                                            &tool_proxy, eid, &rec, &summary,
+                                            &tool_proxy, id, eid, &rec, &summary,
                                         ).await;
                                     }
                                 }
@@ -1581,42 +1599,23 @@ async fn episode_start(
 /// whose snapshot was invisible to cold-start restore.
 async fn persist_rollback_snapshot(
     proxy: &ToolProxy,
+    evo_id: EvolutionId,
     episode_id: &str,
     record: &evolution::RollbackRecord,
     summary: &str,
 ) -> Option<String> {
     let content = evolution::undo_step_line(summary, &record.undo, &record.owner, &record.target);
+    let evo_tag = format!("evolution_id:{}", evo_id.0);
 
-    // Step 1: store the undo snapshot as a memory to get its id. memory_store
-    // returns the stored node, whose id field is `id` (NOT `memory_id`) — reading
-    // the wrong key dropped the undo step, so the episode had no recoverable
-    // snapshot on cold-start restore (BACKLOG).
-    //
-    // Colony C1 ("evolution residue"): the args below are load-bearing welfare +
-    // privacy fixes, verified missing on all three live nodes —
-    //   agent_id  → attribution (owner of the rollback record).
-    //   visibility → explicit "private": cerebro defaults to Shared for all new
-    //               stores (R-05 / Python parity). Without this, these snapshots
-    //               (full prior souls!) land Shared = federation-exposed via
-    //               mesh_recall. The old agent_id→Private derivation is gone.
-    //   salience  → 0.25: a rollback artifact, not knowledge; auto-estimation was
-    //               scoring soul text ~1.0 and dominating ranked recall.
-    //   tags/type → now actually honored (the memory_store dispatch used to drop
-    //               them — fixed in cerebro-mcp alongside this).
     let memory_id = match proxy
         .call(
             "memory_store",
             serde_json::json!({
-                "content":  content,
-                "agent_id": record.owner,
-                "visibility": "private",
-                "salience": 0.25,
-                "tags":     ["evolution", "undo_snapshot"],
-                // Type it explicitly: an undo snapshot is an EPISODIC record of an evolution
-                // apply, not a skill. Without this, classify_type sees the full soul embedded
-                // in the content (packed with "how to"/"workflow"/"step") and mis-types it
-                // Procedural, polluting procedure recall (the cerebro filter excludes these
-                // too, but typing them right keeps stats/dream/priming honest going forward).
+                "content":     content,
+                "agent_id":    record.owner,
+                "visibility":  "private",
+                "salience":    0.25,
+                "tags":        ["evolution", "undo_snapshot", evo_tag],
                 "memory_type": "episodic"
             }),
         )
@@ -1725,6 +1724,7 @@ async fn restore_rollback_store(
     proxy: &ToolProxy,
     rollback_store: &Arc<Mutex<HashMap<EvolutionId, evolution::RollbackRecord>>>,
     identities: &Arc<RwLock<apexos_core::Identities>>,
+    evo_floor_path: &std::path::Path,
 ) {
     // Omit agent_id: VisibilityScope::global, every agent's episodes.
     let text = match proxy
@@ -1886,12 +1886,80 @@ async fn restore_rollback_store(
         }
     }
 
-    // Reseed the process-global EvolutionId counter past every restored id. Without
-    // this it resets to 1 each boot, so a fresh post-restart evolution would reuse
-    // EvolutionId(1) and alias a restored undo snapshot (rollback would restore the
-    // wrong one). Idempotent (fetch_max floor); no-op when no episodes were found.
+    // Pass 2 (`H-04b`): query `find_by_tags(["evolution", "undo_snapshot"])`
+    // directly so high-volume worker episodes scrolling `list_episodes(limit: 200)`
+    // never cause evolution rollback snapshots or `NEXT_EVOLUTION_ID` to vanish.
+    if let Ok(out) = proxy
+        .call(
+            "find_by_tags",
+            serde_json::json!({
+                "tags":      ["evolution", "undo_snapshot"],
+                "match_all": true,
+                "limit":     200,
+            }),
+        )
+        .await
+    {
+        if out.ok {
+            if let Some(summaries) = mcp_text(&out)
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v.as_array().cloned())
+            {
+                for s in &summaries {
+                    let tag_evo_id = s["tags"].as_array().and_then(|tags| {
+                        tags.iter().find_map(|t| {
+                            t.as_str()
+                                .and_then(|ts| ts.strip_prefix("evolution_id:"))
+                                .and_then(|n| n.parse::<u64>().ok())
+                        })
+                    });
+                    let Some(id_num) = tag_evo_id else {
+                        continue;
+                    };
+                    max_id = max_id.max(id_num);
+                    let evo_id = EvolutionId(id_num);
+                    if rollback_store.lock().await.contains_key(&evo_id) {
+                        continue;
+                    }
+                    let Some(mid) = s["id"].as_str() else {
+                        continue;
+                    };
+                    let Ok(mem_out) = proxy
+                        .call("get_memory", serde_json::json!({ "memory_id": mid }))
+                        .await
+                    else {
+                        continue;
+                    };
+                    if !mem_out.ok {
+                        continue;
+                    }
+                    let Some(mem_txt) = mcp_text(&mem_out) else {
+                        continue;
+                    };
+                    let wrapped = format!("[{mem_txt}]");
+                    if let Some(mut rec) = evolution::parse_rollback_from_episode_memories(&wrapped)
+                    {
+                        let node = apexos_core::node_agent_id();
+                        evolution::complete_legacy_record(&mut rec, s["agent_id"].as_str(), &node);
+                        let soul_file = identities
+                            .read()
+                            .await
+                            .agent(&rec.owner)
+                            .map(|a| a.soul_file.clone());
+                        evolution::heal_legacy_target(&mut rec, &node, soul_file.as_deref());
+                        rollback_store.lock().await.insert(evo_id, rec);
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // Reseed the process-global EvolutionId counter past every restored id and
+    // persist the monotonic floor on disk (`H-04b`).
     if max_id > 0 {
         apexos_plugins::seed_evolution_id(max_id + 1);
+        persist_evolution_id_floor(evo_floor_path, max_id + 1);
     }
     if healed > 0 {
         eprintln!("[evolution] restore: healed {healed} C1 fossil(s) — privatized + tagged + de-salienced");
@@ -1900,6 +1968,24 @@ async fn restore_rollback_store(
         "[evolution] restore: loaded {count} rollback snapshot(s) from Cerebro (next id ≥ {})",
         max_id + 1
     );
+}
+
+/// Atomically persist a monotonically non-decreasing `EvolutionId` floor (`H-04b`)
+/// so early proposals before Cerebro's 3-second hydration completes cannot collide
+/// with prior evolution IDs.
+fn persist_evolution_id_floor(path: &std::path::Path, min_next: u64) {
+    let current = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(1);
+    let next = current.max(min_next);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, format!("{next}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
 }
 
 /// Snapshot current state to produce an inverse proposal (for rollback).
@@ -2250,6 +2336,10 @@ fn spawn_agent_router(
                         serde_json::json!({ "ok": false, "error": format!("sub-agent timed out after {}s", req.timeout_s) })
                     }
                 };
+                engine.clear_session(child_id);
+                if let Ok(mut mh) = mesh_hops_w.lock() {
+                    mh.remove(&child_id);
+                }
                 let _ = req.reply.send(result);
             }
         });
@@ -2331,17 +2421,17 @@ fn spawn_agent_router(
                     // truth is silent corruption, and refusal is the honest failure.
                     let revive_ok = if session_store.is_tombstoned(session) {
                         false
-                    } else if apexos_core::is_worker_session(session.0)
+                    } else if !apexos_core::is_spawn_session(session.0)
                         && !histories.lock().await.contains_key(&session)
                         && session_store.exists(session)
                     {
                         match session_store.load_one(session).await {
                             Some(h) => {
-                                eprintln!("[worker] session {} revived from disk ({} messages)", session.0, h.len());
+                                eprintln!("[session] session {} hydrated from disk ({} messages)", session.0, h.len());
                                 histories.lock().await.insert(session, h);
                                 true
                             }
-                            None => {
+                            None if apexos_core::is_worker_session(session.0) => {
                                 eprintln!("[worker] session {} is parked but its JSONL is unreadable — prompt dropped", session.0);
                                 bus.emit(Event::Error {
                                     session: None,
@@ -2349,6 +2439,7 @@ fn spawn_agent_router(
                                 }).await;
                                 false
                             }
+                            None => true,
                         }
                     } else { true };
                     if session_store.is_tombstoned(session) {
@@ -2413,7 +2504,7 @@ fn spawn_agent_router(
                         child_id, child_history,
                         bus.clone(), bcast.clone(), tools, child_engine,
                         histories.clone(), parent, call_id,
-                        tracker.clone(), gen,
+                        tracker.clone(), gen, mesh_hops.clone(),
                     ));
                     abort_handles.lock().await.insert(child_id, (gen, handle.abort_handle()));
                 }
@@ -2577,7 +2668,17 @@ fn spawn_agent_router(
                     session_store.tombstone(sid);
                     gate.retire(sid);
                     cascade_cancel(sid, &session_children, &abort_handles).await;
-                    apply_session_retire(&session_store, &histories, req).await;
+                    boot_primings.lock().await.remove(&sid);
+                    session_depths.lock().await.remove(&sid);
+                    session_children.lock().await.remove(&sid);
+                    if let Ok(mut ps) = persona_sessions.lock() {
+                        ps.remove(&sid);
+                    }
+                    if let Ok(mut mh) = mesh_hops.lock() {
+                        mh.remove(&sid);
+                    }
+                    engine.clear_session(sid);
+                    apply_session_retire(&session_store, &histories, &session_bindings, req).await;
                 }
             }
 
@@ -2738,8 +2839,10 @@ async fn boot_priming_for(
     if let Some(cached) = cache.lock().await.get(&session).cloned() {
         return (!cached.is_empty()).then_some(cached);
     }
+    // H-07: if Cerebro is still booting or timed out (`None`), proceed un-primed
+    // WITHOUT caching `""` so the next turn retries `cognitive_bootstrap` once live!
     let mut block =
-        fetch_boot_priming(proxy, agent_id, last_user_text(history).unwrap_or_default()).await;
+        fetch_boot_priming(proxy, agent_id, last_user_text(history).unwrap_or_default()).await?;
     // Wake with the dream remembered (model-welfare H1): sessions started after the
     // nightly consolidation carry its journal in their priming. Appended before the
     // per-session cache so the priming stays byte-stable for the session's lifetime
@@ -2778,10 +2881,9 @@ fn extract_boot_priming(v: &serde_json::Value) -> String {
 }
 
 /// One `cognitive_bootstrap` call via the proxy, scoped to the session's bound
-/// agent identity. Bounded (15s) and graceful: any failure/timeout returns "" so
-/// the first turn is never delayed beyond the bound nor wedged by an unavailable
-/// Cerebro — the agent can still self-orient via the soul Wake-loop.
-async fn fetch_boot_priming(proxy: &ToolProxy, agent_id: &str, query: String) -> String {
+/// agent identity. Bounded (15s) and graceful: returns `None` on transport/startup
+/// failure so `boot_priming_for` does not cache a permanent cold-race blank (`H-07`).
+async fn fetch_boot_priming(proxy: &ToolProxy, agent_id: &str, query: String) -> Option<String> {
     let mode = std::env::var("AGENTD_BOOTSTRAP_MODE")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -2797,21 +2899,23 @@ async fn fetch_boot_priming(proxy: &ToolProxy, agent_id: &str, query: String) ->
     )
     .await
     {
-        Ok(Ok(out)) if out.ok => mcp_text(&out)
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .map(|v| extract_boot_priming(&v))
-            .unwrap_or_default(),
+        Ok(Ok(out)) if out.ok => Some(
+            mcp_text(&out)
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .map(|v| extract_boot_priming(&v))
+                .unwrap_or_default(),
+        ),
         Ok(Ok(out)) => {
             eprintln!("[ccbs] bootstrap not ok: {:?}", out.content);
-            String::new()
+            None
         }
         Ok(Err(e)) => {
             eprintln!("[ccbs] bootstrap error: {e}");
-            String::new()
+            None
         }
         Err(_) => {
             eprintln!("[ccbs] bootstrap timed out (15s) — proceeding un-primed");
-            String::new()
+            None
         }
     }
 }
@@ -2993,9 +3097,10 @@ fn spawn_nightly_dream(proxy: ToolProxy, journal_path: std::path::PathBuf) {
                     if dream_journal_enabled() {
                         let journal = compose_dream_journal(&out.content, &dream_started_at);
                         let mem_args = serde_json::json!({
-                            "content":  journal.clone(),
-                            "agent_id": agent_id,
-                            "tags":     ["dream-journal"],
+                            "content":    journal.clone(),
+                            "agent_id":   agent_id,
+                            "visibility": "private",
+                            "tags":       ["dream-journal"],
                         });
                         match proxy.call("remember", mem_args).await {
                             Ok(o) if o.ok => {}
@@ -3162,11 +3267,12 @@ async fn child_turn(
     call_id: ActionId,
     tracker: SessionTracker,
     gen: u64,
+    mesh_hops: apexos_core::MeshHops,
 ) {
-    let output = match run_turn(child_id, history, bus.clone(), bcast, tools, engine).await {
+    let output = match run_turn(child_id, history, bus.clone(), bcast, tools, engine.clone()).await
+    {
         Ok(updated) => {
             let text = extract_final_text(&updated);
-            histories.lock().await.insert(child_id, updated);
             ToolOutput {
                 ok: true,
                 content: serde_json::json!(text),
@@ -3177,6 +3283,12 @@ async fn child_turn(
             content: serde_json::json!(e.to_string()),
         },
     };
+    // H-08: evict ephemeral sub-agent history + ambient/hop maps on completion.
+    histories.lock().await.remove(&child_id);
+    engine.clear_session(child_id);
+    if let Ok(mut mh) = mesh_hops.lock() {
+        mh.remove(&child_id);
+    }
     // Route child output back as a ToolResult so parent's collect_tool_results unblocks.
     bus.emit(Event::ToolResult {
         session: parent,
@@ -3697,10 +3809,19 @@ async fn build_embodiment(
         "- Tools you can call right now ({}):\n",
         full.len()
     ));
+    let available_names: std::collections::HashSet<&str> =
+        full.iter().map(|t| t.name.as_str()).collect();
     let mut by_plugin: Vec<(&PluginId, &Vec<ToolSpec>)> = reg.iter().collect();
     by_plugin.sort_by(|a, b| a.0 .0.cmp(&b.0 .0));
     for (pid, specs) in by_plugin {
-        let names: Vec<&str> = specs.iter().map(|t| t.name.as_str()).collect();
+        let names: Vec<&str> = specs
+            .iter()
+            .map(|t| t.name.as_str())
+            .filter(|n| available_names.contains(n))
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
         out.push_str(&format!(
             "    {} ({}): {}\n",
             pid.0,
@@ -4832,6 +4953,7 @@ fn extract_final_text(history: &[Message]) -> String {
 async fn apply_session_retire(
     store: &SessionStore,
     histories: &Arc<Mutex<HashMap<SessionId, Vec<Message>>>>,
+    bindings: &apexos_core::SessionBindings,
     req: SessionRetireReq,
 ) {
     let sid = SessionId(req.session_id);
@@ -4839,12 +4961,30 @@ async fn apply_session_retire(
         SessionRetireKind::Delete => {
             let removed = store.remove_file(sid).await;
             histories.lock().await.remove(&sid);
+            if let Ok(mut b) = bindings.lock() {
+                b.remove(&sid);
+            }
+            for ext in ["owner", "agent"] {
+                let _ = tokio::fs::remove_file(store.sessions_dir.join(format!("{}.{ext}", sid.0)))
+                    .await;
+            }
             serde_json::json!({ "ok": removed, "session_id": sid.0, "deleted": removed })
         }
         SessionRetireKind::Archive => match store.archive_file(sid).await {
             Ok(moved) => {
                 if moved {
                     histories.lock().await.remove(&sid);
+                    if let Ok(mut b) = bindings.lock() {
+                        b.remove(&sid);
+                    }
+                    let arch = store.sessions_dir.join("archive");
+                    for ext in ["owner", "agent"] {
+                        let _ = tokio::fs::rename(
+                            store.sessions_dir.join(format!("{}.{ext}", sid.0)),
+                            arch.join(format!("{}.{ext}", sid.0)),
+                        )
+                        .await;
+                    }
                 }
                 serde_json::json!({ "ok": moved, "session_id": sid.0, "archived": moved })
             }

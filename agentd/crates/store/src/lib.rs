@@ -1,19 +1,44 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use apexos_core::Event;
+use apexos_core::{Event, ImageSource};
 use chrono::NaiveDate;
+use tokio::fs::{self, File, OpenOptions};
+use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::broadcast;
+
+/// Replace raw base64 image payloads on `Event::UserPrompt` before logging to
+/// `events-YYYY-MM-DD.jsonl` so multi-megabyte inline images don't bloat the
+/// operational event log (`L-02`; full conversation transcripts live in
+/// `sessions/<id>.jsonl`).
+fn redact_event_for_log(event: Event) -> Event {
+    match event {
+        Event::UserPrompt {
+            session,
+            text,
+            images,
+        } if !images.is_empty() => Event::UserPrompt {
+            session,
+            text,
+            images: images
+                .into_iter()
+                .map(|img| ImageSource {
+                    media_type: img.media_type,
+                    data: format!("[redacted base64, {} chars]", img.data.len()),
+                })
+                .collect(),
+        },
+        other => other,
+    }
+}
 
 /// Subscribe to the event bus and write every event as a JSONL line.
 ///
 /// Files are named `events-YYYY-MM-DD.jsonl` under `log_dir`.
 /// Rolls to a new file automatically at date change.
-/// Flushes the kernel buffer after every event — durable without fsync overhead.
+/// Uses async `tokio::fs` IO so slow SD-card writes never stall Tokio worker threads (`L-02`).
 pub async fn run_log_writer(log_dir: PathBuf, mut rx: broadcast::Receiver<Event>) {
     let mut current_date = today();
-    let mut writer = open_writer(&log_dir, current_date);
+    let mut writer = open_writer(&log_dir, current_date).await;
 
     loop {
         match rx.recv().await {
@@ -22,14 +47,16 @@ pub async fn run_log_writer(log_dir: PathBuf, mut rx: broadcast::Receiver<Event>
                 let now = today();
                 if now != current_date {
                     current_date = now;
-                    writer = open_writer(&log_dir, now);
+                    writer = open_writer(&log_dir, now).await;
                 }
 
                 if let Some(ref mut w) = writer {
-                    match serde_json::to_string(&event) {
-                        Ok(line) => {
-                            let _ = writeln!(w, "{line}");
-                            let _ = w.flush();
+                    let logged = redact_event_for_log(event);
+                    match serde_json::to_string(&logged) {
+                        Ok(mut line) => {
+                            line.push('\n');
+                            let _ = w.write_all(line.as_bytes()).await;
+                            let _ = w.flush().await;
                         }
                         Err(e) => eprintln!("[store] serialize error: {e}"),
                     }
@@ -47,13 +74,18 @@ fn today() -> NaiveDate {
     chrono::Local::now().date_naive()
 }
 
-fn open_writer(log_dir: &Path, date: NaiveDate) -> Option<BufWriter<File>> {
-    if let Err(e) = fs::create_dir_all(log_dir) {
+async fn open_writer(log_dir: &Path, date: NaiveDate) -> Option<BufWriter<File>> {
+    if let Err(e) = fs::create_dir_all(log_dir).await {
         eprintln!("[store] cannot create log dir {}: {e}", log_dir.display());
         return None;
     }
     let path = log_dir.join(format!("events-{}.jsonl", date.format("%Y-%m-%d")));
-    match OpenOptions::new().create(true).append(true).open(&path) {
+    match OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .await
+    {
         Ok(f) => {
             eprintln!("[store] logging → {}", path.display());
             Some(BufWriter::new(f))
@@ -100,11 +132,11 @@ mod tests {
         drop(tx);
         let _ = handle.await;
 
-        // Exactly one file should exist.
-        let files: Vec<_> = fs::read_dir(&log_dir).unwrap().collect();
+        // First line is the user_prompt, last is turn_complete.
+        let files: Vec<_> = std::fs::read_dir(&log_dir).unwrap().collect();
         assert_eq!(files.len(), 1);
 
-        let content = fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
+        let content = std::fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
         let lines: Vec<&str> = content.lines().collect();
         assert_eq!(lines.len(), 3);
 
@@ -114,11 +146,35 @@ mod tests {
             assert!(v.get("type").is_some(), "missing type field in: {line}");
         }
 
-        // First line is the user_prompt, last is turn_complete.
         let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
         assert_eq!(first["type"], "user_prompt");
         let last: serde_json::Value = serde_json::from_str(lines[2]).unwrap();
         assert_eq!(last["type"], "turn_complete");
+    }
+
+    #[tokio::test]
+    async fn redacts_inline_base64_images_from_event_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = broadcast::channel(8);
+        let handle = tokio::spawn(run_log_writer(dir.path().to_path_buf(), rx));
+
+        tx.send(Event::UserPrompt {
+            session: SessionId(2),
+            text: "look".into(),
+            images: vec![ImageSource {
+                media_type: "image/png".into(),
+                data: "A".repeat(4096),
+            }],
+        })
+        .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(tx);
+        let _ = handle.await;
+
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+        let content = std::fs::read_to_string(files[0].as_ref().unwrap().path()).unwrap();
+        assert!(content.contains("[redacted base64, 4096 chars]"));
+        assert!(!content.contains(&"A".repeat(128)));
     }
 
     #[tokio::test]
@@ -143,7 +199,7 @@ mod tests {
         let _ = handle.await;
 
         // Writer should have survived and written whatever it received.
-        let files: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        let files: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(files.len(), 1, "log file should exist even after lag");
     }
 }

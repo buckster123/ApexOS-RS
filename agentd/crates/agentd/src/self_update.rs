@@ -176,7 +176,8 @@ async fn run_cmd(
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     for (k, v) in envs {
         cmd.env(k, v);
     }
@@ -205,12 +206,16 @@ async fn run_cmd(
     }
 }
 
-/// Keep the last `max` chars (compiler errors live at the end).
+/// Keep the last `max` bytes aligned up to a valid UTF-8 char boundary (`C-03`).
 fn tail(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
     } else {
-        format!("…(truncated)…\n{}", &s[s.len() - max..])
+        let mut start = s.len() - max;
+        while start < s.len() && !s.is_char_boundary(start) {
+            start += 1;
+        }
+        format!("…(truncated)…\n{}", &s[start..])
     }
 }
 
@@ -336,6 +341,7 @@ async fn run_cmd_scrubbed(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .kill_on_drop(true)
         .env_clear();
     for (k, v) in envs {
         cmd.env(k, v);
@@ -568,17 +574,29 @@ async fn review_diff(
     }
 }
 
-/// Parse the reviewer's final `VERDICT:` line. Fail-closed if absent/garbled.
+/// Parse the reviewer's final `VERDICT:` line using byte-exact ASCII case-insensitive
+/// matching so multi-byte Unicode characters whose `.to_uppercase()` changes byte
+/// length (`ß` -> `SS`, `İ`) can NEVER cause an out-of-boundary slice panic (`C-03`).
 fn parse_verdict(text: &str) -> ReviewVerdict {
+    const TAG: &[u8] = b"VERDICT:";
     for line in text.lines().rev() {
         let l = line.trim().trim_start_matches(['*', '#', '>', ' ']);
-        if let Some(idx) = l.to_uppercase().find("VERDICT:") {
-            let rest = l[idx + "VERDICT:".len()..].trim();
-            let rest_up = rest.to_uppercase();
-            if rest_up.starts_with("SAFE") {
+        if let Some(idx) = l
+            .as_bytes()
+            .windows(TAG.len())
+            .position(|w| w.eq_ignore_ascii_case(TAG))
+        {
+            let rest = l[idx + TAG.len()..].trim();
+            if rest
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case("SAFE"))
+            {
                 return ReviewVerdict::Safe(rest.to_string());
             }
-            if rest_up.starts_with("BLOCK") {
+            if rest
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("BLOCK"))
+            {
                 let why = rest
                     .trim_start_matches(|c: char| c.is_alphabetic())
                     .trim_start_matches(['—', '-', ':', ' '])
@@ -595,6 +613,35 @@ fn parse_verdict(text: &str) -> ReviewVerdict {
         "reviewer produced no parseable VERDICT line — failing closed. Tail: {}",
         head(text.trim(), 300)
     ))
+}
+
+/// RAII guard for `update.lock` so an early return, cancellation, or panic never
+/// wedges future `apply_daemon_update` runs permanently (`C-03`).
+struct UpdateLockGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl UpdateLockGuard {
+    fn acquire(dir: PathBuf) -> Self {
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("update.lock");
+        let _ = std::fs::write(&path, format!("{}\n", std::process::id()));
+        Self { path, armed: true }
+    }
+
+    fn release(&mut self) {
+        if self.armed {
+            self.armed = false;
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl Drop for UpdateLockGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 /// The handler task: serializes updates (one at a time) and runs the full gate
@@ -772,14 +819,10 @@ async fn run_update(
         return;
     }
 
-    // Take the build-window lock (best-effort; in_flight() already gated above).
-    let lock = update_dir().join("update.lock");
-    let _ = std::fs::create_dir_all(update_dir());
-    let _ = std::fs::write(&lock, format!("{}\n", std::process::id()));
-    // From here, every exit path must clear the lock.
-    let clear_lock = || {
-        let _ = std::fs::remove_file(update_dir().join("update.lock"));
-    };
+    // Take the build-window lock via an RAII Drop guard so every exit path
+    // (including cancellation or panic) clears `update.lock` (`C-03`).
+    let mut lock_guard = UpdateLockGuard::acquire(update_dir());
+    let clear_lock = |g: &mut UpdateLockGuard| g.release();
 
     // ── stage 1: adversarial review (source only — no cargo of this tree yet) ──
     // FAIL-CLOSED: unparseable/unavailable → block. Empty diff (same-commit
@@ -789,7 +832,7 @@ async fn run_update(
         match review_diff(reviewer, &resolved, &reason, &diff).await {
             ReviewVerdict::Safe(note) => eprintln!("[self-update] review SAFE: {note}"),
             ReviewVerdict::Block(why) => {
-                clear_lock();
+                clear_lock(&mut lock_guard);
                 emit(
                     bus,
                     session,
@@ -807,7 +850,7 @@ async fn run_update(
     let src = match prepare_isolated_checkout(&repo, &resolved).await {
         Ok(p) => p,
         Err(e) => {
-            clear_lock();
+            clear_lock(&mut lock_guard);
             emit(
                 bus,
                 session,
@@ -822,7 +865,7 @@ async fn run_update(
     let target_root = isolated_target_dir(&repo);
     if let Err(e) = std::fs::create_dir_all(&target_root) {
         cleanup_isolated_src(&repo, &src).await;
-        clear_lock();
+        clear_lock(&mut lock_guard);
         emit(
             bus,
             session,
@@ -844,7 +887,7 @@ async fn run_update(
     .await
     {
         cleanup_isolated_src(&repo, &src).await;
-        clear_lock();
+        clear_lock(&mut lock_guard);
         emit(
             bus,
             session,
@@ -865,7 +908,7 @@ async fn run_update(
     .await
     {
         cleanup_isolated_src(&repo, &src).await;
-        clear_lock();
+        clear_lock(&mut lock_guard);
         emit(bus, session, call_id, false,
             format!("STAGE 2 `cargo build --release --locked -p agentd` failed (daemon untouched):\n{e}")).await;
         return;
@@ -873,7 +916,7 @@ async fn run_update(
     let built = target_root.join("release/agentd");
     if !built.exists() {
         cleanup_isolated_src(&repo, &src).await;
-        clear_lock();
+        clear_lock(&mut lock_guard);
         emit(
             bus,
             session,
@@ -888,7 +931,7 @@ async fn run_update(
     // ── dry-run: report without filing a swap ───────────────────────────────────
     if dry_run {
         cleanup_isolated_src(&repo, &src).await;
-        clear_lock();
+        clear_lock(&mut lock_guard);
         emit(bus, session, call_id, true,
             format!("DRY RUN ok — review + locked isolated build passed for {commit}. No swap requested.")).await;
         return;
@@ -900,7 +943,7 @@ async fn run_update(
         Ok(s) => s,
         Err(e) => {
             cleanup_isolated_src(&repo, &src).await;
-            clear_lock();
+            clear_lock(&mut lock_guard);
             emit(
                 bus,
                 session,
@@ -935,7 +978,7 @@ async fn run_update(
     // Writing request.json is the commit point — it triggers the watchdog (.path),
     // which will stop this process. Clear the build lock first (request.json is now
     // the in-flight guard); then write the request and ack best-effort.
-    clear_lock();
+    clear_lock(&mut lock_guard);
     match write_request(&req) {
         Ok(()) => {
             emit(bus, session, call_id, true, format!(
@@ -1027,6 +1070,10 @@ async fn save_resume_state(proxy: &ToolProxy, reason: &str, commit: &str) {
 mod tests {
     use super::*;
 
+    /// Serialize tests that mutate process-global `AGENTD_*` env vars so parallel
+    /// test runners never race across `AGENTD_SELF_UPDATE_TARGET` or `AGENTD_UPDATE_DIR`.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn tail_keeps_the_end() {
         assert_eq!(tail("short", 100), "short");
@@ -1034,6 +1081,37 @@ mod tests {
         let t = tail(&big, 100);
         assert!(t.starts_with("…(truncated)…"));
         assert!(t.len() < 200);
+
+        // C-03 regression: 3-byte rustc box-drawing glyphs straddling s.len() - max
+        // must never panic on a mid-codepoint byte index!
+        let box_glyphs = "─│╭→".repeat(500);
+        for cut in [1, 2, 3, 4, 7, 100, 999] {
+            let sliced = tail(&box_glyphs, cut);
+            assert!(sliced.starts_with("…(truncated)…"));
+        }
+
+        // And Unicode case-expanding characters (`ß` -> `SS`, `İ`) before VERDICT:
+        // must never panic or mis-slice parse_verdict!
+        assert!(matches!(
+            parse_verdict("Maßstab İnceleme — verdict: safe"),
+            ReviewVerdict::Safe(_)
+        ));
+        assert!(matches!(
+            parse_verdict("Maßstab — VERDICT: BLOCK — unsafe lock"),
+            ReviewVerdict::Block(w) if w.contains("unsafe lock")
+        ));
+
+        // RAII UpdateLockGuard cleans up update.lock on drop.
+        let tmp =
+            std::env::temp_dir().join(format!("apex_self_update_lock_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let lock_file = tmp.join("update.lock");
+        {
+            let _g = UpdateLockGuard::acquire(tmp.clone());
+            assert!(lock_file.exists());
+        }
+        assert!(!lock_file.exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1098,6 +1176,7 @@ mod tests {
 
     #[test]
     fn scrubbed_env_drops_secrets_and_forces_target() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("AGENTD_TOKEN", "secret-token");
         std::env::set_var("ANTHROPIC_API_KEY", "sk-ant-x");
         std::env::set_var("OPENAI_API_KEY", "sk-x");
@@ -1120,6 +1199,7 @@ mod tests {
 
     #[test]
     fn isolated_target_refuses_live_repo_target() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let repo = Path::new("/var/lib/agentd/self-update/ApexOS-RS");
         std::env::remove_var("AGENTD_SELF_UPDATE_TARGET");
         let def = isolated_target_dir(repo);
@@ -1163,6 +1243,7 @@ mod tests {
 
     #[test]
     fn attest_rejects_hash_mismatch() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("apex-attest-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
@@ -1179,6 +1260,7 @@ mod tests {
 
     #[test]
     fn isolated_checkout_pins_sha_and_ignores_later_edits() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!("apex-iso-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let repo = tmp.join("repo");
@@ -1247,6 +1329,7 @@ mod tests {
 
     #[test]
     fn repo_default_and_override() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_SELF_UPDATE_REPO");
         assert_eq!(
             self_update_repo(),
@@ -1259,6 +1342,7 @@ mod tests {
 
     #[test]
     fn cargo_bin_default_and_override() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_CARGO");
         assert_eq!(cargo_bin(), "cargo");
         std::env::set_var("AGENTD_CARGO", "/opt/rust/bin/cargo");
@@ -1270,6 +1354,7 @@ mod tests {
 
     #[test]
     fn cargo_target_dir_opt() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_SELF_UPDATE_TARGET");
         assert_eq!(cargo_target_dir(), None);
         std::env::set_var(
@@ -1321,6 +1406,7 @@ mod tests {
 
     #[test]
     fn review_enabled_default_and_optout() {
+        let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::remove_var("AGENTD_SELF_UPDATE_REVIEW");
         assert!(review_enabled());
         std::env::set_var("AGENTD_SELF_UPDATE_REVIEW", "0");

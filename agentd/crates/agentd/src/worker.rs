@@ -105,7 +105,7 @@ use apexos_plugins::ToolProxy;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, mpsc, RwLock};
+use tokio::sync::{mpsc, RwLock};
 
 /// Hard ceiling on tasks per `task_fanout` call — one batch is one conductor
 /// thought, not a job queue (PRD open question 6: v1 takes a stance).
@@ -1343,7 +1343,7 @@ fn disarm_worker(yolo_set: &GoalYoloSessions, models: &WorkerModels, session: u6
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_worker_driver(
     bus: BusHandle,
-    mut bcast_rx: broadcast::Receiver<Event>,
+    mut cmd_rx: mpsc::Receiver<Event>,
     mut req_rx: mpsc::Receiver<(SessionId, ActionId, String, serde_json::Value)>,
     workers_path: PathBuf,
     batches_path: PathBuf,
@@ -1469,7 +1469,6 @@ pub fn spawn_worker_driver(
                                     bind_cells(&mut trees, &mut cell_by_worker, &worktrees_dir, ctx, &minted);
                                 }
                                 save_worker_state(&workers, &batches, &workers_path, &batches_path, &mut txn_seq);
-                                save_worker_state(&workers, &batches, &workers_path, &batches_path, &mut txn_seq);
                                 remote::save_remotes(&remotes, &mesh.remotes_path);
                                 update_gauges(&workers, &mesh);
                             }
@@ -1521,7 +1520,6 @@ pub fn spawn_worker_driver(
                             admit_queued(&mut workers, &bus, &proxy, &yolo_set, &models, cap, max_steps).await;
                         }
                         save_worker_state(&workers, &batches, &workers_path, &batches_path, &mut txn_seq);
-                        save_worker_state(&workers, &batches, &workers_path, &batches_path, &mut txn_seq);
                         remote::save_remotes(&remotes, &mesh.remotes_path);
                         let (chg, reports) = check_batches(&workers, &remotes, &mut batches, &bus, &agents_dir).await;
                         if chg { save_worker_state(&workers, &batches, &workers_path, &batches_path, &mut txn_seq); }
@@ -1565,11 +1563,11 @@ pub fn spawn_worker_driver(
                         }
                     }
                 }
-                ev = bcast_rx.recv() => {
+                ev = cmd_rx.recv() => {
                     match ev {
                         // A worker's turn completed → apply its reported verdict
                         // (or the no-report fallback: Done, final text = deliverable).
-                        Ok(Event::TurnComplete { session }) if apexos_core::is_worker_session(session.0) => {
+                        Some(Event::TurnComplete { session }) if apexos_core::is_worker_session(session.0) => {
                             if advance(&mut workers, &bus, &proxy, &agents_dir, &yolo_set, &models, &mut trees, &cell_by_worker, &worktrees_dir, session.0, max_steps).await {
                                 // Cells mirror BEFORE barriers read them; an opened
                                 // gate then joins the admission pass with everyone.
@@ -1587,21 +1585,21 @@ pub fn spawn_worker_driver(
                         // the approval, NOT dead — a human can grant it from the board and
                         // the turn proceeds. Mark Blocked (stall-exempt) so the lane tells
                         // the truth; the slot stays held (the turn is still in flight).
-                        Ok(Event::ApprovalPending { session, call, .. }) if apexos_core::is_worker_session(session.0) => {
+                        Some(Event::ApprovalPending { session, call, .. }) if apexos_core::is_worker_session(session.0) => {
                             if block_on_approval(&mut workers, &bus, session.0, &call.tool).await {
                                 save_worker_state(&workers, &batches, &workers_path, &batches_path, &mut txn_seq);
                             }
                         }
                         // The approval resolved (either verdict — a decline still returns
                         // a result and the turn continues): back to Running, fresh stall clock.
-                        Ok(Event::UserApproval { session, .. }) if apexos_core::is_worker_session(session.0) => {
+                        Some(Event::UserApproval { session, .. }) if apexos_core::is_worker_session(session.0) => {
                             let resumed = resume_from_approval(&mut workers, &bus, session.0).await;
                             if resumed { save_worker_state(&workers, &batches, &workers_path, &batches_path, &mut txn_seq); }
                         }
                         // A send landed on a worker session — the revive/wake edge
                         // (PB-3). The router hydrates a parked worker's history off
                         // this same event; here the state flips and the clocks re-arm.
-                        Ok(Event::UserPrompt { session, .. }) if apexos_core::is_worker_session(session.0) => {
+                        Some(Event::UserPrompt { session, .. }) if apexos_core::is_worker_session(session.0) => {
                             let woke = wake_on_send(&mut workers, &bus, &models, session.0).await;
                             if woke {
                                 let wid = workers.iter().find(|(_, w)| w.session == session.0).map(|(id, _)| *id);
@@ -1640,7 +1638,7 @@ pub fn spawn_worker_driver(
                         // A worker turn errored (Error precedes the synthetic
                         // TurnComplete on the same session): remember, so the
                         // no-report completion lands Failed, never a hollow Done.
-                        Ok(Event::Error { session: Some(session), .. }) if apexos_core::is_worker_session(session.0) => {
+                        Some(Event::Error { session: Some(session), .. }) if apexos_core::is_worker_session(session.0) => {
                             if let Some((_, w)) = workers.iter_mut().find(|(_, w)| w.session == session.0) {
                                 w.errored = true;
                             }
@@ -1650,7 +1648,7 @@ pub fn spawn_worker_driver(
                         // M1b: any terminal conductor goal also tries closure —
                         // a settled mandala closes when its conductor is done
                         // (idempotent: boot re-emits persisted terminal states).
-                        Ok(Event::GoalStateChanged { state, session: Some(parent), .. })
+                        Some(Event::GoalStateChanged { state, session: Some(parent), .. })
                             if matches!(state, GoalState::Cancelled | GoalState::Done | GoalState::Failed) => {
                             if state == GoalState::Cancelled {
                                 let ids: Vec<u64> = workers.iter()
@@ -1681,7 +1679,7 @@ pub fn spawn_worker_driver(
                         }
                         // PB-1 soft breaker: sequential local spawns from one
                         // session — nudge toward ONE task_fanout batch.
-                        Ok(Event::SubAgentStarted { parent, .. }) => {
+                        Some(Event::SubAgentStarted { parent, .. }) => {
                             pb1_track(&mut spawn_log, &bus, parent.0).await;
                         }
                         // M1d: an orbit council finished deliberating → bank
@@ -1689,7 +1687,7 @@ pub fn spawn_worker_driver(
                         // mandala_status carries the reading to the conductor
                         // (the driver never prompts a goal conductor — that
                         // edge stays the goal driver's).
-                        Ok(Event::CouncilComplete { council_id, synthesis, .. })
+                        Some(Event::CouncilComplete { council_id, synthesis, .. })
                             if council_id.starts_with("mnd") => {
                             let mid = council_id[3..].split('e').next()
                                 .and_then(|s| s.parse::<u64>().ok());
@@ -1704,7 +1702,8 @@ pub fn spawn_worker_driver(
                                 eprintln!("[mandala] {} orbit council synthesis banked", mid.unwrap_or(0));
                             }
                         }
-                        _ => {}
+                        Some(_) => {}
+                        None => break,
                     }
                 }
                 _ = tick.tick() => {
@@ -3229,7 +3228,8 @@ async fn admit_queued(
             w.next_review = Some(Instant::now() + review::golden_offset(id, REVIEW_PERIOD));
             w.last_review_key = None;
             w.review_attempt = 0;
-            (w.session, directive_first(id, w.batch, max_steps, &w.task))
+            let ceiling = effective_ceiling(w, max_steps);
+            (w.session, directive_first(id, w.batch, ceiling, &w.task))
         };
         let w = &workers[&id];
         arm_worker(yolo_set, models, w); // inherit-yolo + model pin follow residency
@@ -3599,9 +3599,10 @@ async fn wake_on_send(
         .iter_mut()
         .find(|(_, w)| {
             w.session == session
-                && (matches!(w.state, WorkerState::Parked | WorkerState::Idle)
-                    || (w.state == WorkerState::Blocked && !w.turn_inflight)
-                    || (w.state == WorkerState::Queued && w.barrier_held))
+                && (matches!(
+                    w.state,
+                    WorkerState::Parked | WorkerState::Idle | WorkerState::Queued
+                ) || (w.state == WorkerState::Blocked && !w.turn_inflight))
         })
         .map(|(id, w)| {
             let from = w.state;
@@ -3629,7 +3630,8 @@ async fn wake_on_send(
         let detail = match from {
             WorkerState::Parked => "revived by send",
             WorkerState::Idle => "woken by send",
-            _ if overridden => "barrier overridden by send",
+            WorkerState::Queued if overridden => "barrier overridden by send",
+            WorkerState::Queued => "admitted by direct send",
             _ => "unblocked by send",
         };
         emit_state(bus, id, w, detail).await;
@@ -4878,7 +4880,7 @@ fn roll_due_epochs(
         eprintln!(
             "[mandala] {mid} epoch {} rolled (fp {}, {} open cells){}",
             m.epoch,
-            &fp[..12],
+            fp.get(..12).unwrap_or(&fp),
             open,
             if orbit { " — ORBIT" } else { "" }
         );
@@ -4900,9 +4902,10 @@ fn roll_due_epochs(
                 .call(
                     "memory_store",
                     serde_json::json!({
-                        "content": content,
-                        "tags": ["mandala-census", "fabrica"],
-                        "agent_id": apexos_core::node_agent_id(),
+                        "content":    content,
+                        "tags":       ["mandala-census", "fabrica"],
+                        "visibility": "private",
+                        "agent_id":   apexos_core::node_agent_id(),
                     }),
                 )
                 .await

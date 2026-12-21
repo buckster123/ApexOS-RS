@@ -59,7 +59,10 @@ pub async fn route(class: MeshClass, frame_len: usize) -> Vec<TransportId> {
 
 pub async fn send(class: MeshClass, frame: &MeshFrame) -> RouteOutcome {
     match HUB.get() {
-        Some(hub) => hub.lock().await.send(class, frame).await,
+        Some(hub) => {
+            let (primary, fallbacks) = hub.lock().await.plan_send(class, frame);
+            Router::execute_planned_send(primary, fallbacks, frame).await
+        }
         None => RouteOutcome {
             sent: Vec::new(),
             failed: vec![(

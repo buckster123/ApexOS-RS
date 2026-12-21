@@ -230,14 +230,16 @@ impl RouteOutcome {
 
 /// Picks lanes for frames, and refuses to pretend when there are none.
 pub struct Router {
-    transports: Vec<Box<dyn MeshTransport>>,
+    transports: Vec<std::sync::Arc<dyn MeshTransport>>,
     seen: SeenCache,
 }
 
 impl Router {
-    pub fn new(mut transports: Vec<Box<dyn MeshTransport>>, seen_capacity: usize) -> Self {
+    pub fn new(transports: Vec<Box<dyn MeshTransport>>, seen_capacity: usize) -> Self {
         // Cheapest first, once, so every policy below can just take from the
         // front instead of re-deciding what "cheapest" means.
+        let mut transports: Vec<std::sync::Arc<dyn MeshTransport>> =
+            transports.into_iter().map(std::sync::Arc::from).collect();
         transports.sort_by_key(|t| t.id());
         Self {
             transports,
@@ -256,7 +258,7 @@ impl Router {
     /// Pure and separate from [`Router::send`] so the policy can be tested
     /// exhaustively without a single byte moving.
     pub fn route(&self, class: MeshClass, frame_len: usize) -> Vec<TransportId> {
-        let usable: Vec<&Box<dyn MeshTransport>> = self
+        let usable: Vec<&std::sync::Arc<dyn MeshTransport>> = self
             .transports
             .iter()
             .filter(|t| t.health().usable() && frame_len <= t.mtu())
@@ -287,16 +289,10 @@ impl Router {
         }
     }
 
-    /// Route and send. Returns what actually happened — including "nothing",
-    /// which is a legitimate answer the caller must handle rather than an
-    /// error to bubble.
-    pub async fn send(&mut self, class: MeshClass, frame: &MeshFrame) -> RouteOutcome {
-        // `encode_datagram` enforces the 248 B BLE extended-advertisement cap.
-        // Turning `Error::TooLarge` into `usize::MAX` silently dropped every
-        // `send_to_agent` message > ~180 chars from WifiLan too (whose MTU is
-        // 64 KiB). Measure frames above MAX_DATAGRAM_FRAME by payload + header
-        // bound so narrow radio lanes still exclude them while WifiLan carries
-        // normal A2A messages cleanly.
+    /// Snapshot the primary + fallback `Arc<dyn MeshTransport>` handles for
+    /// `class` and `frame` without performing IO, so [`crate::mesh_lanes::send`]
+    /// can release the process-global `HUB` lock before awaiting network sends (`L-02`).
+    pub fn plan_send(&self, class: MeshClass, frame: &MeshFrame) -> SendPlan {
         let frame_len = match apexos_mesh_proto::encode_datagram(frame) {
             Ok(b) => b.len(),
             Err(apexos_mesh_proto::Error::TooLarge) => frame
@@ -307,31 +303,42 @@ impl Router {
             Err(_) => usize::MAX,
         };
         let lanes = self.route(class, frame_len);
+        let primary: Vec<std::sync::Arc<dyn MeshTransport>> = lanes
+            .iter()
+            .filter_map(|id| self.transports.iter().find(|t| t.id() == *id).cloned())
+            .collect();
+        let fallbacks: Vec<std::sync::Arc<dyn MeshTransport>> =
+            if matches!(class, MeshClass::Gossip | MeshClass::Digest) {
+                self.transports
+                    .iter()
+                    .filter(|t| {
+                        !lanes.contains(&t.id()) && t.health().usable() && frame_len <= t.mtu()
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        (primary, fallbacks)
+    }
 
+    pub async fn execute_planned_send(
+        primary: Vec<std::sync::Arc<dyn MeshTransport>>,
+        fallbacks: Vec<std::sync::Arc<dyn MeshTransport>>,
+        frame: &MeshFrame,
+    ) -> RouteOutcome {
         let mut outcome = RouteOutcome {
             sent: Vec::new(),
             failed: Vec::new(),
         };
-        for id in &lanes {
-            let Some(t) = self.transports.iter().find(|t| t.id() == *id) else {
-                continue;
-            };
+        for t in &primary {
             match t.send(frame).await {
                 Ok(receipt) => outcome.sent.push(receipt),
-                Err(e) => outcome.failed.push((*id, e)),
+                Err(e) => outcome.failed.push((t.id(), e)),
             }
         }
-        // Gossip/Digest pick one cheapest lane. If that lane just died
-        // (Wi-Fi yanked mid-session) try the next usable one — otherwise
-        // "a2a continues over BLE" never happens while WifiLan still looks Up.
-        if outcome.sent.is_empty() && matches!(class, MeshClass::Gossip | MeshClass::Digest) {
-            for t in &self.transports {
-                if lanes.contains(&t.id()) {
-                    continue;
-                }
-                if !t.health().usable() || frame_len > t.mtu() {
-                    continue;
-                }
+        if outcome.sent.is_empty() {
+            for t in &fallbacks {
                 match t.send(frame).await {
                     Ok(receipt) => {
                         outcome.sent.push(receipt);
@@ -342,6 +349,14 @@ impl Router {
             }
         }
         outcome
+    }
+
+    /// Route and send. Returns what actually happened — including "nothing",
+    /// which is a legitimate answer the caller must handle rather than an
+    /// error to bubble.
+    pub async fn send(&self, class: MeshClass, frame: &MeshFrame) -> RouteOutcome {
+        let (primary, fallbacks) = self.plan_send(class, frame);
+        Self::execute_planned_send(primary, fallbacks, frame).await
     }
 
     /// Health snapshot, for `mesh_status` and the connectivity watcher.
@@ -380,6 +395,12 @@ impl Router {
         }
     }
 }
+
+/// Primary + fallback shared transport lists snapshotted by [`Router::plan_send`].
+pub type SendPlan = (
+    Vec<std::sync::Arc<dyn MeshTransport>>,
+    Vec<std::sync::Arc<dyn MeshTransport>>,
+);
 
 #[cfg(test)]
 mod tests {
@@ -588,7 +609,7 @@ mod tests {
     #[tokio::test]
     async fn send_reports_what_left_and_what_refused() {
         let (wifi, wifi_sent) = MockTransport::up(TransportId::WifiLan, 4096);
-        let mut router = Router::new(
+        let router = Router::new(
             vec![
                 wifi,
                 MockTransport::with(TransportId::BleGossip, 4096, TransportHealth::Up, true),
@@ -608,7 +629,7 @@ mod tests {
         // WifiLan is Up so route() picks it; it then fails. BLE must take the
         // frame or "kill Wi-Fi mid-session" never continues over the radio.
         let (ble, ble_sent) = MockTransport::up(TransportId::BleGossip, 4096);
-        let mut router = Router::new(
+        let router = Router::new(
             vec![
                 MockTransport::with(TransportId::WifiLan, 4096, TransportHealth::Up, true),
                 ble,
@@ -624,7 +645,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_send_with_nowhere_to_go_is_not_delivered() {
-        let mut router = Router::new(
+        let router = Router::new(
             vec![MockTransport::with(
                 TransportId::Lora,
                 8, // smaller than any real frame
@@ -647,7 +668,7 @@ mod tests {
         // Error::TooLarge → usize::MAX, dropping WifiLan (64 KiB MTU) too.
         let (wifi, wifi_sent) = MockTransport::up(TransportId::WifiLan, 64 * 1024);
         let (ble, ble_sent) = MockTransport::up(TransportId::BleGossip, 248);
-        let mut router = Router::new(vec![wifi, ble], 64);
+        let router = Router::new(vec![wifi, ble], 64);
 
         let outcome = router.send(MeshClass::Gossip, &frame(7, 1, 1200)).await;
         assert!(outcome.delivered(), "WifiLan must carry >248 B A2A frames");

@@ -184,6 +184,15 @@ impl TurnEngine {
             ambient_seen: Arc::clone(&self.ambient_seen),
         }
     }
+
+    /// Evict per-session ambient-clock bookkeeping when an ephemeral child
+    /// finishes or a session is deleted/archived (`H-08`).
+    pub fn clear_session(&self, session: SessionId) {
+        self.ambient_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&session);
+    }
 }
 
 /// Append the live wall-clock note to the final user turn — for the OUTBOUND request

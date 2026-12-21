@@ -10,7 +10,7 @@ use flate2::write::GzEncoder;
 use flate2::Compression;
 use std::collections::HashSet;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -48,23 +48,33 @@ pub fn gz_path(jsonl: &Path) -> PathBuf {
 }
 
 /// Gzip `jsonl` to `jsonl.gz` (tmp+rename), then remove the uncompressed file.
-/// No-op if the gzip already exists. Returns the gzip path.
+/// If `jsonl.gz` ALREADY exists alongside `jsonl` (e.g. a cold session received
+/// an un-inflated append or crashed mid-resume), merge the decompressed `.gz`
+/// prefix with `jsonl` so post-resume turns are NEVER discarded (`C-01`).
 pub fn gzip_jsonl(jsonl: &Path) -> Result<PathBuf, String> {
     if jsonl.extension().and_then(|e| e.to_str()) != Some("jsonl") {
         return Err("not a .jsonl file".into());
     }
     let dest = gz_path(jsonl);
-    if dest.exists() {
-        let _ = std::fs::remove_file(jsonl);
-        return Ok(dest);
-    }
     let tmp = dest.with_extension("gz.tmp");
     {
-        let src = File::open(jsonl).map_err(|e| format!("read {}: {e}", jsonl.display()))?;
         let mut enc = GzEncoder::new(
             File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?,
             Compression::default(),
         );
+        if dest.exists() {
+            let prior = read_gz_to_string(&dest)
+                .map_err(|e| format!("read existing {}: {e}", dest.display()))?;
+            if !prior.is_empty() {
+                enc.write_all(prior.as_bytes())
+                    .map_err(|e| format!("gzip merge prefix: {e}"))?;
+                if !prior.ends_with('\n') {
+                    enc.write_all(b"\n")
+                        .map_err(|e| format!("gzip merge newline: {e}"))?;
+                }
+            }
+        }
+        let src = File::open(jsonl).map_err(|e| format!("read {}: {e}", jsonl.display()))?;
         std::io::copy(&mut std::io::BufReader::new(src), &mut enc)
             .and_then(|_| enc.finish())
             .map_err(|e| format!("gzip: {e}"))?;
@@ -74,14 +84,93 @@ pub fn gzip_jsonl(jsonl: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
-/// Open a live JSONL or its `.gz` as a BufRead. Prefer uncompressed.
-pub fn open_jsonl_or_gz(jsonl: &Path) -> std::io::Result<Box<dyn BufRead + Send>> {
-    if jsonl.exists() {
-        return Ok(Box::new(BufReader::new(File::open(jsonl)?)));
-    }
+/// Inflate `<id>.jsonl.gz` back to `<id>.jsonl` atomically (preserving any
+/// trailing lines already written to `<id>.jsonl`) and remove `<id>.jsonl.gz`
+/// (`C-01`). No-op when `<id>.jsonl.gz` does not exist.
+pub fn inflate_gz_in_place(jsonl: &Path) -> Result<bool, String> {
     let gz = gz_path(jsonl);
-    let f = File::open(&gz)?;
-    Ok(Box::new(BufReader::new(GzDecoder::new(f))))
+    if !gz.exists() {
+        return Ok(false);
+    }
+    let mut combined =
+        read_gz_to_string(&gz).map_err(|e| format!("inflate {}: {e}", gz.display()))?;
+    if !combined.is_empty() && !combined.ends_with('\n') {
+        combined.push('\n');
+    }
+    if jsonl.exists() {
+        let tail = std::fs::read_to_string(jsonl)
+            .map_err(|e| format!("read tail {}: {e}", jsonl.display()))?;
+        combined.push_str(&tail);
+    }
+    let tmp = jsonl.with_extension("jsonl.inflate.tmp");
+    std::fs::write(&tmp, combined.as_bytes())
+        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, jsonl).map_err(|e| format!("rename {}: {e}", jsonl.display()))?;
+    let _ = std::fs::remove_file(&gz);
+    Ok(true)
+}
+
+/// Read `<id>.jsonl` and/or `<id>.jsonl.gz` into a single string, merging in
+/// chronological order when both exist (`C-01`).
+pub fn read_jsonl_or_gz_to_string(jsonl: &Path) -> std::io::Result<String> {
+    let gz = gz_path(jsonl);
+    match (gz.exists(), jsonl.exists()) {
+        (true, true) => {
+            let mut s = read_gz_to_string(&gz)?;
+            if !s.is_empty() && !s.ends_with('\n') {
+                s.push('\n');
+            }
+            s.push_str(&std::fs::read_to_string(jsonl)?);
+            Ok(s)
+        }
+        (false, true) => std::fs::read_to_string(jsonl),
+        (true, false) => read_gz_to_string(&gz),
+        (false, false) => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{} (.gz) not found", jsonl.display()),
+        )),
+    }
+}
+
+/// Open a live JSONL or its `.gz` as a BufRead. If both exist, chains them.
+pub fn open_jsonl_or_gz(jsonl: &Path) -> std::io::Result<Box<dyn BufRead + Send>> {
+    let gz = gz_path(jsonl);
+    match (gz.exists(), jsonl.exists()) {
+        (true, true) => {
+            let first = GzDecoder::new(File::open(&gz)?);
+            let second = File::open(jsonl)?;
+            Ok(Box::new(BufReader::new(first.chain(second))))
+        }
+        (false, true) => Ok(Box::new(BufReader::new(File::open(jsonl)?))),
+        (true, false) => Ok(Box::new(BufReader::new(GzDecoder::new(File::open(&gz)?)))),
+        (false, false) => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("{} (.gz) not found", jsonl.display()),
+        )),
+    }
+}
+
+/// Highest normal (< `WORKER_SESSION_BASE`) session ID on disk across
+/// `sessions_dir` and `sessions_dir/archive`, covering both `.jsonl` and
+/// `.jsonl.gz` so cold/archived IDs are never re-issued after restart (`C-01`).
+pub fn max_session_id_in_dirs(sessions_dir: &Path) -> u64 {
+    let mut max_id = 0u64;
+    for dir in [sessions_dir.to_path_buf(), sessions_dir.join("archive")] {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if let Some(id) = session_id_from_filename(&name) {
+                if id < crate::WORKER_SESSION_BASE {
+                    max_id = max_id.max(id);
+                }
+            }
+        }
+    }
+    max_id
 }
 
 /// Read a gzipped JSONL to a string (resume/load_one).
@@ -203,6 +292,23 @@ mod tests {
         let mut s = String::new();
         r.read_to_string(&mut s).unwrap();
         assert!(s.contains("hi"));
+
+        // C-01 regression: if a fresh 5.jsonl is created alongside 5.jsonl.gz,
+        // gzip_jsonl MUST merge both instead of deleting 5.jsonl!
+        std::fs::write(
+            &jsonl,
+            "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"post-resume\"}]}\n",
+        )
+        .unwrap();
+        let merged_gz = gzip_jsonl(&jsonl).unwrap();
+        assert!(!jsonl.exists());
+        let merged = read_gz_to_string(&merged_gz).unwrap();
+        assert!(merged.contains("hi") && merged.contains("post-resume"));
+
+        // And inflate_gz_in_place restores 5.jsonl atomically and clears 5.jsonl.gz.
+        assert!(inflate_gz_in_place(&jsonl).unwrap());
+        assert!(jsonl.exists() && !merged_gz.exists());
+        assert_eq!(max_session_id_in_dirs(&dir), 5);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

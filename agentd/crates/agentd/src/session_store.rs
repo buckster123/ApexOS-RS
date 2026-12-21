@@ -47,9 +47,13 @@ impl SessionStore {
             .contains(&id.0)
     }
 
-    /// Delete the live JSONL. Missing file → false (same as today's handler).
+    /// Delete the live JSONL and/or cold `.jsonl.gz` (`C-01`). Missing file → false.
     pub async fn remove_file(&self, id: SessionId) -> bool {
-        let ok = fs::remove_file(self.session_path(id)).await.is_ok();
+        let p = self.session_path(id);
+        let gz = apexos_core::session_gzip::gz_path(&p);
+        let ok_jsonl = fs::remove_file(&p).await.is_ok();
+        let ok_gz = fs::remove_file(&gz).await.is_ok();
+        let ok = ok_jsonl || ok_gz;
         if ok {
             if let Some(idx) = self.index() {
                 let _ = idx.drop_session(id.0);
@@ -58,18 +62,21 @@ impl SessionStore {
         ok
     }
 
-    /// Move the live JSONL into `sessions/archive/`. Recoverable.
+    /// Move the live JSONL and/or cold `.jsonl.gz` into `sessions/archive/` (`C-01`).
     pub async fn archive_file(&self, id: SessionId) -> Result<bool, String> {
         let archive_dir = self.sessions_dir.join("archive");
         fs::create_dir_all(&archive_dir)
             .await
             .map_err(|e| format!("archive dir: {e}"))?;
-        Ok(fs::rename(
-            self.session_path(id),
-            archive_dir.join(format!("{}.jsonl", id.0)),
-        )
-        .await
-        .is_ok())
+        let p = self.session_path(id);
+        let gz = apexos_core::session_gzip::gz_path(&p);
+        let moved_jsonl = fs::rename(&p, archive_dir.join(format!("{}.jsonl", id.0)))
+            .await
+            .is_ok();
+        let moved_gz = fs::rename(&gz, archive_dir.join(format!("{}.jsonl.gz", id.0)))
+            .await
+            .is_ok();
+        Ok(moved_jsonl || moved_gz)
     }
 
     pub async fn init(&self) -> std::io::Result<()> {
@@ -101,10 +108,24 @@ impl SessionStore {
             Ok(s) => s + "\n",
             Err(_) => return,
         };
+        let path = self.session_path(session_id);
+        // C-01: if this session was idle-gzipped to `<id>.jsonl.gz`, inflate it
+        // back to `<id>.jsonl` BEFORE appending so the next idle gzip sweep
+        // never clobbers or loses post-resume turns.
+        if apexos_core::session_gzip::gz_path(&path).exists() {
+            let p2 = path.clone();
+            if let Ok(Err(e)) = tokio::task::spawn_blocking(move || {
+                apexos_core::session_gzip::inflate_gz_in_place(&p2)
+            })
+            .await
+            {
+                eprintln!("[session] inflate {} failed: {e}", session_id.0);
+            }
+        }
         if let Ok(mut file) = fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.session_path(session_id))
+            .open(path)
             .await
         {
             if file.write_all(line.as_bytes()).await.is_ok() {
@@ -125,18 +146,12 @@ impl SessionStore {
     /// an empty history.
     pub async fn load_one(&self, id: SessionId) -> Option<Vec<Message>> {
         let path = self.session_path(id);
-        let text = match fs::read_to_string(&path).await {
-            Ok(t) => t,
-            Err(_) => {
-                let gz = apexos_core::session_gzip::gz_path(&path);
-                tokio::task::spawn_blocking(move || {
-                    apexos_core::session_gzip::read_gz_to_string(&gz).ok()
-                })
-                .await
-                .ok()
-                .flatten()?
-            }
-        };
+        let text = tokio::task::spawn_blocking(move || {
+            apexos_core::session_gzip::read_jsonl_or_gz_to_string(&path).ok()
+        })
+        .await
+        .ok()
+        .flatten()?;
         let mut messages: Vec<Message> = text
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
@@ -356,6 +371,38 @@ mod tests {
             std::time::Duration::from_secs(99),
             std::time::Duration::from_secs(1)
         ));
+        let _ = std::fs::remove_dir_all(store.sessions_dir.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn resuming_gzipped_session_preserves_history_across_recompression_c01() {
+        let store = tmp_store("c01");
+        let sid = SessionId(11);
+        store.append(sid, &user_msg("turn one before idle")).await;
+        let jsonl = store.sessions_dir.join("11.jsonl");
+        let gz = apexos_core::session_gzip::gzip_jsonl(&jsonl).unwrap();
+        assert!(gz.exists() && !jsonl.exists());
+
+        // Resume: append a post-idle turn, then re-gzip again!
+        store.append(sid, &user_msg("turn two after resume")).await;
+        assert!(jsonl.exists() && !gz.exists(), "append must inflate .gz");
+        let gz2 = apexos_core::session_gzip::gzip_jsonl(&jsonl).unwrap();
+        assert!(gz2.exists());
+
+        let loaded = store.load_one(sid).await.expect("merged history");
+        assert_eq!(
+            loaded.len(),
+            2,
+            "both pre-idle and post-resume turns must survive"
+        );
+
+        // Archive and delete also operate cleanly on .jsonl.gz.
+        assert!(store.archive_file(sid).await.unwrap());
+        assert!(store
+            .sessions_dir
+            .join("archive")
+            .join("11.jsonl.gz")
+            .exists());
         let _ = std::fs::remove_dir_all(store.sessions_dir.parent().unwrap());
     }
 }

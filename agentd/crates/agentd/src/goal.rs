@@ -25,7 +25,7 @@ use apexos_core::{
 };
 use apexos_plugins::ToolProxy;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{broadcast, mpsc, Mutex};
+use tokio::sync::{mpsc, Mutex};
 
 const DEFAULT_MAX_STEPS: u32 = 12;
 const MAX_STEPS_CEIL: u32 = 100;
@@ -116,8 +116,22 @@ async fn save_goals(goals: &Goals, path: &PathBuf) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
-        let _ = std::fs::write(path, json);
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, &json).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        } else {
+            let _ = std::fs::write(path, json);
+        }
     }
+}
+
+pub fn max_goal_session_id(path: &PathBuf) -> u64 {
+    load_goals(path)
+        .into_iter()
+        .map(|g| g.session)
+        .filter(|&id| id < apexos_core::WORKER_SESSION_BASE)
+        .max()
+        .unwrap_or(0)
 }
 
 fn load_goals(path: &PathBuf) -> Vec<PersistedGoal> {
@@ -303,12 +317,12 @@ async fn emit_state(
 }
 
 /// Spawn the goal driver: creates goals + records `goal_step` verdicts from `req_rx`,
-/// drives each through the gate, advances on the goal session's `TurnComplete`, and
-/// fails stalled steps on a 30s tick.
+/// drives each through the gate, advances on the goal session's `TurnComplete` over
+/// the reliable command lane (`H-06`), and fails stalled steps on a 30s tick.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_goal_driver(
     bus: BusHandle,
-    mut bcast_rx: broadcast::Receiver<Event>,
+    mut cmd_rx: mpsc::Receiver<Event>,
     mut req_rx: mpsc::Receiver<(SessionId, ActionId, String, serde_json::Value)>,
     next_session_id: Arc<AtomicU64>,
     next_goal_id: Arc<AtomicU64>,
@@ -340,9 +354,9 @@ pub fn spawn_goal_driver(
                         _ => {}
                     }
                 }
-                ev = bcast_rx.recv() => {
+                ev = cmd_rx.recv() => {
                     match ev {
-                        Ok(Event::TurnComplete { session }) => {
+                        Some(Event::TurnComplete { session }) => {
                             // AwaitingBatch hold: a conductor whose batch is still in
                             // flight does NOT advance — the verdict stays pending, the
                             // stall clock pauses, and TaskBatchDone resumes the loop
@@ -361,21 +375,21 @@ pub fn spawn_goal_driver(
                         // silently — surfaced on the board; a human approves + goal_resume.
                         // (A goal-scoped-yolo goal never lands here — the supervisor
                         // auto-approves its session before any ApprovalPending is emitted.)
-                        Ok(Event::ApprovalPending { session, call, .. }) => {
+                        Some(Event::ApprovalPending { session, call, .. }) => {
                             let parked = block_on_approval(&goals, &bus, session.0, &call.tool).await;
                             if parked { save_goals(&goals, &goals_path).await; }
                         }
                         // Track fanned batches per conductor session (W1c). Late
                         // events from a revived straggler must not re-arm a
                         // batch that already reported.
-                        Ok(Event::WorkerStateChanged { batch, parent, .. }) => {
+                        Some(Event::WorkerStateChanged { batch, parent, .. }) => {
                             if !done_batches.contains(&batch) {
                                 pending_batches.entry(parent.0).or_default().insert(batch);
                             }
                         }
                         // The batch reported → resume an awaiting conductor with the
                         // integrate directive (paths, not payloads).
-                        Ok(Event::TaskBatchDone { batch, parent, rows }) => {
+                        Some(Event::TaskBatchDone { batch, parent, rows }) => {
                             done_batches.insert(batch);
                             let none_left = {
                                 let set = pending_batches.entry(parent.0).or_default();
@@ -389,7 +403,8 @@ pub fn spawn_goal_driver(
                                 }
                             }
                         }
-                        _ => {}
+                        Some(_) => {}
+                        None => break,
                     }
                 }
                 _ = tick.tick() => {

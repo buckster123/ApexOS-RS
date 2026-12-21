@@ -244,7 +244,12 @@ pub fn save_schedules(path: &PathBuf, tasks: &[ScheduledTask]) {
         .filter_map(|t| serde_json::to_string(t).ok())
         .map(|s| s + "\n")
         .collect();
-    let _ = std::fs::write(path, content);
+    let tmp = path.with_extension("jsonl.tmp");
+    if std::fs::write(&tmp, &content).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    } else {
+        let _ = std::fs::write(path, content);
+    }
 }
 
 /// Background task: polls every 60s, fires UserPrompt when a cron expression matches.
@@ -357,7 +362,7 @@ pub fn spawn_scheduler_handler(
     tokio::spawn(async move {
         while let Some((session, call_id, tool, args)) = rx.recv().await {
             let output = match tool.as_str() {
-                "schedule_task" => handle_schedule_task(&state, &path, &args).await,
+                "schedule_task" => handle_schedule_task(&state, &path, session, &args).await,
                 "list_schedules" => handle_list_schedules(&state).await,
                 "cancel_schedule" => handle_cancel_schedule(&state, &path, &args).await,
                 "schedule_wakeup" => handle_schedule_wakeup(&state, &path, session, &args).await,
@@ -381,8 +386,17 @@ pub fn spawn_scheduler_handler(
 async fn handle_schedule_task(
     state: &SchedulerState,
     path: &PathBuf,
+    caller: SessionId,
     args: &serde_json::Value,
 ) -> ToolOutput {
+    if apexos_core::is_worker_session(caller.0) || apexos_core::is_spawn_session(caller.0) {
+        return ToolOutput {
+            ok: false,
+            content: serde_json::json!(
+                "schedule_task is not available from ephemeral worker or sub-agent sessions"
+            ),
+        };
+    }
     let cron_expr = match args["cron"].as_str() {
         Some(c) => c.to_string(),
         None => {
@@ -411,6 +425,16 @@ async fn handle_schedule_task(
     }
 
     let session_id = args["session_id"].as_u64();
+    if let Some(sid) = session_id {
+        if apexos_core::is_worker_session(sid) || apexos_core::is_spawn_session(sid) {
+            return ToolOutput {
+                ok: false,
+                content: serde_json::json!(
+                    "schedule_task target session_id cannot be in the worker or spawn range"
+                ),
+            };
+        }
+    }
     let task = ScheduledTask {
         id: unique_id(),
         cron: cron_expr,
@@ -436,6 +460,7 @@ async fn handle_list_schedules(state: &SchedulerState) -> ToolOutput {
     let tasks = state.lock().await;
     let list: Vec<serde_json::Value> = tasks
         .iter()
+        .filter(|t| !t.wakeup)
         .map(|t| {
             serde_json::json!({
                 "id":         t.id,
@@ -468,6 +493,17 @@ async fn handle_cancel_schedule(
         }
     };
     let mut tasks = state.lock().await;
+    // M-01: never allow `cancel_schedule` (`allow`) to erase `t.wakeup` rows
+    // (especially fired 48h cap-ledger entries that enforce `AGENTD_WAKEUP_DAILY_CAP`!).
+    if tasks.iter().any(|t| t.id == schedule_id && t.wakeup) {
+        return ToolOutput {
+            ok: false,
+            content: serde_json::json!(format!(
+                "'{}' is a wakeup, not a cron schedule — use cancel_wakeup for pending wakeups",
+                schedule_id
+            )),
+        };
+    }
     let before = tasks.len();
     tasks.retain(|t| t.id != schedule_id);
     if tasks.len() == before {
