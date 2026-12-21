@@ -19,6 +19,85 @@ const PROTOCOL_VERSION: &str = "2024-11-05";
 /// plugin at startup cannot freeze the supervisor for the 30-minute tool window.
 const HANDSHAKE_TIMEOUT_SECS: u64 = 15;
 
+/// Hard ceiling on a single JSON-RPC line from a plugin (`32 MiB`) so a runaway
+/// child process emitting gigabytes without a newline cannot OOM `agentd`.
+pub const MAX_MCP_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
+/// Outcome of reading a single bounded newline-delimited frame.
+pub enum BoundedLine {
+    Eof,
+    Line(String),
+    Oversized { head: String },
+}
+
+/// Read up to `\n` with a hard memory cap (`max_bytes`) and lossy UTF-8
+/// conversion so neither non-UTF-8 bytes nor an unbounded line kills or OOMs
+/// the host reader loop.
+pub async fn read_bounded_line<R>(reader: &mut R, max_bytes: usize) -> std::io::Result<BoundedLine>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+{
+    let mut buf = Vec::new();
+    let mut oversized = false;
+    loop {
+        let available = reader.fill_buf().await?;
+        if available.is_empty() {
+            if buf.is_empty() && !oversized {
+                return Ok(BoundedLine::Eof);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if !oversized {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                if pos <= remaining {
+                    buf.extend_from_slice(&available[..pos]);
+                } else {
+                    let keep = remaining.min(4096usize.saturating_sub(buf.len()));
+                    buf.extend_from_slice(&available[..keep]);
+                    oversized = true;
+                }
+            }
+            reader.consume(pos + 1);
+            break;
+        } else {
+            let len = available.len();
+            if !oversized {
+                let remaining = max_bytes.saturating_sub(buf.len());
+                if len <= remaining {
+                    buf.extend_from_slice(available);
+                } else {
+                    let keep = remaining.min(4096usize.saturating_sub(buf.len()));
+                    buf.extend_from_slice(&available[..keep]);
+                    oversized = true;
+                }
+            }
+            reader.consume(len);
+        }
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    if oversized {
+        let head_len = buf.len().min(4096);
+        Ok(BoundedLine::Oversized {
+            head: String::from_utf8_lossy(&buf[..head_len]).into_owned(),
+        })
+    } else {
+        Ok(BoundedLine::Line(
+            String::from_utf8_lossy(&buf).into_owned(),
+        ))
+    }
+}
+
+fn extract_jsonrpc_id_hint(head: &str) -> Option<u64> {
+    let idx = head.find("\"id\"")?;
+    let after = head[idx + 4..].trim_start();
+    let after = after.strip_prefix(':')?.trim_start();
+    let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse::<u64>().ok()
+}
+
 /// Async JSON-RPC client attached to a child process's stdio.
 ///
 /// Wire format: newline-delimited JSON (no Content-Length framing).
@@ -72,20 +151,43 @@ impl McpClient {
         let pending_clone = pending.clone();
         let closed_clone = closed.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let line = line.trim().to_string();
-                if line.is_empty() {
-                    continue;
-                }
-                let msg: Value = match serde_json::from_str(&line) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
-                    if let Some(tx) = pending_clone.lock().await.remove(&id) {
-                        let _ = tx.send(msg);
+            let mut reader = BufReader::new(stdout);
+            loop {
+                match read_bounded_line(&mut reader, MAX_MCP_FRAME_BYTES).await {
+                    Ok(BoundedLine::Line(line)) => {
+                        let line = line.trim();
+                        if line.is_empty() {
+                            continue;
+                        }
+                        let msg: Value = match serde_json::from_str(line) {
+                            Ok(v) => v,
+                            Err(_) => continue,
+                        };
+                        if let Some(id) = msg.get("id").and_then(|v| v.as_u64()) {
+                            if let Some(tx) = pending_clone.lock().await.remove(&id) {
+                                let _ = tx.send(msg);
+                            }
+                        }
                     }
+                    Ok(BoundedLine::Oversized { head }) => {
+                        eprintln!(
+                            "[mcp] dropped oversized plugin frame (> {} MiB)",
+                            MAX_MCP_FRAME_BYTES / (1024 * 1024)
+                        );
+                        if let Some(id) = extract_jsonrpc_id_hint(&head) {
+                            if let Some(tx) = pending_clone.lock().await.remove(&id) {
+                                let _ = tx.send(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "error": {
+                                        "code": -32000,
+                                        "message": "MCP response exceeded 32 MiB frame limit"
+                                    }
+                                }));
+                            }
+                        }
+                    }
+                    Ok(BoundedLine::Eof) | Err(_) => break,
                 }
             }
             // Peer stdout hit EOF — mark closed and drop all pending oneshot
@@ -375,5 +477,30 @@ mod tests {
             .await
             .expect("in-flight initialize must wake immediately on EOF");
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn bounded_line_survives_invalid_utf8_and_oversized_frames() {
+        let mut raw: Vec<u8> = Vec::new();
+        raw.extend_from_slice(b"bad \xff\xfe bytes\n");
+        raw.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":\"");
+        raw.extend(std::iter::repeat_n(b'A', 2048));
+        raw.extend_from_slice(b"\"}\nok\n");
+
+        let mut reader = BufReader::new(&raw[..]);
+        match read_bounded_line(&mut reader, 512).await.unwrap() {
+            BoundedLine::Line(s) => assert!(s.starts_with("bad ")),
+            _ => panic!("expected lossy line"),
+        }
+        match read_bounded_line(&mut reader, 512).await.unwrap() {
+            BoundedLine::Oversized { head } => {
+                assert_eq!(extract_jsonrpc_id_hint(&head), Some(7));
+            }
+            _ => panic!("expected oversized frame"),
+        }
+        match read_bounded_line(&mut reader, 512).await.unwrap() {
+            BoundedLine::Line(s) => assert_eq!(s, "ok"),
+            _ => panic!("expected stream recovery on next line"),
+        }
     }
 }

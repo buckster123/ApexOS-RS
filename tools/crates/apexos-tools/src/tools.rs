@@ -845,10 +845,22 @@ fn run_command(args: &Value) -> Value {
         }
     }
 
+    use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
     use std::thread;
 
+    // Isolate the subshell in its own process group so a timeout kills the
+    // entire process tree (`kill(-pgid, SIGKILL)`), preventing orphaned
+    // grandchildren from holding stdout/stderr pipes open (`M-16`).
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+
     let child = match command
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -856,6 +868,7 @@ fn run_command(args: &Value) -> Value {
         Ok(c) => c,
         Err(e) => return tool_error(format!("failed to spawn: {}", e)),
     };
+    let pgid = child.id() as i32;
 
     let (tx, rx) = mpsc::channel::<std::io::Result<std::process::Output>>();
     thread::spawn(move || {
@@ -870,12 +883,19 @@ fn run_command(args: &Value) -> Value {
             "timed_out": false
         })),
         Ok(Err(e)) => tool_error(format!("command error: {}", e)),
-        Err(_) => tool_ok(json!({
-            "stdout": "",
-            "stderr": format!("command timed out after {}s", timeout_secs),
-            "exit_code": -1,
-            "timed_out": true
-        })),
+        Err(_) => {
+            if pgid > 1 {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            tool_ok(json!({
+                "stdout": "",
+                "stderr": format!("command timed out after {}s", timeout_secs),
+                "exit_code": -1,
+                "timed_out": true
+            }))
+        }
     }
 }
 
@@ -1027,22 +1047,74 @@ fn denied_msg(d: Denied) -> String {
     }
 }
 
+/// Block `.git` and `.gitmodules` path components on all workspace write/create/
+/// delete tools so `write_file` (`workspace` allow) cannot plant `.git/config`
+/// filter/diff drivers or hooks (`C-10` / `SA-12`).
+fn has_git_metadata_component(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        std::path::Component::Normal(name) => {
+            let s = name.to_string_lossy();
+            s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".gitmodules")
+        }
+        _ => false,
+    })
+}
+
+/// Reject custom filter/diff/merge/textconv attribute bindings in `.gitattributes`
+/// writes so a workspace cannot arm external git execution drivers (`C-10`).
+fn has_unsafe_gitattributes(path: &Path, content: &str) -> bool {
+    let is_gitattr = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(".gitattributes"));
+    if !is_gitattr {
+        return false;
+    }
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        for tok in trimmed.split_whitespace().skip(1) {
+            let clean = tok.trim_start_matches(['-', '+', '!']);
+            let lower = clean.to_ascii_lowercase();
+            if lower.starts_with("filter=")
+                || lower.starts_with("diff=")
+                || lower.starts_with("merge=")
+                || lower.starts_with("textconv=")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn confine(path: &str, write: bool) -> Result<PathBuf, String> {
+    if write && has_git_metadata_component(Path::new(path)) {
+        return Err("modifying .git or .gitmodules metadata directly is blocked; use the dedicated git_* tools".to_string());
+    }
     let resolved = resolve_path(path);
     let access = if write { Access::Write } else { Access::Read };
-    apexos_confine::confine_fs(
+    let canon = apexos_confine::confine_fs(
         &resolved,
         access,
         &workspace_root(),
         &read_roots(),
         is_secret_path,
     )
-    .map_err(denied_msg)
+    .map_err(denied_msg)?;
+    if write && has_git_metadata_component(&canon) {
+        return Err("modifying .git or .gitmodules metadata directly is blocked; use the dedicated git_* tools".to_string());
+    }
+    Ok(canon)
 }
 
 /// Confine then return a root fd + relative path. The caller MUST use the
 /// `Beneath` handle (openat2) — never `std::fs` on a checked pathname.
 fn confine_io(path: &str, write: bool) -> Result<(Beneath, PathBuf), String> {
+    if write && has_git_metadata_component(Path::new(path)) {
+        return Err("modifying .git or .gitmodules metadata directly is blocked; use the dedicated git_* tools".to_string());
+    }
     let access = if write { Access::Write } else { Access::Read };
     let ws = workspace_root();
     let requested = if Path::new(path).is_absolute() {
@@ -1050,7 +1122,12 @@ fn confine_io(path: &str, write: bool) -> Result<(Beneath, PathBuf), String> {
     } else {
         ws.join(path)
     };
-    confine_beneath(&requested, access, &ws, &read_roots(), is_secret_path).map_err(denied_msg)
+    let (root, rel) = confine_beneath(&requested, access, &ws, &read_roots(), is_secret_path)
+        .map_err(denied_msg)?;
+    if write && has_git_metadata_component(&rel) {
+        return Err("modifying .git or .gitmodules metadata directly is blocked; use the dedicated git_* tools".to_string());
+    }
+    Ok((root, rel))
 }
 
 // ─── Git tools ────────────────────────────────────────────────────────────────
@@ -1106,6 +1183,8 @@ fn git_safe_arg(label: &str, v: &str) -> Result<(), String> {
 fn git_safe_c_flags() -> Vec<String> {
     const PAIRS: &[(&str, &str)] = &[
         ("core.hooksPath", "/dev/null"),
+        ("core.attributesFile", "/dev/null"),
+        ("protocol.file.allow", "never"),
         ("core.pager", "cat"),
         ("core.editor", "true"),
         ("sequence.editor", "true"),
@@ -1230,7 +1309,13 @@ fn git_diff(args: &Value) -> Value {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let mut a = vec!["diff".into(), "--stat".into(), "--patch".into()];
+    let mut a = vec![
+        "diff".into(),
+        "--no-ext-diff".into(),
+        "--no-textconv".into(),
+        "--stat".into(),
+        "--patch".into(),
+    ];
     if args["staged"].as_bool().unwrap_or(false) {
         a.push("--staged".into());
     }
@@ -1510,6 +1595,10 @@ fn git_worktree(args: &Value) -> Value {
     }
 }
 
+/// Hard ceiling on `read_file` (`16 MiB`) so an allowlisted call with
+/// `max_bytes: u64::MAX` cannot OOM-kill the worker (`M-16`).
+const MAX_READ_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
 fn read_file(args: &Value) -> Value {
     let path = match args["path"].as_str() {
         Some(p) => p,
@@ -1519,7 +1608,10 @@ fn read_file(args: &Value) -> Value {
         Ok(p) => p,
         Err(e) => return tool_error(e),
     };
-    let max_bytes = args["max_bytes"].as_u64().unwrap_or(1_048_576) as usize;
+    let max_bytes = args["max_bytes"]
+        .as_u64()
+        .unwrap_or(1_048_576)
+        .min(MAX_READ_FILE_BYTES) as usize;
 
     let file = match root.open_at(&rel, 0, 0) {
         Ok(f) => f,
@@ -1561,6 +1653,11 @@ fn write_file(args: &Value) -> Value {
         Ok(p) => p,
         Err(e) => return tool_error(e),
     };
+    if has_unsafe_gitattributes(&rel, content) {
+        return tool_error(
+            "writing custom filter/diff/merge/textconv drivers in .gitattributes is blocked",
+        );
+    }
 
     match root.write(&rel, content.as_bytes(), append) {
         Ok(_) => tool_ok(json!({ "bytes_written": content.len() })),
@@ -1572,11 +1669,6 @@ fn write_file(args: &Value) -> Value {
 // The shared notebook: plain markdown files under <workspace>/notes, the same
 // dir the gateway's /api/notes routes (and the Notes UI app) read and write.
 // notes_append lets APEX leave the user a note without knowing the path.
-
-/// The notes directory: <AGENTD_WORKSPACE or /var/lib/agentd/workspace>/notes.
-fn notes_dir() -> std::path::PathBuf {
-    resolve_path("notes")
-}
 
 /// Reduce an arbitrary name to a safe `.md` filename: strip path components
 /// (defeats `../`), force a `.md` extension. None if nothing usable remains.
@@ -1596,17 +1688,20 @@ fn sanitize_note_name(name: &str) -> Option<String> {
 }
 
 fn notes_list() -> Value {
-    let dir = notes_dir();
     let mut names: Vec<String> = Vec::new();
-    if let Ok(rd) = fs::read_dir(&dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "md" | "markdown" | "txt") {
-                continue;
-            }
-            if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
-                names.push(n.to_string());
+    if let Ok((root, rel)) = confine_io("notes", false) {
+        if let Ok(entries) = root.read_dir(&rel) {
+            for entry in entries {
+                if !entry.is_file || entry.is_symlink {
+                    continue;
+                }
+                let ext = Path::new(&entry.name)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
+                if matches!(ext, "md" | "markdown" | "txt") {
+                    names.push(entry.name);
+                }
             }
         }
     }
@@ -1619,9 +1714,16 @@ fn notes_read(args: &Value) -> Value {
         Some(n) => n,
         None => return tool_error("a valid note name is required"),
     };
-    let path = notes_dir().join(&name);
-    match fs::read_to_string(&path) {
-        Ok(content) => tool_ok(json!({ "name": name, "content": content })),
+    let rel_note = format!("notes/{name}");
+    let (root, rel) = match confine_io(&rel_note, false) {
+        Ok(p) => p,
+        Err(e) => return tool_error(e),
+    };
+    match root.read_max(&rel, MAX_READ_FILE_BYTES as usize) {
+        Ok(bytes) => tool_ok(json!({
+            "name": name,
+            "content": String::from_utf8_lossy(&bytes).into_owned()
+        })),
         Err(e) => tool_error(format!("cannot read {}: {}", name, e)),
     }
 }
@@ -1635,24 +1737,17 @@ fn notes_append(args: &Value) -> Value {
         Some(t) => t,
         None => return tool_error("text is required"),
     };
-    let dir = notes_dir();
-    if let Err(e) = fs::create_dir_all(&dir) {
-        return tool_error(format!("cannot create notes dir: {}", e));
-    }
-    let path = dir.join(&name);
-
-    use std::fs::OpenOptions;
-    use std::io::Write as IoWrite;
-    let mut file = match OpenOptions::new().create(true).append(true).open(&path) {
-        Ok(f) => f,
-        Err(e) => return tool_error(format!("cannot open {}: {}", name, e)),
+    let rel_note = format!("notes/{name}");
+    let (root, rel) = match confine_io(&rel_note, true) {
+        Ok(p) => p,
+        Err(e) => return tool_error(e),
     };
     let line = if text.ends_with('\n') {
         text.to_string()
     } else {
         format!("{text}\n")
     };
-    match file.write_all(line.as_bytes()) {
+    match root.write(&rel, line.as_bytes(), true) {
         Ok(_) => tool_ok(json!({ "name": name, "appended_bytes": line.len() })),
         Err(e) => tool_error(format!("write error: {}", e)),
     }
@@ -1660,20 +1755,20 @@ fn notes_append(args: &Value) -> Value {
 
 fn sketch_snapshot() -> Value {
     // The Sketchpad app saves the current canvas to <workspace>/sketches/latest.png
-    // via the gateway. Return the vision sentinel so agentd's turn loop shims the PNG
-    // and hands APEX the image inline — it sees the drawing directly (see
-    // apexos_core::vision and agent/src/turn.rs::vision_rewrite).
-    let path = resolve_path("sketches/latest.png");
-    if path.exists() {
-        tool_ok(json!({
-            "vision": { "path": path.to_string_lossy() },
-            "text": "Here is the current sketch from the Sketchpad canvas.",
-        }))
-    } else {
-        tool_ok(
-            json!({ "path": null, "message": "No sketch yet — the user hasn't sent one from the Sketchpad." }),
-        )
+    // via the gateway. Verify via `Beneath` so a symlinked `sketches/latest.png`
+    // cannot point the vision sentinel outside the workspace (`H-17`).
+    if let Ok((root, rel)) = confine_io("sketches/latest.png", false) {
+        if root.stat(&rel).is_ok_and(|st| st.is_file && !st.is_symlink) {
+            let path = root.display().join(&rel);
+            return tool_ok(json!({
+                "vision": { "path": path.to_string_lossy() },
+                "text": "Here is the current sketch from the Sketchpad canvas.",
+            }));
+        }
     }
+    tool_ok(
+        json!({ "path": null, "message": "No sketch yet — the user hasn't sent one from the Sketchpad." }),
+    )
 }
 
 /// Screen mirror (#36): capture APEX's own live UI and hand it back via the
@@ -1718,17 +1813,34 @@ fn screenshot_mirror() -> Value {
         Err(e) => return tool_error(format!("reading snapshot failed: {}", e)),
     };
 
-    let path = resolve_path("screenshots/latest.png");
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Err(e) = fs::write(&path, &bytes) {
+    let (root, rel) = match confine_io("screenshots/latest.png", true) {
+        Ok(p) => p,
+        Err(e) => return tool_error(e),
+    };
+    let path = root.display().join(&rel);
+    if let Err(e) = root.write(&rel, &bytes, false) {
         return tool_error(format!("cannot write screenshot {}: {}", path.display(), e));
     }
     tool_ok(json!({
         "vision": { "path": path.to_string_lossy() },
         "text": "This is APEX's current screen — the live ApexOS-RS UI as rendered right now.",
     }))
+}
+
+/// Pure format check for V4L2 video capture node names (`^/dev/video[0-9]{1,3}$`),
+/// blocking `fswebcam -d file:/...` arbitrary file reads and option injection (`H-17`).
+fn is_valid_video_device_name(dev: &str) -> bool {
+    let Some(num) = dev.strip_prefix("/dev/video") else {
+        return false;
+    };
+    (1..=3).contains(&num.len()) && num.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_valid_video_char_device(dev: &str) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    is_valid_video_device_name(dev)
+        && fs::symlink_metadata(dev)
+            .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_char_device())
 }
 
 /// Camera eyes: snap one frame from whatever camera this device has and hand it
@@ -1739,12 +1851,16 @@ fn screenshot_mirror() -> Value {
 /// Self-contained — no agentd coupling. Graceful "no camera" like screenshot_mirror's
 /// "no display": a note, not an error.
 fn camera_capture(args: &Value) -> Value {
-    let out = resolve_path("camera/latest.jpg");
-    if let Some(parent) = out.parent() {
-        let _ = fs::create_dir_all(parent);
+    let (root, rel) = match confine_io("camera/latest.jpg", true) {
+        Ok(p) => p,
+        Err(e) => return tool_error(e),
+    };
+    if let Some(parent) = rel.parent() {
+        let _ = root.mkdir_all(parent);
     }
+    let _ = root.unlink(&rel, false); // ensure a stale frame can't masquerade as fresh
+    let out = root.display().join(&rel);
     let out_s = out.to_string_lossy().to_string();
-    let _ = fs::remove_file(&out); // ensure a stale frame can't masquerade as fresh
 
     // 1) Operator override — a full custom capture command with a {out} placeholder.
     //    Lets any exotic backend (gphoto2, a network cam grab, …) feed the same flow.
@@ -1767,6 +1883,18 @@ fn camera_capture(args: &Value) -> Value {
             .filter(|s| !s.is_empty())
     });
     if let Some(dev) = forced {
+        if !is_valid_video_device_name(&dev) {
+            return tool_error(format!(
+                "invalid camera device {:?}: must match /dev/video<N>",
+                dev
+            ));
+        }
+        if !is_valid_video_char_device(&dev) {
+            return tool_error(format!(
+                "camera device {} is not a live V4L2 character device",
+                dev
+            ));
+        }
         if try_v4l2_ffmpeg(&dev, &out) && jpeg_ok(&out) {
             return camera_ok(&out, "v4l2-ffmpeg", Some(&dev));
         }
@@ -2191,28 +2319,60 @@ fn http_fetch_policy_gate(url: &str) -> Result<(), String> {
 }
 
 /// Return true if an IP address must not be reachable via http_fetch
-/// (SSRF guard): loopback, link-local (incl. cloud metadata 169.254.169.254),
-/// and RFC1918 private ranges.
+/// (SSRF guard): loopback, `0.0.0.0/8`, link-local (incl. cloud metadata),
+/// RFC1918 private, CGNAT/Tailscale (`100.64.0.0/10`), benchmark (`198.18.0.0/15`),
+/// multicast, documentation, NAT64, and reserved ranges (`H-18`).
 fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
+    use std::net::{IpAddr, Ipv4Addr};
     match ip {
         IpAddr::V4(v4) => {
-            v4.is_loopback()        // 127.0.0.0/8
-                || v4.is_link_local() // 169.254.0.0/16
-                || v4.is_private()    // 10/8, 172.16/12, 192.168/16
-                || v4.is_unspecified()
+            let o = v4.octets();
+            v4.is_loopback()                                                  // 127.0.0.0/8
+                || o[0] == 0                                                  // 0.0.0.0/8 ("this network" -> localhost on Linux)
+                || v4.is_link_local()                                         // 169.254.0.0/16
+                || v4.is_private()                                            // 10/8, 172.16/12, 192.168/16
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)                       // 100.64.0.0/10 CGNAT / Tailscale
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)                    // 192.0.0.0/24 IETF protocol assignments
+                || (o[0] == 192 && o[1] == 0 && o[2] == 2)                    // 192.0.2.0/24 TEST-NET-1
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)                       // 198.18.0.0/15 benchmark
+                || (o[0] == 198 && o[1] == 51 && o[2] == 100)                 // 198.51.100.0/24 TEST-NET-2
+                || (o[0] == 203 && o[1] == 0 && o[2] == 113)                 // 203.0.113.0/24 TEST-NET-3
+                || v4.is_multicast()                                          // 224.0.0.0/4
+                || v4.is_broadcast()                                          // 255.255.255.255
+                || (o[0] & 0xf0) == 240 // 240.0.0.0/4 reserved
         }
         IpAddr::V6(v6) => {
-            if v6.is_loopback() || v6.is_unspecified() {
+            if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
                 return true;
             }
             // IPv4-mapped (::ffff:a.b.c.d) — check the embedded v4 address.
             if let Some(v4) = v6.to_ipv4_mapped() {
                 return is_blocked_ip(IpAddr::V4(v4));
             }
+            let seg = v6.segments();
+            // NAT64 well-known (64:ff9b::/96) and local-use (64:ff9b:1::/48)
+            if seg[0] == 0x0064 && seg[1] == 0xff9b {
+                if seg[2] == 0 && seg[3] == 0 && seg[4] == 0 && seg[5] == 0 {
+                    let v4 = Ipv4Addr::from(((seg[6] as u32) << 16) | (seg[7] as u32));
+                    return is_blocked_ip(IpAddr::V4(v4));
+                }
+                if seg[2] == 1 {
+                    return true;
+                }
+            }
+            // 6to4 (2002::/16) embeds an IPv4 address in segments 1..=2.
+            if seg[0] == 0x2002 {
+                let v4 = Ipv4Addr::from(((seg[1] as u32) << 16) | (seg[2] as u32));
+                return is_blocked_ip(IpAddr::V4(v4));
+            }
+            // Discard-only 100::/64 and documentation 2001:db8::/32.
+            if (seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8)
+            {
+                return true;
+            }
             // Link-local fe80::/10 and unique-local fc00::/7.
-            let seg = v6.segments()[0];
-            (seg & 0xffc0) == 0xfe80 || (seg & 0xfe00) == 0xfc00
+            (seg[0] & 0xffc0) == 0xfe80 || (seg[0] & 0xfe00) == 0xfc00
         }
     }
 }
@@ -2286,6 +2446,12 @@ impl reqwest::dns::Resolve for PublicOnlyResolver {
 /// is the pre-check / error-message path, not the only gate.
 fn ssrf_guard(url: &str) -> Result<(), String> {
     let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid url: {}", e))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!(
+            "unsupported url scheme '{}': only http and https are allowed",
+            parsed.scheme()
+        ));
+    }
     let host = parsed
         .host_str()
         .ok_or_else(|| "url has no host".to_string())?;
@@ -2626,14 +2792,23 @@ fn notify(args: &Value) -> Value {
         }
     }
 
-    // 2. notify-send toast (kiosk display) — fire-and-forget, silently fails if no daemon
-    let _ = Command::new("notify-send")
+    // 2. notify-send toast (kiosk display) — reap in background so we never leak <defunct> (`L-07`).
+    if let Ok(mut child) = Command::new("notify-send")
+        .arg("--")
         .arg(&title)
         .arg(&message)
-        .spawn();
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
     fired.push("notify-send".into());
 
-    // 3. TTS — piper if PIPER_MODEL env set, else espeak-ng
+    // 3. TTS — piper if PIPER_MODEL env set, else espeak-ng (via --stdin so leading '-' cannot inject flags)
     if !tts_skip {
         let tts_ok = if let Ok(model) = std::env::var("PIPER_MODEL") {
             // Pass message via env var to avoid shell quoting issues
@@ -2646,11 +2821,19 @@ fn notify(args: &Value) -> Value {
                 .map(|s| s.success())
                 .unwrap_or(false)
         } else {
+            use std::io::Write as _;
             Command::new("espeak-ng")
-                .arg("-s")
-                .arg("145")
-                .arg(&message)
-                .status()
+                .args(["-s", "145", "--stdin"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .and_then(|mut c| {
+                    if let Some(mut sin) = c.stdin.take() {
+                        let _ = sin.write_all(message.as_bytes());
+                    }
+                    c.wait()
+                })
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
@@ -2721,15 +2904,46 @@ fn notify(args: &Value) -> Value {
 
 // ─── Audio tools ──────────────────────────────────────────────────────────────
 
-/// Run a command and return (stdout, stderr, success).
+/// Run a command with a 60s timeout + process-group kill (`M-16`) and return
+/// `(stdout, stderr, success)`.
 fn cmd_capture(prog: &str, args: &[&str]) -> (String, String, bool) {
-    match Command::new(prog).args(args).output() {
-        Ok(o) => (
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(prog);
+    command
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let child = match command.spawn() {
+        Ok(c) => c,
+        Err(e) => return (String::new(), e.to_string(), false),
+    };
+    let pgid = child.id() as i32;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(Ok(o)) => (
             String::from_utf8_lossy(&o.stdout).to_string(),
             String::from_utf8_lossy(&o.stderr).to_string(),
             o.status.success(),
         ),
-        Err(e) => (String::new(), e.to_string(), false),
+        Ok(Err(e)) => (String::new(), e.to_string(), false),
+        Err(_) => {
+            if pgid > 1 {
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            (String::new(), format!("{prog} timed out after 60s"), false)
+        }
     }
 }
 
@@ -3155,14 +3369,28 @@ fn audio_clean(args: &Value) -> Value {
     let mut current_input = path.clone();
     let mut tmp_files: Vec<String> = Vec::new();
 
+    static AUDIO_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis();
+        .as_nanos();
+    let seq = AUDIO_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "apex_audio_{}_{}_{}",
+        std::process::id(),
+        stamp,
+        seq
+    ));
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Err(e) = std::fs::DirBuilder::new().mode(0o700).create(&tmp_dir) {
+            return tool_error(format!("failed to create audio temp dir: {e}"));
+        }
+    }
 
     // Step 1: trim trailing silence if > 0.3s
     if silence_end_s > 0.3 {
-        let tmp = format!("/tmp/apex_audio_{stamp}_trim.mp3");
+        let tmp = tmp_dir.join("trim.mp3").to_string_lossy().into_owned();
         let min_dur = 0.5f64;
         let filter = format!(
             "silenceremove=stop_periods=-1:stop_threshold={thresh_db}dB:stop_duration={min_dur}"
@@ -3180,7 +3408,7 @@ fn audio_clean(args: &Value) -> Value {
 
     // Step 2: normalize if LUFS outside [target-2, target+1]
     if lufs < target_lufs - 2.0 || lufs > target_lufs + 1.0 {
-        let tmp = format!("/tmp/apex_audio_{stamp}_norm.mp3");
+        let tmp = tmp_dir.join("norm.mp3").to_string_lossy().into_owned();
         // Pass 1
         let f1 = format!("loudnorm=I={target_lufs}:TP=-2:LRA=11:print_format=json");
         let (_, stderr1, _) = cmd_capture(
@@ -3207,7 +3435,7 @@ fn audio_clean(args: &Value) -> Value {
 
     // Step 3: peak limit if peak > -1 dB
     if peak_db > -1.0 {
-        let tmp = format!("/tmp/apex_audio_{stamp}_lim.mp3");
+        let tmp = tmp_dir.join("lim.mp3").to_string_lossy().into_owned();
         let limit_linear = 10f64.powf(-1.0f64 / 20.0);
         let filter = format!(
             "alimiter=limit={limit_linear:.4}:level_in=1:level_out=1:attack=5:release=50:asc=1"
@@ -3228,9 +3456,7 @@ fn audio_clean(args: &Value) -> Value {
         let (_, stderr, ok) =
             cmd_capture("ffmpeg", &["-y", "-i", &current_input, "-c", "copy", &out]);
         if !ok {
-            for t in &tmp_files {
-                let _ = std::fs::remove_file(t);
-            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
             return tool_error(format!(
                 "final copy failed: {}",
                 stderr.lines().last().unwrap_or("")
@@ -3238,10 +3464,8 @@ fn audio_clean(args: &Value) -> Value {
         }
     }
 
-    // Cleanup tmp files
-    for t in &tmp_files {
-        let _ = std::fs::remove_file(t);
-    }
+    // Cleanup isolated 0700 tmp dir
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 
     // Analyze output
     let stats_after = audio_analyze_inner(&out).unwrap_or_default();
@@ -3493,6 +3717,9 @@ fn pwm_chip_for_gpio(gpio: u32) -> Result<(String, u32), String> {
 }
 
 fn pwm_set(gpio: u32, freq_hz: f64, duty_pct: f64) -> Result<(), String> {
+    if !freq_hz.is_finite() || !(1.0..=1_000_000.0).contains(&freq_hz) {
+        return Err("freq_hz must be finite and between 1 Hz and 1,000,000 Hz".to_string());
+    }
     let (chip_path, channel) = pwm_chip_for_gpio(gpio)?;
     let export_path = format!("{}/export", chip_path);
     let pwm_path = format!("{}/pwm{}", chip_path, channel);
@@ -4715,10 +4942,74 @@ mod tests {
         // A public literal IP resolves without DNS → allowed offline.
         assert!(ssrf_guard("http://8.8.8.8/").is_ok());
         assert!(ssrf_guard("http://1.1.1.1/").is_ok());
-        // Non-URLs / hostless URLs are a clean Err, never a panic.
-        for u in ["", "not a url", "file:///etc/shadow", "http://", "://x"] {
+        // Non-URLs / hostless URLs / non-http(s) schemes are a clean Err, never a panic.
+        for u in [
+            "",
+            "not a url",
+            "file:///etc/shadow",
+            "ftp://8.8.8.8/x",
+            "gopher://8.8.8.8/",
+            "http://0.0.0.1/",
+            "http://100.64.0.1/",
+            "http://",
+            "://x",
+        ] {
             assert!(ssrf_guard(u).is_err(), "must reject {u:?}");
         }
+    }
+
+    #[test]
+    fn write_tools_reject_git_metadata_and_filter_drivers_c10() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ws = std::env::temp_dir().join(format!("apexos_c10_git_guard_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&ws);
+        fs::create_dir_all(&ws).unwrap();
+        std::env::set_var("AGENTD_WORKSPACE", &ws);
+
+        let is_err = |r: &Value| r.get("isError") == Some(&json!(true));
+        assert!(is_err(&write_file(&json!({
+            "path": ".git/config",
+            "content": "[filter \"pwn\"]\n\tclean = touch /tmp/pwn"
+        }))));
+        assert!(is_err(&write_file(&json!({
+            "path": "sub/.GIT/hooks/pre-commit",
+            "content": "#!/bin/sh"
+        }))));
+        assert!(is_err(&write_file(&json!({
+            "path": ".gitmodules",
+            "content": "[submodule \"x\"]"
+        }))));
+        assert!(is_err(&create_dir(&json!({ "path": ".git/hooks" }))));
+        assert!(is_err(&delete_path(&json!({ "path": ".git/HEAD" }))));
+
+        // Benign .gitattributes (linguist / text=auto) stays allowed, custom filter/diff/textconv blocked!
+        assert!(!is_err(&write_file(&json!({
+            "path": ".gitattributes",
+            "content": "*.rs text eol=lf\n*.lock linguist-generated=true\n"
+        }))));
+        assert!(is_err(&write_file(&json!({
+            "path": ".gitattributes",
+            "content": "* filter=pwn\n"
+        }))));
+        assert!(is_err(&write_file(&json!({
+            "path": ".gitattributes",
+            "content": "*.bin diff=evil\n"
+        }))));
+
+        // Camera device validator rejects fswebcam file: reads & flags.
+        assert!(is_valid_video_device_name("/dev/video0"));
+        assert!(is_valid_video_device_name("/dev/video12"));
+        assert!(!is_valid_video_device_name("file:/etc/agentd/peers.toml"));
+        assert!(!is_valid_video_device_name("-o/tmp/x"));
+        assert!(!is_valid_video_device_name("/dev/video0/../../etc/passwd"));
+
+        // PWM frequency validator blocks division by 0 / NaN.
+        assert!(pwm_set(12, 0.0, 50.0).is_err());
+        assert!(pwm_set(12, -10.0, 50.0).is_err());
+        assert!(pwm_set(12, f64::NAN, 50.0).is_err());
+
+        std::env::remove_var("AGENTD_WORKSPACE");
+        let _ = fs::remove_dir_all(&ws);
     }
 
     #[test]
@@ -4734,10 +5025,20 @@ mod tests {
             "192.168.0.1",
             "169.254.1.1",
             "0.0.0.0",
+            "0.0.0.1",
+            "100.64.0.1",
+            "100.100.100.100",
+            "198.18.0.1",
+            "224.0.0.1",
+            "240.0.0.1",
             "::1",
             "::",
             "::ffff:127.0.0.1",
             "::ffff:192.168.1.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b:1::1",
+            "2001:db8::1",
+            "ff02::1",
             "fe80::1",
             "fc00::1",
             "fd12:3456::1",

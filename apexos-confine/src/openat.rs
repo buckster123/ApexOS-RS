@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 const RESOLVE_NO_SYMLINKS: u64 = 0x04;
 const RESOLVE_BENEATH: u64 = 0x08;
-const SYS_OPENAT2: libc::c_long = 437;
+const SYS_OPENAT2: libc::c_long = libc::SYS_openat2;
 
 #[repr(C)]
 struct OpenHow {
@@ -99,6 +99,35 @@ impl Beneath {
         let mut f = self.open_at(rel, libc::O_RDONLY, 0)?;
         let mut buf = Vec::new();
         f.read_to_end(&mut buf)?;
+        Ok(buf)
+    }
+
+    /// Read a regular file beneath this root with a hard byte ceiling so an
+    /// oversized or growing file fails immediately after `max_bytes + 1`
+    /// instead of exhausting daemon memory.
+    pub fn read_max(&self, rel: &Path, max_bytes: usize) -> io::Result<Vec<u8>> {
+        let f = self.open_at(rel, libc::O_RDONLY, 0)?;
+        let meta = f.metadata()?;
+        if !meta.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ));
+        }
+        if meta.len() > max_bytes as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("file is {} bytes (> {} byte cap)", meta.len(), max_bytes),
+            ));
+        }
+        let mut buf = Vec::with_capacity((meta.len() as usize).min(max_bytes));
+        f.take(max_bytes as u64 + 1).read_to_end(&mut buf)?;
+        if buf.len() > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("file grew past {} byte cap", max_bytes),
+            ));
+        }
         Ok(buf)
     }
 

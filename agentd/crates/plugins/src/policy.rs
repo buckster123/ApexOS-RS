@@ -145,6 +145,22 @@ impl PolicyEngine {
     /// A stolen allowlisted name (`read_file` claimed by `evil`) is Ask —
     /// the name's policy rule does not travel with the thief.
     pub fn check_for(&self, tool_name: &str, plugin: Option<&str>, path: Option<&str>) -> Decision {
+        self.check_for_in(tool_name, plugin, path, None)
+    }
+
+    /// Evaluate policy against an explicit per-agent `workspace` root (falling
+    /// back to `AGENTD_WORKSPACE` when `workspace` is `None`). Relative paths
+    /// are joined onto the resolved workspace before `canonicalize_lenient` so
+    /// non-existent relative write targets (`"notes.md"`) evaluate inside the
+    /// caller's workspace instead of failing `canonicalize("")`, while `.git`
+    /// metadata and secret paths always escalate/deny out of auto-allow.
+    pub fn check_for_in(
+        &self,
+        tool_name: &str,
+        plugin: Option<&str>,
+        path: Option<&str>,
+        workspace: Option<&Path>,
+    ) -> Decision {
         if self.config.mode == PolicyMode::Yolo {
             return Decision::Allow;
         }
@@ -152,7 +168,7 @@ impl PolicyEngine {
             return Decision::Ask;
         }
         let rule = self.find_rule(tool_name);
-        self.apply_rule(rule, path)
+        self.apply_rule(rule, path, workspace)
     }
 
     fn find_rule(&self, tool_name: &str) -> Option<&Rule> {
@@ -168,40 +184,52 @@ impl PolicyEngine {
         None
     }
 
-    fn apply_rule(&self, rule: Option<&Rule>, path: Option<&str>) -> Decision {
+    fn apply_rule(
+        &self,
+        rule: Option<&Rule>,
+        path: Option<&str>,
+        workspace: Option<&Path>,
+    ) -> Decision {
         match rule {
             None => Decision::Ask, // unknown tool → safe default
             Some(Rule::Allow) => Decision::Allow,
             Some(Rule::Ask) => Decision::Ask,
-            Some(Rule::Workspace) => self.workspace_decision(path),
+            Some(Rule::Workspace) => self.workspace_decision_in(path, workspace),
         }
     }
 
-    fn workspace_decision(&self, path: Option<&str>) -> Decision {
+    fn workspace_decision_in(&self, path: Option<&str>, workspace: Option<&Path>) -> Decision {
         let Some(p) = path else { return Decision::Ask };
-        // Reject traversal: a non-existent write target with `..` would otherwise
-        // canonicalize-fail and slip past the component-prefix check below.
-        // Mirrors the guard delete_path already applies.
-        if p.contains("..") {
+        if p.is_empty() {
             return Decision::Ask;
         }
-        let Ok(ws) = std::env::var("AGENTD_WORKSPACE") else {
+        let raw = Path::new(p);
+        // Reject traversal (`..`) and git metadata components (`.git`, `.gitmodules`).
+        if apexos_confine::has_traversal(raw) || has_git_metadata_component(raw) {
             return Decision::Ask;
+        }
+        let ws_raw = match workspace {
+            Some(w) if !w.as_os_str().is_empty() => w.to_path_buf(),
+            _ => match std::env::var("AGENTD_WORKSPACE") {
+                Ok(ws) if !ws.is_empty() => std::path::PathBuf::from(ws),
+                _ => return Decision::Ask,
+            },
         };
-        if ws.is_empty() {
-            return Decision::Ask;
-        }
 
-        let ws_canon = std::fs::canonicalize(&ws).unwrap_or_else(|_| std::path::PathBuf::from(&ws));
-        // Canonicalize the target. A not-yet-existing target resolves through
-        // its nearest EXISTING ancestor (canonicalize_lenient), so a symlinked
-        // parent dir can't smuggle an "inside the workspace" string whose real
-        // location is elsewhere. Nothing resolvable (e.g. a relative path
-        // outside the ws) → Ask, fail-closed; the tool's confine() stays the
-        // hard gate either way — this only decides the approval prompt.
-        let Some(tgt_canon) = apexos_confine::canonicalize_lenient(std::path::Path::new(p)) else {
+        let ws_canon = apexos_confine::canonicalize_lenient(&ws_raw).unwrap_or(ws_raw);
+        let candidate = if raw.is_absolute() {
+            raw.to_path_buf()
+        } else {
+            ws_canon.join(raw)
+        };
+        let Some(tgt_canon) = apexos_confine::canonicalize_lenient(&candidate) else {
             return Decision::Ask;
         };
+        if apexos_confine::is_default_secret_path(&tgt_canon)
+            || has_git_metadata_component(&tgt_canon)
+        {
+            return Decision::Ask;
+        }
 
         if tgt_canon.starts_with(&ws_canon) {
             Decision::Allow
@@ -209,6 +237,16 @@ impl PolicyEngine {
             Decision::Ask
         }
     }
+}
+
+fn has_git_metadata_component(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        std::path::Component::Normal(name) => {
+            let s = name.to_string_lossy();
+            s.eq_ignore_ascii_case(".git") || s.eq_ignore_ascii_case(".gitmodules")
+        }
+        _ => false,
+    })
 }
 
 /// Model-supplied `goal_create{yolo:true}` is a *request*. The grant is this
@@ -537,5 +575,56 @@ inherit_mode    = false
         assert_eq!(cfg2.mode, PolicyMode::AutoEdit);
         assert!(back.contains("auto-edit"));
         assert!(policy_toml_set_mode("[[not a policy", PolicyMode::Suggest).is_err());
+    }
+
+    #[test]
+    fn workspace_rule_allows_relative_nonexistent_and_isolates_per_agent() {
+        let base =
+            std::env::temp_dir().join(format!("apexos_policy_rel_agent_{}", std::process::id()));
+        let owner_ws = base.join("ws");
+        let guest_ws = owner_ws.join("workspaces").join("guest1");
+        std::fs::create_dir_all(&guest_ws).unwrap();
+
+        let e = engine(PolicyMode::Suggest, &[("write_file", Rule::Workspace)]);
+        // Non-existent relative file inside guest1's workspace -> Allow!
+        assert_eq!(
+            e.check_for_in(
+                "write_file",
+                Some("apexos-tools"),
+                Some("brand_new_note.md"),
+                Some(&guest_ws),
+            ),
+            Decision::Allow
+        );
+        // Guest targeting Owner's workspace root -> Ask!
+        assert_eq!(
+            e.check_for_in(
+                "write_file",
+                Some("apexos-tools"),
+                Some(owner_ws.join("owner.txt").to_str().unwrap()),
+                Some(&guest_ws),
+            ),
+            Decision::Ask
+        );
+        // Git metadata and secret filenames inside workspace -> Ask!
+        assert_eq!(
+            e.check_for_in(
+                "write_file",
+                Some("apexos-tools"),
+                Some(".git/config"),
+                Some(&guest_ws),
+            ),
+            Decision::Ask
+        );
+        assert_eq!(
+            e.check_for_in(
+                "write_file",
+                Some("apexos-tools"),
+                Some("leaked.api_key"),
+                Some(&guest_ws),
+            ),
+            Decision::Ask
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

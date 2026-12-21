@@ -31,28 +31,93 @@ pub struct FsRules {
 
 /// Paths the tools worker must never be granted, even if an operator stuffed
 /// them into `AGENTD_READ_ROOTS` / `AGENTD_WORKSPACE`. Landlock is an
-/// allowlist — a parent grant (`/var/lib/agentd`, `/etc/agentd`, `/proc`,
-/// `/etc`) would re-open the residual this slice closes.
+/// allowlist — a parent grant (`/`, `/var`, `/var/lib`, `/var/lib/agentd`,
+/// `/etc/agentd`, `/proc`, `/etc`, `/home/<user>`) would re-open the residual
+/// this slice closes.
 pub fn is_forbidden_landlock_root(path: &Path) -> bool {
-    let s = path.to_string_lossy();
-    let s = s.trim_end_matches('/');
-    s == "/var/lib/agentd"
-        || s == "/etc/agentd"
-        || s == "/etc"
-        || s == "/proc"
-        || s == "/root"
-        || s == "/home"
-        || s.starts_with("/etc/agentd/env")
-        || s.starts_with("/etc/agentd/ui.env")
-        || s == "/etc/agentd/peers.toml"
-        || s == "/etc/agentd/identities.toml"
-        || s == "/etc/agentd/apexnet.psk"
-        || s == "/etc/shadow"
-        || s == "/etc/gshadow"
-        || s.ends_with(".api_key")
-        || s.ends_with(".oai_api_key")
-        || s.ends_with(".xai_api_key")
-        || s.ends_with(".openrouter_api_key")
+    if path.as_os_str().is_empty() || crate::has_traversal(path) {
+        return true;
+    }
+    if is_forbidden_clean_path(path) {
+        return true;
+    }
+    if let Some(canon) = crate::canonicalize_lenient(path) {
+        if is_forbidden_clean_path(&canon) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_forbidden_clean_path(path: &Path) -> bool {
+    if crate::is_default_secret_path(path) {
+        return true;
+    }
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_end_matches('/');
+    let s = if trimmed.is_empty() { "/" } else { trimmed };
+    let clean = Path::new(s);
+
+    // Any ancestor (or exact match) of a protected secret-bearing tree would
+    // implicitly grant the secret files beneath it under Landlock PATH_BENEATH.
+    const PROTECTED_TREES: &[&str] = &[
+        "/var/lib/agentd",
+        "/var/lib/aditus/secrets",
+        "/etc/agentd",
+        "/etc/imaginarium",
+        "/etc/sonus",
+        "/etc/aditus",
+        "/etc/shadow",
+        "/proc",
+        "/root",
+        "/home",
+    ];
+    for tree in PROTECTED_TREES {
+        if Path::new(tree).starts_with(clean) {
+            return true;
+        }
+    }
+
+    // Never grant anything under /root, /var/lib/agentd/auth, or raw /proc/<pid>.
+    if clean.starts_with("/root") || clean.starts_with("/var/lib/agentd/auth") {
+        return true;
+    }
+    if clean.starts_with("/proc") {
+        const SAFE_PROC: &[&str] = &[
+            "/proc/cpuinfo",
+            "/proc/meminfo",
+            "/proc/mounts",
+            "/proc/uptime",
+            "/proc/loadavg",
+            "/proc/device-tree",
+        ];
+        if !SAFE_PROC.iter().any(|ok| clean == Path::new(ok)) {
+            return true;
+        }
+    }
+
+    // Never grant a bare user home root (`/home/<user>`) because that exposes
+    // `~/.ssh`, `~/.gnupg`, `~/.claude`, etc. Specific project subdirectories
+    // (`/home/<user>/Projects/Repo`) remain admissible unless they touch a
+    // sensitive dot-directory.
+    if clean.parent() == Some(Path::new("/home")) {
+        return true;
+    }
+    if clean.starts_with("/home") {
+        for comp in clean.components() {
+            if let std::path::Component::Normal(name) = comp {
+                let n = name.to_string_lossy();
+                if matches!(
+                    n.as_ref(),
+                    ".ssh" | ".gnupg" | ".aws" | ".claude" | ".gemini" | ".config"
+                ) {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
 }
 
 const SYSTEM_RO: &[&str] = &[
@@ -446,8 +511,14 @@ mod tests {
 
     #[test]
     fn forbidden_roots_cover_the_same_uid_residual() {
+        assert!(is_forbidden_landlock_root(Path::new("/")));
+        assert!(is_forbidden_landlock_root(Path::new("/var")));
+        assert!(is_forbidden_landlock_root(Path::new("/var/lib")));
         assert!(is_forbidden_landlock_root(Path::new("/var/lib/agentd")));
         assert!(is_forbidden_landlock_root(Path::new("/var/lib/agentd/")));
+        assert!(is_forbidden_landlock_root(Path::new(
+            "/var/lib/agentd/workspace/.."
+        )));
         assert!(is_forbidden_landlock_root(Path::new(
             "/var/lib/agentd/.api_key"
         )));
@@ -462,6 +533,13 @@ mod tests {
         )));
         assert!(is_forbidden_landlock_root(Path::new("/etc")));
         assert!(is_forbidden_landlock_root(Path::new("/proc")));
+        assert!(is_forbidden_landlock_root(Path::new("/proc/1")));
+        assert!(is_forbidden_landlock_root(Path::new("/home")));
+        assert!(is_forbidden_landlock_root(Path::new("/home/andre")));
+        assert!(is_forbidden_landlock_root(Path::new("/home/andre/.ssh")));
+        assert!(!is_forbidden_landlock_root(Path::new(
+            "/home/andre/Projects/ApexOS-RS"
+        )));
         assert!(!is_forbidden_landlock_root(Path::new(
             "/var/lib/agentd/workspace"
         )));

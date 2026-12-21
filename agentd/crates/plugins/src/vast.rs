@@ -110,10 +110,33 @@ impl VastState {
         }
     }
 
+    /// Atomically gate `Idle -> Launching` so two concurrent `vast_launch`
+    /// calls cannot both pass the idle check and rent two billing GPUs.
+    pub async fn try_begin_launch(&self, initial_phase: &str) -> Result<(), String> {
+        let inst = self.instance.read().await;
+        let mut phase = self.phase.write().await;
+        if inst.is_some() || !matches!(*phase, VastPhase::Idle) {
+            let phase_str = match &*phase {
+                VastPhase::Launching { phase } => format!("launching ({phase})"),
+                VastPhase::Ready => "ready".into(),
+                VastPhase::Destroying => "destroying".into(),
+                VastPhase::Idle => "active".into(),
+            };
+            return Err(phase_str);
+        }
+        *phase = VastPhase::Launching {
+            phase: initial_phase.to_string(),
+        };
+        Ok(())
+    }
+
     /// Attempt to restore from a persisted instance.json on boot.
     pub async fn try_restore(&self) {
-        let path = instance_json_path();
-        if let Ok(content) = tokio::fs::read_to_string(&path).await {
+        self.try_restore_from(&instance_json_path()).await;
+    }
+
+    pub async fn try_restore_from(&self, path: &std::path::Path) {
+        if let Ok(content) = tokio::fs::read_to_string(path).await {
             if let Ok(inst) = serde_json::from_str::<VastInstance>(&content) {
                 eprintln!(
                     "[vast] restoring instance {} from {}",
@@ -127,23 +150,41 @@ impl VastState {
     }
 
     pub async fn persist_instance(&self) {
+        self.persist_instance_to(&instance_json_path()).await;
+    }
+
+    pub async fn persist_instance_to(&self, path: &std::path::Path) {
         let guard = self.instance.read().await;
         if let Some(ref inst) = *guard {
-            let path = instance_json_path();
             if let Some(parent) = path.parent() {
                 let _ = tokio::fs::create_dir_all(parent).await;
             }
             if let Ok(json) = serde_json::to_string_pretty(inst) {
-                let _ = tokio::fs::write(&path, json).await;
+                let _ = tokio::fs::write(path, json).await;
             }
         }
     }
 
     pub async fn clear_instance(&self) {
+        self.clear_instance_at(&instance_json_path()).await;
+    }
+
+    pub async fn clear_instance_at(&self, path: &std::path::Path) {
         *self.instance.write().await = None;
         *self.phase.write().await = VastPhase::Idle;
-        let _ = tokio::fs::remove_file(instance_json_path()).await;
+        let _ = tokio::fs::remove_file(path).await;
     }
+}
+
+/// True when a `vastai destroy instance` error indicates the remote contract
+/// was already terminated (safe to clear local `instance.json`). Any transient
+/// CLI/network/auth failure returns `false` so local tracking stays intact.
+pub fn is_vast_instance_already_gone(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("not found")
+        || lower.contains("no such instance")
+        || lower.contains("does not exist")
+        || lower.contains("invalid instance")
 }
 
 // ── vastai CLI helpers ────────────────────────────────────────────────────────
@@ -167,5 +208,45 @@ pub async fn vastai(args: &[&str]) -> anyhow::Result<String> {
             args.first().unwrap_or(&""),
             err.trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn try_begin_launch_prevents_concurrent_double_launch() {
+        let vs = VastState::new();
+        assert!(vs.try_begin_launch("loading recipe").await.is_ok());
+        let second = vs.try_begin_launch("loading recipe").await.unwrap_err();
+        assert!(second.contains("launching"), "{second}");
+    }
+
+    #[tokio::test]
+    async fn provisional_instance_persists_before_ssh_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("vast").join("instance.json");
+        let vs = VastState::new();
+        *vs.instance.write().await = Some(VastInstance {
+            id: "123456".into(),
+            recipe: "qwen".into(),
+            ssh_host: String::new(),
+            ssh_port: 0,
+            local_port: 8000,
+            cost_per_hr: 0.42,
+            launched_at: "2026-12-21T00:00:00Z".into(),
+        });
+        vs.persist_instance_to(&p).await;
+        assert!(p.is_file());
+
+        let restored = VastState::new();
+        restored.try_restore_from(&p).await;
+        assert_eq!(
+            restored.instance.read().await.as_ref().unwrap().id,
+            "123456"
+        );
+        assert!(!is_vast_instance_already_gone("network unreachable"));
+        assert!(is_vast_instance_already_gone("Error: instance not found"));
     }
 }
