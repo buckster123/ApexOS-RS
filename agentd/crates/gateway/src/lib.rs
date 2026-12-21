@@ -1077,24 +1077,24 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
                         }
                         continue;
                     }
-                    let req_auth = conn_auth.clone().map(RequestAuth::Session);
-                    let ws_root = match caller_workspace_dir(&state_for_ws, req_auth.as_ref()).await
-                    {
-                        Ok(w) => w,
-                        Err(e) => {
-                            if let Ok(err_json) = serde_json::to_string(&Event::Error {
-                                session: Some(SessionId(session_id)),
-                                message: e,
-                            }) {
-                                let _ = prio_tx.send(err_json).await;
-                            }
-                            continue;
-                        }
-                    };
                     let images = if images.is_empty() {
                         vec![]
                     } else {
-                        prepare_user_images_at(&ws_root, &images).await
+                        let req_auth = conn_auth.clone().map(RequestAuth::Session);
+                        let is_guest = conn_auth.as_ref().is_some_and(|a| !a.role.is_privileged());
+                        match caller_workspace_dir(&state_for_ws, req_auth.as_ref()).await {
+                            Ok(w) => prepare_user_images_at(Some(&w), &images).await,
+                            Err(e) if is_guest => {
+                                if let Ok(err_json) = serde_json::to_string(&Event::Error {
+                                    session: Some(SessionId(session_id)),
+                                    message: e,
+                                }) {
+                                    let _ = prio_tx.send(err_json).await;
+                                }
+                                continue;
+                            }
+                            Err(_) => prepare_user_images_at(None, &images).await,
+                        }
                     };
                     bus.emit(Event::UserPrompt {
                         session: SessionId(session_id),
@@ -2934,13 +2934,17 @@ fn resolve_move_target_at(
 const MAX_PROMPT_IMAGES: usize = 16;
 
 async fn prepare_user_images_at(
-    ws: &std::path::Path,
+    ws: Option<&std::path::Path>,
     raw: &[serde_json::Value],
 ) -> Vec<apexos_core::ImageSource> {
     let mut out = Vec::new();
     for item in raw.iter().take(MAX_PROMPT_IMAGES) {
         let prepared = if let Some(p) = item.get("path").and_then(|v| v.as_str()) {
-            match (workspace_beneath_at(ws), workspace_rel_at(ws, p)) {
+            let Some(ws_dir) = ws else {
+                eprintln!("[vision] user image path rejected: workspace unavailable");
+                continue;
+            };
+            match (workspace_beneath_at(ws_dir), workspace_rel_at(ws_dir, p)) {
                 (Ok(root), Ok(rel)) => match root.read(&rel) {
                     Ok(bytes) => {
                         tokio::task::spawn_blocking(move || {
@@ -2984,10 +2988,8 @@ async fn prepare_user_images_at(
 
 #[cfg(test)]
 async fn prepare_user_images(raw: &[serde_json::Value]) -> Vec<apexos_core::ImageSource> {
-    let Ok(ws) = workspace_dir() else {
-        return Vec::new();
-    };
-    prepare_user_images_at(&ws, raw).await
+    let ws = workspace_dir().ok();
+    prepare_user_images_at(ws.as_deref(), raw).await
 }
 
 async fn session_image_handler(
@@ -3003,8 +3005,11 @@ async fn session_image_handler(
         return Json(serde_json::json!({ "ok": false, "error": e }));
     }
     let ws = match caller_workspace_dir(&state, Some(&auth)).await {
-        Ok(w) => w,
-        Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
+        Ok(w) => Some(w),
+        Err(e) if !auth.is_privileged() => {
+            return Json(serde_json::json!({ "ok": false, "error": e }));
+        }
+        Err(_) => None,
     };
     let text = body["text"].as_str().unwrap_or("").to_string();
     let raw: Vec<serde_json::Value> = if let Some(arr) = body["images"].as_array() {
@@ -3014,7 +3019,7 @@ async fn session_image_handler(
     } else {
         vec![]
     };
-    let images = prepare_user_images_at(&ws, &raw).await;
+    let images = prepare_user_images_at(ws.as_deref(), &raw).await;
     if images.is_empty() {
         return Json(
             serde_json::json!({ "ok": false, "error": "no usable image (need path|b64)" }),
