@@ -30,8 +30,26 @@ members = [
     # ── System tool plugins ───────────────────────────────────────────────────
     "tools/crates/apexos-tools",
     "tools/crates/apex-sensor-bridge",
-    # ── Native UI ─────────────────────────────────────────────────────────────
+    # ── Native UI (optional D8 boundary — excluded from default-members) ─────
     "ui-slint",
+]
+default-members = [
+    "apexos-protocol",
+    "apexos-mesh-proto",
+    "tools/crates/apexos-mesh-bridge",
+    "apexos-confine",
+    "agentd/crates/core",
+    "agentd/crates/gateway",
+    "agentd/crates/plugins",
+    "agentd/crates/agent",
+    "agentd/crates/store",
+    "agentd/crates/agentd",
+    "cerebro/crates/cerebro",
+    "cerebro/crates/cerebro-mcp",
+    "cerebro/crates/cerebro-api",
+    "cerebro/crates/cerebro-cli",
+    "tools/crates/apexos-tools",
+    "tools/crates/apex-sensor-bridge",
 ]
 # apex-tts (Kokoro TTS) + apex-stt (Whisper STT) are their OWN workspaces — apex-tts
 # pins a different `ort` rc than cerebro's fastembed (must resolve independently), and

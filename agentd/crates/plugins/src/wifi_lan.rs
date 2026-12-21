@@ -244,8 +244,14 @@ mod tests {
     #[test]
     fn mesh_bridge_unit_keeps_the_uart() {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let unit = std::fs::read_to_string(root.join("deploy/apexos-mesh-bridge.service"))
+        let raw = std::fs::read_to_string(root.join("deploy/apexos-mesh-bridge.service"))
             .expect("apexos-mesh-bridge.service");
+        let unit: String = raw
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(unit.contains("User=agentd"));
         assert!(unit.contains("SupplementaryGroups=dialout"));
         assert!(

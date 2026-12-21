@@ -4283,6 +4283,7 @@ impl TurnGate {
         self.retired.insert(session);
     }
 
+    #[allow(dead_code)]
     fn is_busy(&self, session: SessionId) -> bool {
         self.busy.contains(&session)
     }

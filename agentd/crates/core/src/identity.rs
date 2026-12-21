@@ -297,9 +297,10 @@ impl Identities {
                 } else {
                     eprintln!("[identity] {e}; persist blocked (will not seed-overwrite)");
                 }
-                let mut ids = Self::default();
-                ids.persist_blocked = true;
-                ids
+                Self {
+                    persist_blocked: true,
+                    ..Self::default()
+                }
             }
         }
     }

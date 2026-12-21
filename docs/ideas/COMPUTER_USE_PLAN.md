@@ -14,7 +14,7 @@ Every interface wraps the same `ComputerEngine` and `schemars` v1 tool schemas:
 1. **MCP (`--mcp` stdio & `--mcp-unix PATH` `AF_UNIX`)**: Primary integration surface for `agentd` (supporting both `APEXOS_TOOLS_SPAWN=stdio` dev mode and privilege-separated `AF_UNIX` production mode) and external MCP clients.
 2. **CLI (`apex-computer SUBCOMMAND`)**: Direct shell invocation, scripting, and sub-agent execution (routing over the local daemon socket when active to avoid virtual-device teardown races).
 3. **ACP (`--acp`)**: Agent Client Protocol v1 proxy using `agent-client-protocol` (`3.6`), injecting `apex-computer` MCP capabilities into any ACP session (`NewSessionRequest` / `agent-client-protocol-rmcp`) and letting permission prompts flow natively to the ACP client UI.
-4. **HTTP / WebSocket (`--serve 127.0.0.1:8788`)**: Loopback-default Axum REST + binary WebSocket frame/input stream for PWA live preview and authenticated multi-node mesh desktop control.
+4. **HTTP / WebSocket (`--serve 127.0.0.1:8790`)**: Loopback-default Axum REST + binary WebSocket frame/input stream for PWA live preview and authenticated multi-node mesh desktop control (uses `:8790` per `docs/CHARTER.md` `D17` so it never collides with `callosum` on `:8788` or `ui-slint` snapshot on `:8789`).
 
 ---
 
@@ -136,10 +136,11 @@ Backend probing runs in deterministic priority order per capability without manu
 Register the MCP plugin in `config/plugins.toml` (supporting stdio in dev and `AF_UNIX` where configured):
 
 ```toml
-[plugins.computer]
-command = "/usr/local/bin/apex-computer"
+[[plugin]]
+id = "computer"
+cmd = "/usr/local/bin/apex-computer"
 args = ["--mcp"]
-enabled = true
+restart = "on-failure"
 ```
 
 Add default rules to `config/policy.toml` so `install.sh`'s `sync_policy_rules` additively syncs them onto live nodes and `agentd` hot-reloads + journals actions into `Cerebro` episodes:
@@ -152,7 +153,7 @@ Add default rules to `config/policy.toml` so `install.sh`'s `sync_policy_rules` 
 - **Conductor Compatibility**: Works standalone (`apex-computer --acp -- <agent-cmd>`) or inside an `agent-client-protocol-conductor` proxy chain.
 
 ### 5.3 HTTP / WebSocket Surface (`--serve`)
-- Binds `127.0.0.1:8788` by default. Non-loopback binds (`0.0.0.0` or mesh IPs) refuse to start unless `--auth-token-file` / `APEX_COMPUTER_TOKEN` or ApexOS mesh peer verification is configured.
+- Binds `127.0.0.1:8790` by default (avoiding `:8788` `callosum` and `:8789` `ui-slint`). Non-loopback binds (`0.0.0.0` or mesh IPs) refuse to start unless `--auth-token-file` / `APEX_COMPUTER_TOKEN` or ApexOS mesh peer verification is configured.
 - `POST /api/v1/tool/{tool_name}` executes any unified tool schema.
 - `GET /ws/stream` streams binary WebP/JPEG frames (throttled to configurable `1..15` FPS on change detection) and accepts JSON input events for PWA remote preview.
 

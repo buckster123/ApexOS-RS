@@ -1,11 +1,16 @@
 # Dual-checkout: use real ApexOS-Enterprise PolicyShim instead of the in-tree
-# public shim. Copy to `.cargo/config.toml` ONLY when the sibling tree exists:
+# public shim. Copy to `.cargo/config.toml` ONLY when the sibling tree exists
+# AND its vendored `core/{apexos-confine,apexos-protocol}` match `ApexOS-RS`:
 #
 #   cp .cargo/config.enterprise.toml.example .cargo/config.toml
 #   cargo build -p agentd --features enterprise
 #
-# A missing path here fails ALL cargo invocations (feature on or off). Keep
-# `.cargo/config.toml` gitignored on public clones without EE.
+# NOTE (2026-12-21): If `../ApexOS-Enterprise` vendors its own `core/apexos-confine`,
+# an unaligned `paths` override introduces two `apexos-confine v0.1.0` packages and
+# breaks all workspace Cargo commands (even with `--features enterprise` off).
+# Park `.cargo/config.toml` (e.g. `.cargo/config.toml.ee-parked`) during OSS work.
+# A missing path here also fails ALL cargo invocations. Keep `.cargo/config.toml*`
+# gitignored on public clones without EE.
 #
 # Layout expected:
 #   ~/Projects/ApexOS-RS

@@ -1,6 +1,6 @@
 //! Finding 2: owner-claim login + role-split REST.
 use apexos_core::{Bus, Event, SessionId, SystemState};
-static IDENTITIES_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static IDENTITIES_ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 use apexos_gateway::{router, GatewayState};
 use apexos_plugins::VastState;
 use std::collections::HashMap;
@@ -132,7 +132,7 @@ async fn unclaimed_login_is_refused_even_on_loopback() {
 
 #[tokio::test]
 async fn setup_then_owner_login_gets_privileged_run() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp_ids = std::env::temp_dir().join(format!("apex-ids-{}", std::process::id()));
     let id_path = tmp_ids.join("identities.toml");
     let _ = std::fs::create_dir_all(&tmp_ids);
@@ -184,7 +184,7 @@ async fn setup_then_owner_login_gets_privileged_run() {
 
 #[tokio::test]
 async fn guest_session_cannot_hit_run() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp_ids = std::env::temp_dir().join(format!("apex-ids-g-{}", std::process::id()));
     let id_path = tmp_ids.join("identities.toml");
     let _ = std::fs::create_dir_all(&tmp_ids);
@@ -243,7 +243,7 @@ async fn guest_session_cannot_hit_run() {
 
 #[tokio::test]
 async fn create_user_refuses_when_persist_blocked() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp_ids = std::env::temp_dir().join(format!("apex-ids-blk-{}", std::process::id()));
     let id_path = tmp_ids.join("identities.toml");
     let _ = std::fs::create_dir_all(&tmp_ids);
@@ -269,7 +269,7 @@ async fn create_user_refuses_when_persist_blocked() {
 
 #[tokio::test]
 async fn policy_mode_persists_before_ok() {
-    let _g = IDENTITIES_ENV.lock().unwrap();
+    let _g = IDENTITIES_ENV.lock().await;
     let tmp = std::env::temp_dir().join(format!(
         "apex-pol-{}-{}",
         std::process::id(),

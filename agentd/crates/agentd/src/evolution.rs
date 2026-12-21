@@ -165,6 +165,7 @@ pub fn parse_rollback_record_from_text(text: &str) -> Option<RollbackRecord> {
 /// memory nodes. The marker lives inside each node's `content` string, NOT in the
 /// rendered array text (where the undo JSON is escaped-within-JSON and never parses
 /// — the bug behind the chronic "loaded 0 rollback snapshot(s)").
+#[allow(dead_code)]
 pub fn parse_undo_from_episode_memories(mems_text: &str) -> Option<EvolutionProposal> {
     parse_rollback_from_episode_memories(mems_text).map(|r| r.undo)
 }

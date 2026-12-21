@@ -66,7 +66,7 @@ pub fn is_dense_artifact(content: &str) -> bool {
     }
     ARTIFACT_HEADS
         .iter()
-        .any(|h| first.starts_with(&format!("({h} ")) || first == &format!("({h}"))
+        .any(|h| first.starts_with(&format!("({h} ")) || first == format!("({h}"))
 }
 
 const ARTIFACT_HEADS: [&str; 5] = ["soul", "procedure", "evolution", "skill", "engine"];
@@ -170,7 +170,7 @@ pub fn lint(content: &str) -> Vec<Finding> {
                     '(' => {
                         // Attached to a symbol tail = arg group (part of the op
                         // atom, no depth); whitespace-preceded = headed form.
-                        let attached = prev.map_or(false, |p| p.is_alphanumeric() || p == '_' || p == '-');
+                        let attached = prev.is_some_and(|p| p.is_alphanumeric() || p == '_' || p == '-');
                         stack.push(!attached);
                         if !attached {
                             depth += 1;
@@ -357,9 +357,9 @@ fn has_clock_outside_cadence(s: &str) -> bool {
                         let j = if i + 1 < t.len() && t[i + 1].is_ascii_digit() { i + 2 } else { i + 1 };
                         j + 2 < t.len() + 1
                             && t.get(j) == Some(&':')
-                            && t.get(j + 1).map_or(false, |c| c.is_ascii_digit())
-                            && t.get(j + 2).map_or(false, |c| c.is_ascii_digit())
-                            && t.get(j + 3).map_or(true, |c| !c.is_ascii_digit())
+                            && t.get(j + 1).is_some_and(|c| c.is_ascii_digit())
+                            && t.get(j + 2).is_some_and(|c| c.is_ascii_digit())
+                            && t.get(j + 3).is_none_or(|c| !c.is_ascii_digit())
                     }
             })
         })
@@ -464,7 +464,7 @@ mod tests {
         assert!(f.iter().filter(|x| x.error).count() == 0);
         // Acronyms are spelling, not emphasis.
         let f2 = lint("(soul X (rite go [x] GPIO · LUFS · JSONL → !save))");
-        assert!(f2.iter().all(|x| x.error == false && !x.msg.contains("GPIO")) || f2.is_empty());
+        assert!(f2.iter().all(|x| !x.error && !x.msg.contains("GPIO")) || f2.is_empty());
     }
 
     #[test]

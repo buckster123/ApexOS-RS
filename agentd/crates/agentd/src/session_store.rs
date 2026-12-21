@@ -273,8 +273,8 @@ mod tests {
     #[test]
     fn gzip_idle_skips_loaded_and_root() {
         let store = tmp_store("gz");
-        let root = SessionId(0);
-        let idle = SessionId(4);
+        let _root = SessionId(0);
+        let _idle = SessionId(4);
         // sync write via std so mtime is in the past after we sleep? use gzip_idle with 0 ttl = no-op
         std::fs::write(store.sessions_dir.join("0.jsonl"), "{}\n").unwrap();
         std::fs::write(store.sessions_dir.join("4.jsonl"), "{}\n").unwrap();

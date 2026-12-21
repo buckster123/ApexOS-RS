@@ -85,7 +85,7 @@ fn extra_inherit(plugin_id: &str) -> &'static [&'static str] {
 }
 
 pub fn is_never_key(key: &str) -> bool {
-    NEVER.iter().any(|k| *k == key)
+    NEVER.contains(&key)
 }
 
 /// Build the child environment. `parent` is `std::env::var` in production

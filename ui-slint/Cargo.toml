@@ -2,6 +2,11 @@
 name = "ui-slint"
 version = "0.1.0"
 edition = "2021"
+# D8 License Boundary (docs/CHARTER.md): ui-slint's own Rust/Slint source is
+# Apache-2.0, while linking the `slint` runtime makes compiled `apexos-rs-ui`
+# binaries subject to Slint's GPLv3 / Royalty-Free Desktop / commercial terms.
+# Excluded from workspace `default-members` so headless builds remain pure Apache-2.0.
+license.workspace = true
 description = "ApexOS-RS native UI — Slint frontend over agentd WebSocket"
 
 [dependencies]

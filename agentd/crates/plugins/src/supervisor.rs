@@ -2634,7 +2634,7 @@ fn should_restart(policy: &RestartPolicy, exited_success: bool) -> bool {
 }
 
 async fn handle_session_search(
-    dir: &PathBuf,
+    dir: &std::path::Path,
     index: Option<&apexos_core::SessionIndex>,
     caller: u64,
     caller_is_node: bool,
@@ -2929,9 +2929,7 @@ async fn mesh_file_send(node: Option<&str>, agent_id: &str, path: &str, dest: Op
     };
     let lanes = apexos_core::mesh_lanes::route(apexos_mesh_proto::MeshClass::Bulk, n).await;
     let try_http = !apexos_core::mesh_lanes::installed()
-        || lanes
-            .iter()
-            .any(|l| *l == apexos_core::mesh_router::TransportId::WifiLan);
+        || lanes.contains(&apexos_core::mesh_router::TransportId::WifiLan);
 
     let queue = |why: String| {
         let log_dir = crate::courier::log_dir_env();

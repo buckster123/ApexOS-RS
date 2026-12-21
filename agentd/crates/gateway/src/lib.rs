@@ -4611,11 +4611,18 @@ async fn mesh_gossip_handler(
             "note": "routed by class; radio delivery happens when the peer is on the air",
         })).into_response();
     }
-    let radio_down = outcome.failed.iter().any(|(id, e)| {
-        *id == apexos_core::mesh_router::TransportId::BleGossip
-            && matches!(e, SendError::Unavailable)
-    });
-    if radio_down && outcome.sent.is_empty() {
+    let radio_down = state.mesh_link.connected() == 0
+        || outcome.failed.iter().any(|(id, e)| {
+            *id == apexos_core::mesh_router::TransportId::BleGossip
+                && matches!(e, SendError::Unavailable)
+        });
+    if radio_down
+        && outcome.sent.is_empty()
+        && outcome
+            .failed
+            .iter()
+            .all(|(_, e)| matches!(e, SendError::Unavailable))
+    {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
             "error": "no radio lane — is apexos-mesh-bridge running?",
         }))).into_response();

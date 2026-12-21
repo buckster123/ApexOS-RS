@@ -4516,6 +4516,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn inline_bounds_are_hard() {
         assert!(INLINE_MAX_TASKS <= 4);
         assert!(INLINE_DEADLINE_CEIL_S <= 240);
@@ -4955,7 +4956,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mid = 3u64;
         let tree_dir = dir.join(mid.to_string());
-        let mut mk_bound = |addr: &str, node: &str, wid: u64| {
+        let mk_bound = |addr: &str, node: &str, wid: u64| {
             let mut c = cell(addr, "open", None);
             c.node = Some(node.into());
             c.worker = Some(wid);

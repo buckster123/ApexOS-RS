@@ -304,6 +304,7 @@ pub fn decode_replay_slot(bytes: &[u8]) -> Option<(u16, ReplayWindow)> {
 ///
 /// `Ok(None)` is first boot (no record). `Err` is a torn/unreadable store
 /// and **must not** be treated as zero (SA-1).
+#[allow(clippy::result_unit_err)]
 pub fn reserve_from_stored(
     stored: Result<Option<u64>, ()>,
     step: u64,

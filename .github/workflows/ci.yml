@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt · clippy · no_std · test · drills
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libgbm-dev libegl-dev \
+            libudev-dev libinput-dev libxkbcommon-dev libwayland-dev jq
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check no_std + alloc protocol gates (ApexOS-RV & ApexNET contracts)
+        run: |
+          cargo test -p apexos-protocol --no-default-features --features alloc --locked
+          cargo test -p apexos-mesh-proto --no-default-features --features alloc --locked
+
+      - name: Check Enterprise public-shim feature gate
+        run: cargo check -p agentd --features enterprise --locked
+
+      - name: Lint workspace (zero warnings)
+        run: |
+          cargo clippy --workspace \
+            --exclude cerebro --exclude cerebro-mcp --exclude cerebro-api --exclude cerebro-cli \
+            --all-targets --locked -- -D warnings
+
+      - name: Run workspace test suite
+        run: |
+          cargo test --workspace \
+            --exclude cerebro --exclude cerebro-mcp --exclude cerebro-api --exclude cerebro-cli \
+            --exclude ui-slint --locked
+          cargo test -p ui-slint --locked
+
+      - name: Validate shell scripts & run self-update + USB confinement drills
+        run: |
+          bash -n install.sh scripts/backup-apexos.sh deploy/*.sh deploy/usb/*
+          bash deploy/apexos-self-update-drill.sh
+          bash deploy/usb/usb-confine-drill.sh

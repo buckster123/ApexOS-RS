@@ -10034,7 +10034,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .timeout(std::time::Duration::from_secs(8))
                 .send().await
                 .ok()
-                .and_then(|r| if r.status().is_success() { Some(r) } else { None });
+                .filter(|r| r.status().is_success());
             let saved_name = match created {
                 Some(r) => r.json::<Value>().await.ok()
                     .and_then(|v| v["name"].as_str().map(|s| s.to_string())),

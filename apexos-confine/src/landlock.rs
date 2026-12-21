@@ -179,15 +179,14 @@ fn ensure_notifications_file() -> Option<PathBuf> {
     if path.is_file() {
         return Some(path);
     }
-    if path.parent().map(|p| p.is_dir()).unwrap_or(false) {
-        if std::fs::OpenOptions::new()
+    if path.parent().is_some_and(|p| p.is_dir())
+        && std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .is_ok()
-        {
-            return Some(path);
-        }
+    {
+        return Some(path);
     }
     None
 }

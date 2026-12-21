@@ -438,18 +438,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("radio_inbox.jsonl");
-        assert_eq!(
-            persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap(),
-            true
-        );
-        assert_eq!(
-            persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap(),
-            false
-        );
-        assert_eq!(
-            persist_radio_inbox(&path, 1001, 8, "A2A", "next").unwrap(),
-            true
-        );
+        assert!(persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap());
+        assert!(!persist_radio_inbox(&path, 1001, 7, "A2A", "hi").unwrap());
+        assert!(persist_radio_inbox(&path, 1001, 8, "A2A", "next").unwrap());
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
