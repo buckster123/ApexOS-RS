@@ -1689,13 +1689,23 @@ if ! $NO_IMAGINARIUM; then
 
   if imaginarium_provision; then
     IMAGINARIUM_INSTALLED=true
-    # ACTIVE when the operator has configured at least one upstream key (xAI or
-    # Google Gemini) — a keyless `imaginarium serve` cannot call upstream APIs.
-    if [[ -n "$(_envval "$IMAG_ENV" XAI_API_KEY)" || -n "$(_envval "$IMAG_ENV" GEMINI_API_KEY)" ]]; then
+    for _ig in video render; do
+      getent group "$_ig" &>/dev/null && usermod -aG "$_ig" imaginarium 2>/dev/null || true
+    done
+    # ACTIVE when any upstream provider key is configured OR imaginarium.service
+    # was already enabled/running on this node (Audio/Visual Forge, Blender & SVG
+    # craft run 100% locally without cloud keys, and an active :8791 daemon must
+    # restart onto the newly compiled binary so new MCP routes don't 404).
+    if [[ -n "$(_envval "$IMAG_ENV" XAI_API_KEY)" \
+       || -n "$(_envval "$IMAG_ENV" GEMINI_API_KEY)" \
+       || -n "$(_envval "$IMAG_ENV" GOOGLE_API_KEY)" \
+       || -n "$(_envval "$IMAG_ENV" FAL_KEY)" \
+       || -n "$(_envval "$IMAG_ENV" OPENAI_API_KEY)" ]] \
+       || systemctl is-active --quiet imaginarium 2>/dev/null \
+       || systemctl is-enabled --quiet imaginarium 2>/dev/null; then
       IMAGINARIUM_ACTIVE=true
     else
-      warn "No XAI_API_KEY or GEMINI_API_KEY in $IMAG_ENV yet — imaginarium installed but not started."
-      info "Add a key there, then re-run apexos-update to activate the node + agent tools."
+      warn "No provider key in $IMAG_ENV yet — imaginarium installed (enable imaginarium.service for local Forge/craft, or add a key and re-run apexos-update)."
     fi
   else
     warn "Imaginarium not installed — node runs without image/video gen; apexos-update retries"
