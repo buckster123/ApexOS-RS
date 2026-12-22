@@ -33,6 +33,7 @@
 ### 4. Desktop Media & Studio Ergonomics (`docs/imagine-studio.md`)
 - **Client-Side Desktop Audio & General Workspace Media Player:** Play `/api/sonus/stream` and workspace `.mp4`/`.wav` assets client-side inside `ui-slint` on desktop nodes (matching browser TTS and bypassing system-user PipeWire isolation), and rename the native `"Imagine"` app surface to `"Imaginarium"`.
 - **Follow-Along Studio Reveal & `imagine_save`:** Optional latch-aware auto-reveal when the agent kicks off media jobs, plus a workspace-pull helper for daemon-owned Imaginarium library assets.
+- **System-Wide Headless Blender Provisioning for `imaginarium.service`:** `imaginarium_craft_blender` already wraps Blender natively (no extra Blender MCP needed), but `imaginarium.service` runs with `ProtectHome=yes` as `User=imaginarium`, so user-installed `~/.../blender` binaries are invisible to `:8791`. Add an optional `--blender` / `/opt/blender` -> `/usr/local/bin/blender` symlink check in `install.sh` so sandboxed `imaginarium.service` discovers Blender out of the box on GPU/workstation nodes.
 
 ### 5. Occipital Knowledge Hub — Periodic Digests & Freshness (`../Occipital-RS`)
 - **Topic Digests & Stale-Entry Refresh:** Periodic *"what did I read about X"* digest synthesis (mirroring nightly dream digests) and content-hash staleness re-fetch/re-distill passes.
