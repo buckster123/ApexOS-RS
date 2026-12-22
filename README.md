@@ -4,324 +4,227 @@
 
 # ApexOS-RS
 
-### An AI agent that *lives on the hardware in your drawer* — remembers, evolves, and rewrites its own code.
+### A pure-Rust agentic operating system that *lives on the hardware in your drawer* — remembers, dreams, gossips over radio, and safely rewrites its own binary.
 
-*A pure-Rust stack. No Chromium. No Electron. No cloud required.*
-*Pi Zero to DGX. Persistent memory, a face, a voice, senses, a colony — and a daemon that can safely recompile and reincarnate itself.*
+*No Chromium. No Electron. No cloud lock-in.*  
+*512 MB Pi Zero 2W (`Nano`) → Pi 5 KMS/DRM Kiosk → Multi-GPU Workstation (`Pro` / `Titan`).*
 
-[![status](https://img.shields.io/badge/status-alive_on_hardware-22c55e?style=for-the-badge)]()
-[![release](https://img.shields.io/badge/release-v0.1.0--beta-f59e0b?style=for-the-badge)]()
-[![rust](https://img.shields.io/badge/100%25-Rust-orange?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
-[![ui](https://img.shields.io/badge/UI-Slint_·_KMS%2FDRM-8b5cf6?style=for-the-badge)](https://slint.dev/)
-[![self--updating](https://img.shields.io/badge/self--updating-binary_+_rollback-e11d48?style=for-the-badge)]()
-[![license](https://img.shields.io/badge/license-Apache--2.0-0891b2?style=for-the-badge)](#license)
+[![Observatory Showcase](https://img.shields.io/badge/observatory-live_interactive_showcase-10b981?style=for-the-badge)](https://buckster123.github.io/ApexOS-RS/)
+[![CI](https://img.shields.io/github/actions/workflow/status/buckster123/ApexOS-RS/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/buckster123/ApexOS-RS/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/100%25-Rust-ea580c?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Cortex](https://img.shields.io/badge/cortex-CerebroCortex--RS_·_JEPA_+_L5-2563eb?style=for-the-badge)](https://github.com/buckster123/CerebroCortex-RS)
+[![UI](https://img.shields.io/badge/UI-Headless_PWA_+_Slint_KMS%2FDRM-8b5cf6?style=for-the-badge)](https://slint.dev/)
+[![License](https://img.shields.io/badge/core_license-Apache--2.0-0891b2?style=for-the-badge)](#license--slint-boundary-d8)
 
 </div>
 
 > [!NOTE]
-> **What if your AI assistant wasn't a chat window to someone else's datacenter — but a *resident* of a $150 computer you own?** One that keeps its own memories across reboots, has a face on a little screen, listens and talks back with a fully-local voice, reads its sensors, shares what it learns with the other nodes in your house — **they consolidate memories together in their sleep** — edits its own personality, and, when it has a better idea for how it should work, **rebuilds and swaps its own binary, with an automatic safety net if the new version misbehaves.** That's ApexOS-RS.
+> **What if your AI wasn't a stateless tab in someone else's cloud — but a persistent resident of hardware you own?**  
+> An agent whose competence and identity live *outside* the model weights (`soul.md`, policy, and an out-of-process biological memory graph), wrapped in a deterministic Rust safety shell (`openat2`, Landlock, privilege-separated tool workers). It streams native Google Gemini `v1beta`, local `ApexRouter` (`:8888`), Anthropic, OpenRouter, xAI, or Ollama; consolidates episodes and trains Micro-JEPA predictors in its sleep; fans out recursive **Fabrica Mandalas** across LAN peers; gossips over **ESP32-S3 BLE radio** and encrypted **USB courier sticks** when the internet dies; and rebuilds + hot-swaps its own daemon binary behind a root rollback watchdog.
+
+👉 **[Explore the Live Colony & Mandala Observatory (`buckster123.github.io/ApexOS-RS`)](https://buckster123.github.io/ApexOS-RS/)**
 
 ---
 
-## 🧠 What is this?
+## 🧠 Architecture at a Glance
 
-ApexOS-RS is a **self-contained AI agent operating system** — the agent daemon, a cognitive memory system, system/sensor/vision tools, and a native GPU-rendered UI, all in **one pure-Rust Cargo workspace**. `cargo build --release --workspace`, one `install.sh`, and a spare board becomes a persistent, embodied, self-improving agent.
-
-It's the pure-Rust distro of [ApexOS](https://github.com/buckster123/ApexOS): where the original runs a Chromium kiosk, ApexOS-RS renders natively to KMS/DRM in a single ~47 MB binary that boots to UI in ~200 ms. But the headline isn't the diet — it's what the agent can *do* when it lives entirely on local hardware.
+Competence and identity live outside the model weights. You can hot-swap the inference substrate mid-conversation (`POST /api/backend` — Gemini 3.1 Pro $\leftrightarrow$ local `ApexRouter` `:8888` $\leftrightarrow$ Claude $\leftrightarrow$ local Ollama) and the agent stays the *same being* with an honest substrate-change notice, byte-stable token-0 prompt prefix caching, and unbroken memory.
 
 ```mermaid
-flowchart LR
-    you([🧑 You]) <--> agentd
-    subgraph node["🖥️ One spare board — fully offline-capable"]
-        agentd["🤖 agentd<br/>the agent daemon"]
-        cerebro["🧠 Cerebro<br/>persistent memory"]
-        tools["🛠️ tools<br/>system · vision · voice · GPIO"]
-        ui["😊 native UI + face<br/>Slint · KMS/DRM"]
-        agentd <--> cerebro
-        agentd <--> tools
-        agentd <--> ui
+flowchart TB
+    human(["🧑 Human — Headless PWA (:8787) · Phone · Native Slint KMS/DRM"])
+    llm(["⚡ Substrates — Native Gemini v1beta · ApexRouter (:8888) · Anthropic · OpenRouter · xAI · Ollama"])
+
+    subgraph node["🖥️ One ApexOS-RS Node — Deterministic Rust Safety Shell"]
+        agentd["🤖 agentd (:8787)<br/>TurnEngine · PolicyEngine · Fabrica Mandalas · Evolution · Self-Update"]
+        confine["🛡️ apexos-confine + 3-Class Workers<br/>openat2(RESOLVE_BENEATH) · Landlock · SO_PEERCRED<br/>fs (no WAN, no /dev) · net · dev"]
+        cerebro["🧠 CerebroCortex-RS (:8765 Lucida + MCP)<br/>ACT-R + FSRS · 2-Hop Spread · Micro-JEPA · Layer-5 · 8-Phase Dream"]
+        senses["👁️ Embodiment<br/>Kokoro-82M TTS (:8770) · Whisper STT (:8771)<br/>BME688 + MLX90640 Sensors · V4L2/CSI Camera · GPIO"]
+        radio["📡 ApexNET Link<br/>apexos-mesh-bridge ↔ ESP32-S3 Brainstem (raw HCI BLE)<br/>+ Tier-4 APEX-* USB Courier Sticks"]
+
+        agentd <--> confine
+        agentd <-->|stdio MCP · system-stamped agent_id| cerebro
+        agentd <--> senses
+        agentd <--> radio
     end
-    agentd <-..->|mesh / a2a| other([🌐 other nodes<br/>+ GPU inference])
-    style node fill:#0b1020,stroke:#8b5cf6,color:#e5e7eb
+
+    human <-->|"Typed ClientEvent WS + Ticketed REST"| agentd
+    agentd <-->|"Sorted-tool prefix cache + SSE"| llm
+    radio <-..->|"ChaCha20-Poly1305 AEAD · mDNS / BLE / USB"| colony(["🌐 Peer Colony Nodes & GPU Inference"])
+    style node fill:#0b1020,stroke:#38bdf8,color:#e5e7eb
 ```
 
 ---
 
-## ✨ What makes it different
+## ✨ Six Pillars That Make ApexOS-RS Different
 
-|  |  |
-|--|--|
-| 🪶 **Tiny & native** | One self-contained **~47 MB** UI binary. No browser, no Node, no Wayland compositor. Boots to UI in ~200 ms, **~115 MB RSS** on a Pi 5 — the whole stack (daemon + memory cortex + tools + UI) idles under 1.5 GB with semantic embeddings loaded. |
-| 🧠 **It remembers** | **Cerebro** — a cognitive memory cortex (FTS5 + optional semantic embeddings) that survives reboots. The agent wakes up *oriented*: where it left off, its skills, its intentions. It even **consolidates memory nightly** while idle, no prompting. |
-| 🧬 **It evolves** | The agent proposes and applies changes to **its own identity (`soul.md`), its policy, and its plugins** at runtime — every change reversible. Skills grow in memory under selection pressure. It can even **request new hardware** when it wants a capability it lacks. |
-| 🔄 **It rewrites itself** | The frontier piece: the daemon can **rebuild and hot-swap its own binary** from a committed git ref — gated by *review → isolated `--locked` build* — while a privileged watchdog health-checks the new process and **automatically rolls back to the last good binary** if it doesn't come up healthy. Proven on real hardware. *(See ↓ [The self-update loop](#-the-self-update-loop).)* |
-| 🤖 **It has a body** | An expressive **GPU-rendered face** (12 emotions, gaze, blinks), reads **air-quality + thermal sensors**, **sees** through a camera, and drives **GPIO**. Embodiment scales with the hardware actually present. |
-| 🗣️ **It has a voice** | **Fully local speech**: Kokoro-82M neural TTS + Whisper STT, on-device — cloud voices (ElevenLabs/OpenAI) optional, `espeak` as the always-works fallback. Wake-word on the kiosk, push-to-talk everywhere else. |
-| 🌐 **It's a colony** | Nodes discover each other (mDNS), pair with one-time codes, message agent-to-agent, relay files, spawn sub-agents cross-node, **federate memories** — and **exchange what they learned in their sleep** (the nightly dream digest, provenance-stamped). A GPU box joins and serves big models to the whole cluster, no restart needed. |
-| 📱 **It's reachable** | An installable **PWA / browser UI** for headless nodes and phones: profile login (one-tap or PIN), streaming chat, tool approvals, a file browser, voice. Label a USB stick `APEX-*` and it becomes a **portable agent workspace**. |
-| 🔒 **It's yours** | Runs **fully offline** with a local model (Ollama) or against an API — your call. Memories, soul, and data stay on *your* device. No telemetry. |
+| Pillar | How It Works on Real Hardware |
+| :--- | :--- |
+| 🛡️ **Deterministic Rust Safety Shell (`D1`–`D3`)** | Inbound `/ws` deserializes **only** the restricted `ClientEvent` enum (with `Origin == Host` CSWSH protection and 53-bit CSPRNG approval nonces) — internal `ToolRequested`/`UserApproval` variants are structurally unreachable from the wire. Filesystem IO enforces kernel `openat2(RESOLVE_BENEATH \| RESOLVE_NO_SYMLINKS)` (`apexos-confine::Beneath`). Tool execution splits across three unprivileged UNIX-socket systemd services (`apexos-tools` `fs` with `PrivateNetwork=yes` and no `/dev`, `apexos-net`, and `apexos-dev`) isolated in `0750 <worker>:agentd` socket directories with `SO_PEERCRED` caller verification, Landlock allowlists, `.git` hook/filter-driver write blocks, and system-stamped `agent_id` + `__workspace`. |
+| ⚡ **Gemini-First Multi-Provider Brain (`S2d`)** | First-class native **Google Gemini `v1beta` SSE** provider (`gemini.rs`) supporting `thought` vs `TextDelta` separation, `gemini_v1:` cryptographic `thoughtSignature` round-tripping across parallel tool calls, `thinkingConfig`, inline multimodal vision, and automatic JSON-Schema sanitization — alongside first-class **`ApexRouter` (`127.0.0.1:8888`)**, **Anthropic**, **OpenRouter**, **xAI**, and **Ollama**. Tools are deterministically sorted across all providers for byte-stable token-0 KV/prefix caching, with unified token, cache-hit, and reasoning accounting (`GET /api/usage`). |
+| 🧠 **Unbundled `CerebroCortex-RS` Exo-Brain (`D4`, `D5`)** | Powered out-of-process by standalone sibling [**`CerebroCortex-RS`**](https://github.com/buckster123/CerebroCortex-RS) (`67` MCP tools + embedded **Lucida** 5-lens web observatory on `:8765`). Combines ACT-R base-level activation + FSRS forgetting curves, 2-hop spreading activation, **Micro-JEPA** latent predictive world models (`InfoNCE` surprise calibration), **Layer-5 pyramidal apical bursts** (BTSP + TD-RPE), and an **8-phase nightly Dream engine** that extracts procedures, crowns Wilson-LB `skill_champion`s, prunes stale spines, and exchanges provenance-stamped **nightly dream digests** with peer nodes. Compiles down to a ~23 MB FTS5-only binary (`--no-default-features`, `CEREBRO_EMBED_MODEL=""`) on 512 MB `Nano` boards. |
+| ⬡ **Fabrica Workers & Mandala Mode** | Autonomous goal driver (`goal_create`) + persistent, parkable **Fabrica** worker sessions (`[1<<62, 1<<63)`) that survive daemon restarts via `.jsonl` / `.jsonl.gz` hydration and atomic `worker_txn.json` commits. Scales to depth-$N$ recursive **Mandalas** (diamond rings, barrier gates, conservation measures, K-stall orbit detection escalating to multi-agent **Council** deliberation, and **W2/M2 cross-node mesh workers** where peers own execution state and return evidence pointers). |
+| 📡 **ApexNET 4-Tier Resilient Colony Mesh (`D7`)** | Designed to stay coherent when the internet and Wi-Fi router die. Class-based `apexos-core::mesh_router` routes `Critical` (multi-lane fan-out + bounded FIFO seen-cache), `Gossip`/`Digest` (cheapest `Up` lane), and `Bulk` across: **Tier 1** Wi-Fi/LAN mDNS (`_apexos._tcp`), **Tier 2a** connectionless raw-HCI **BLE Extended-Advertising Gossip** on an **ESP32-S3 Brainstem** (`firmware/brainstem` + PSK-free `apexos-mesh-bridge`, ChaCha20-Poly1305 AEAD, NOR-flash reserved nonce counters, durable host-accept ACKs), and **Tier 4** encrypted `APEX-*` **USB human-courier exo-workspaces** (`Beneath`-spooled `blake3` cargo). |
+| 🔄 **Self-Rewriting Binary + Root Watchdog** | Non-root `agentd` (`ProtectSystem=strict`) edits + commits Rust source, passes an independent LLM diff review + isolated `cargo test` & `--locked` release build (`apply_daemon_update`), and drops a SHA-256-attested request. A privileged root systemd watchdog (`deploy/apexos-self-update.sh`, state isolated in `0700 /var/lib/apexos-self-update`) backs up `agentd.prev`, swaps atomically, polls `health.json`, and **automatically rolls back** on boot failure or latent crash-loop (`apexos-rollback.sh` probation guard). |
 
 ---
 
-## 📸 Gallery
+## 📸 Hardware & Cockpit Gallery
 
 <div align="center">
 <table>
   <tr>
-    <td><img src="assets/screenshots/chat.png" width="420" alt="Agent chat with a live tool-approval card"></td>
-    <td><img src="assets/screenshots/face.png" width="420" alt="The GPU-rendered face in four emotions"></td>
+    <td><img src="assets/screenshots/chat.png" width="420" alt="Streaming chat with inline tool approval card"></td>
+    <td><img src="assets/screenshots/face.png" width="420" alt="Raymarched SDF OpenGL face in four emotive states"></td>
   </tr>
   <tr>
-    <td align="center"><b>Streaming chat + inline tool approvals</b><br><sub>(yes — that's the agent helping shoot its own beta screenshots)</sub></td>
-    <td align="center"><b>The raymarched GL face — 12 emotions, gaze, blush, speech</b></td>
+    <td align="center"><b>Streaming chat + nonce-bound inline tool approvals</b></td>
+    <td align="center"><b>Raymarched SDF GL face — 12 agent-driven emotions, gaze &amp; speech</b></td>
   </tr>
   <tr>
-    <td><img src="assets/screenshots/mesh.png" width="420" alt="Mesh view — node roster and agent-to-agent inbox"></td>
-    <td><img src="assets/screenshots/kiosk-sensors.png" width="420" alt="The Pi 5 kiosk — live sensor telemetry, personas, Sonus, sketchpad"></td>
+    <td><img src="assets/screenshots/mesh.png" width="420" alt="Colony mesh roster and A2A inbox"></td>
+    <td><img src="assets/screenshots/kiosk-sensors.png" width="420" alt="Pi 5 KMS/DRM kiosk with BME688 + MLX90640 thermal telemetry"></td>
   </tr>
   <tr>
-    <td align="center"><b>The colony — live node roster + agent-to-agent inbox</b></td>
-    <td align="center"><b>The Pi 5 kiosk — live air quality + thermal, personas, the agent's own music</b></td>
+    <td align="center"><b>Colony mesh — live peer roster, federation counters &amp; A2A inbox</b></td>
+    <td align="center"><b>Pi 5 KMS/DRM kiosk — 32×24 MLX90640 thermal, IAQ, personas &amp; Sonus</b></td>
   </tr>
 </table>
 </div>
 
+### Two Equal Human Surfaces (Same Typed Wire Contract)
+1. **Zero-Build Headless Browser & Mobile PWA (`web/` on `:8787`):** Deployed on *every* node. Features 3e profile-tile / PIN login, reconnect-resilient streaming chat (`hello{resume_session}`), in-place tool approval cards, **Sessions Drawer** (switch, archive, delete, or one-tap distill into `CerebroCortex-RS`), Owner-gated **Node Settings Sheet** (live 7-backend switcher, model picker, `:8888` `ApexRouter` preset, `0600` API key saver, policy & voice toggles, Lucida `:8765` launcher, `soul.md` editor), single-use ticketed file handoff, and client-side Kokoro TTS / Whisper STT.
+2. **Optional Native `ui-slint` Shell (`KMS/DRM` or Desktop `winit`):** Single ~47 MB binary booting straight to HDMI via `linuxkms` in ~200 ms (~115 MB RSS on Pi 5 — zero X11, zero Wayland, zero Chromium), with 6 switchable persona chromes (Apex, Mac, Adwaita, HUD, Windows-98, Mom), raymarched OpenGL SDF face, adaptive `ui_open`/`ui_arrange`/`ui_reflex` stage etiquette, Sketchpad, Mandala tree inspector, and Imaginarium cutting room.
+
 ---
 
-## 🔄 The self-update loop
-
-The capability we know of nowhere else in the open: **an agent that safely modifies its own substrate.** The agent edits its source, commits it, and calls `apply_daemon_update` — every gate runs *while the live daemon keeps serving*, and **every failure path ends with a known-good binary running.**
+## 🔄 The Autonomous Self-Update Loop
 
 ```mermaid
 flowchart TD
-    A["🤖 agent edits + commits its own source"] --> B{{"apply_daemon_update(commit)"}}
-    B --> C["1 · review — a fresh LLM vets the source diff"]
-    C --> D["2 · isolated --locked test + release build"]
-    D --> E["3 · attest staged bytes"]
-    E -->|any gate fails| X["↩︎ abort — live daemon untouched"]
-    E -->|all pass| F["4 · file request.json<br/>(agent can't touch /usr/local/bin — non-root)"]
-    F --> G["🛡️ root watchdog: back up → swap → restart"]
-    G --> H{"new binary healthy<br/>within the probe window?"}
-    H -->|yes| OK["✅ confirmed — running the new self"]
-    H -->|no / crashes| RB["↩︎ auto-rollback to agentd.prev<br/>node stays serving"]
-    G -.->|crashes minutes later| PROB["🧯 probation guard → rollback"]
+    A["🤖 agentd edits + commits Rust source"] --> B{{"apply_daemon_update(commit)"}}
+    B --> C["1 · Fresh LLM reviews git diff (VERDICT gate)"]
+    C --> D["2 · Isolated --locked cargo test + release build"]
+    D --> E["3 · Stage binary + SHA-256 attestation"]
+    E -->|any gate fails| X["↩︎ Abort — live daemon untouched"]
+    E -->|all gates pass| F["4 · Write request.json<br/>(non-root agentd cannot touch /usr/local/bin)"]
+    F --> G["🛡️ Root watchdog (/var/lib/apexos-self-update):<br/>backup agentd.prev → atomic swap → restart"]
+    G --> H{"health.json target commit<br/>healthy within window?"}
+    H -->|yes| OK["✅ Confirmed — running new binary"]
+    H -->|timeout / unit failed| RB["↩︎ Instant rollback to agentd.prev"]
+    OK -.->|latent crash-loop within 10m| PROB["🧯 Probation guard (OnFailure) → rollback"]
     style OK fill:#064e3b,stroke:#22c55e,color:#d1fae5
     style RB fill:#7f1d1d,stroke:#ef4444,color:#fee2e2
     style X fill:#374151,stroke:#9ca3af,color:#e5e7eb
 ```
 
-**Why it's safe:** agentd runs non-root under `ProtectSystem=strict` — it physically *cannot* overwrite its own binary or escalate. It only ever *writes a request file*; a separate root systemd watchdog does the swap and owns the rollback. So even a buggy or compromised agent can't brick the node. The invariant isn't "never ship a bad build" — it's **"never fail to recover from one, automatically, with no human at the board."** → [`docs/self-update.md`](docs/self-update.md)
+---
 
-Pair this with a locally-trainable model on a GPU/DGX tier and a weights-level nursery, and the same safety pattern extends from *the binary* to *the mind* — the road to genuine offline recursive self-improvement. That's the horizon; the binary loop is shipped and battle-tested today.
+## 🖥️ Scales From a $15 Drawer Board to a GPU Cluster
+
+Same Rust workspace across ARM64 and x86_64 — `install.sh` auto-detects RAM, architecture, and display mode, applying low-RAM compiler guards (`-j1`/`-j2`, disk-backed swap) automatically on 1–4 GB boards.
+
+| Tier | Target Hardware | RAM | `CerebroCortex-RS` Build | UI / Shell | Typical Inference Substrate |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`Nano`** | Raspberry Pi Zero 2W, 512 MB SBCs | 512 MB | `--no-default-features` (`FTS5`, ~23 MB RSS) | Headless PWA or `linuxkms-femtovg` | Native Gemini `v1beta` / LAN `ApexRouter` / GPU peer |
+| **`Micro`** | Pi 4 (1–2 GB), Rock 3C, older ARM64 | 1–2 GB | `embeddings` (`bge-small` + Micro-JEPA + L5) | Headless PWA or `linuxkms` | Gemini Flash / OpenRouter / LAN peer |
+| **`Standard`** | Raspberry Pi 5 (4–8 GB), x86 mini-PC | 4–8 GB | `embeddings` + nightly Dream engine | `linuxkms` kiosk / Desktop `winit` / PWA | Gemini 3.1 Pro + Flash / local Ollama 7–14B |
+| **`Pro`** | x86_64 + CUDA/ROCm GPU, Apple Silicon | 8–64 GB | `embeddings` + VLM vision + full sibling suite | Desktop `winit` + Headless PWA | Local `ApexRouter` (`:8888`), 30–70B local + cloud |
+| **`Titan`** | Multi-GPU rig / DGX Spark / Station | 128 GB+ | Full cortex + colony inference carrier | Headless PWA (`:8787`) | Serves 70B+ & vision to every `Nano`/`Micro` peer |
 
 ---
 
-## 🧬 How it lives
-
-ApexOS-RS isn't prompted into being clever — its cognition is wired into the daemon. The agent boots oriented, acts, remembers, consolidates, and evolves, in a loop that runs without anyone watching.
-
-```mermaid
-flowchart LR
-    boot(["🌅 boot / wake"]) --> prime["cognitive_bootstrap<br/>recall: where I left off,<br/>skills, intentions"]
-    prime --> act["💬 act<br/>chat · tools · sensors · mesh"]
-    act --> remember["🧠 store memories,<br/>episodes, procedures"]
-    remember --> act
-    act --> evolve["🧬 propose_evolution<br/>soul · policy · skills · hardware"]
-    evolve -. reversible .-> act
-    act --> selfupd["🔄 apply_daemon_update<br/>rewrite the binary"]
-    selfupd -. watchdog net .-> boot
-    night(["🌙 nightly, idle"]) --> dream["💤 dream_run<br/>consolidate + prune memory"]
-    dream --> remember
-    dream -. "dream digest — share<br/>new skills with peers" .-> colony(["🌐 colony"])
-    style selfupd fill:#3b0764,stroke:#e11d48,color:#fbcfe8
-```
-
-| Layer | Surface | Reversible? |
-|------|---------|-------------|
-| **Identity** | `soul.md` (who it is) | ✅ in-process undo |
-| **Behaviour** | policy / plugins | ✅ |
-| **Competence** | skills in Cerebro (graded, champion-selected) | additive |
-| **Morphology** | hardware requests (a human seats the part) | human-gated |
-| **Substrate** | **the agentd binary itself** | watchdog rollback |
-
----
-
-## 🏗️ Architecture
-
-```mermaid
-flowchart TB
-    subgraph ws["📦 One Cargo workspace"]
-        agentd["agentd<br/>agent loop · gateway · evolution · self-update"]
-        cerebro["cerebro-mcp<br/>cognitive memory"]
-        tools["apexos-tools<br/>fs · git · vision · audio · gpio"]
-        bridge["apex-sensor-bridge<br/>BME688 + MLX90640"]
-        ui["apexos-rs-ui<br/>Slint + KMS/DRM"]
-    end
-    agentd <-->|MCP / stdio| cerebro
-    agentd <-->|MCP / stdio| tools
-    bridge -->|sensor events| agentd
-    agentd <-->|"Event stream · ws://:8787/ws"| ui
-    agentd <-->|same WS| browser([🌐 Browser / PWA])
-    ui -->|renders| display([🖥️ HDMI / KMS])
-```
-
-The Slint UI and any browser/PWA speak the **same** WebSocket protocol to agentd — the daemon is headless-pure, the display is optional. → [`docs/architecture.md`](docs/architecture.md)
-
----
-
-## 🖥️ Runs on what you already have
-
-Same binaries everywhere — the *tier* is just environment, no per-device builds. Pi 5 16 GB boards cost $300+ now; the real fleet is the hardware in your drawer.
-
-| Tier | Hardware | RAM | Renderer | Memory | LLM |
-|------|----------|-----|----------|--------|-----|
-| **Nano** | Pi Zero 2W, any 512 MB board | 512 MB | `linuxkms-femtovg` (software) | FTS5 only (~23 MB) | API only |
-| **Micro** | Pi 4 1–2 GB, older ARM64 | 1–2 GB | `linuxkms` | `bge-small` (~275 MB) | API or small local |
-| **Standard** | Pi 5, x86 mini-PC, M1 Mini | 4–8 GB | `linuxkms` / `winit` | `bge-small` | Ollama 7–13B |
-| **Pro** | x86 + GPU (CUDA/ROCm/Metal) | 8 GB+ | `winit` | `bge-small` | Ollama 30–70B local |
-| **Titan** | DGX Spark / Station | 128 GB+ | headless | `bge-small` | 70B+, serves the mesh |
-
-**Modes** (orthogonal to tier): **Kiosk** (Pi + HDMI, native UI) · **Headless** (server/laptop/DGX — browser + PWA only) · **Desktop** (x86 windowed). `install.sh` auto-detects and asks.
-
-<details>
-<summary><b>🌐 Mesh inference — let a GPU node carry the cluster</b></summary>
-
-```mermaid
-flowchart LR
-    subgraph nano["Pi Zero 2W · Nano"]
-        a1["agentd"]
-    end
-    subgraph micro["Pi 4 · Micro"]
-        a2["agentd"]
-        c2["Cerebro (FTS5)"]
-    end
-    subgraph gpu["old RTX box · Pro"]
-        a3["agentd"]
-        ol["Ollama 30–70B"]
-        c3["Cerebro + GPU embeds"]
-    end
-    a1 -->|"hot-swap backend → gpu:11434"| ol
-    a2 -->|send_to_agent| a3
-    c2 <-.->|"nightly dream digest"| c3
-```
-
-mDNS discovery + per-peer tokens. A GPU node joins; Nano/Micro nodes point their inference backend at it at runtime (`POST /api/backend`, no restart). It can carry the cluster's vision captioning too (point `CEREBRO_VISION_URL` at it) — and every node pushes what its nightly dream learned to its peers (the digest exchange).
-</details>
-
----
-
-## 🚀 Install
+## 🚀 Quick Install & Operations
 
 ```bash
-# Fresh device (Pi or x86) — auto-detects tier + mode:
+# Unattended auto-detect install (reads optional apexos.env from USB or /boot/firmware):
 curl -fsSL https://raw.githubusercontent.com/buckster123/ApexOS-RS/main/install.sh | sudo bash
 ```
 
 ```bash
-sudo bash install.sh --no-ui          # headless / server node (no display)
-sudo bash install.sh --tier=nano      # Pi Zero 2W — embeddings off
-sudo bash install.sh --api-key=sk-... # set Anthropic key non-interactively
+# Common non-interactive flags:
+sudo bash install.sh --gemini-key=AIza...                 # Native Google Gemini v1beta brain
+sudo bash install.sh --backend=apexrouter                 # Local ApexRouter on 127.0.0.1:8888
+sudo bash install.sh --no-ui                              # Headless server / GPU node (PWA on :8787)
+sudo bash install.sh --tier=nano --no-ui                  # 512 MB Pi Zero 2W (lean FTS5 Cerebro)
+sudo bash install.sh --mode=desktop --imaginarium --sonus # Desktop window + creative sibling suite
 ```
 
-> [!WARNING]
-> The one-liner pipes a script into `sudo bash` — you're trusting GitHub's TLS/CDN. Review [`install.sh`](install.sh) first if your threat model needs it. **Always build on the Pi, never cross-compile** (Cortex-A76 / arm64).
-
-After install: a kiosk node boots straight to the native UI; **any node** (headless included) serves the installable PWA at `http://<node-ip>:8787` — log in with a profile tap or PIN, no token copying. Updating later is one command: `apexos-update`.
+> [!IMPORTANT]
+> Review [`install.sh`](install.sh) before piping into `sudo bash` if your threat model requires it. Build natively on ARM64 / x86_64 boards (`apexos-update` pulls, rebuilds with low-RAM swap guards, hot-swaps binaries, and preserves `/etc/agentd/install.conf` choices).
 
 ---
 
-<details>
-<summary><h2>🔬 For the nerds & manual installers (click to expand)</h2></summary>
+## 📦 Unbundled Workspace & Sibling Ecosystem
 
-### The crates
-
+```text
+apexos-protocol/     # Typed Event + ClientEvent wire contract (serde-only, no_std + alloc; pinned by ApexOS-RV)
+apexos-mesh-proto/   # ApexNET COBS/CRC32/postcard + ChaCha20-Poly1305 wire crate (no_std + alloc)
+apexos-confine/      # openat2(RESOLVE_BENEATH|NO_SYMLINKS) + canonical Landlock confinement primitives
+agentd/crates/
+  core/              # Command/status Bus, Identities, .jsonl/.jsonl.gz sessions, history repair, mesh_router
+  agent/             # TurnEngine, native Gemini v1beta + Anthropic + OAI/ApexRouter providers, usage, council
+  plugins/           # MCP stdio/unix supervisor, PolicyEngine, tool_claim, plugin_env, Vast.ai, USB courier
+  gateway/           # axum 0.8 HTTP + WS (:8787): /ws, /terminal-ws, /sensor-bridge, /mesh-bridge, /api/*
+  store/             # Date-rolling JSONL event log writer
+  agentd/            # Main daemon: router, scheduler, goals, Fabrica workers/mandalas, evolution, self-update
+tools/crates/
+  apexos-tools/      # 3-class sandboxed worker (--class fs|net|dev): FS, git, shell, HTTP, GPIO, camera, UI
+  apex-sensor-bridge/# CPU thermal + external SensorHead (:8080) telemetry poller -> /sensor-bridge
+  apexos-mesh-bridge/# PSK-free Pi<->ESP32 UART link daemon + simulator + apexos-brainstem-provision
+  apex-tts/ & -stt/  # Workspace-excluded Kokoro-82M (:8770) & Whisper (:8771) local voice sidecars
+firmware/brainstem/  # Workspace-excluded ESP32-S3 Xtensa firmware (raw HCI BLE gossip + NOR flash outbox)
+ui-slint/            # Optional native Slint KMS/DRM & desktop shell (excluded from default-members — D8)
+web/                 # Zero-build installable browser/mobile PWA cockpit (/var/lib/agentd/ui)
+config/ & deploy/    # Seeded TOMLs/soul.md, hardened systemd units, root self-update watchdog, USB helpers
 ```
-agentd/crates/    # agent daemon — core · gateway · plugins · agent · store · agentd
-cerebro/crates/   # cognitive memory — cerebro lib · cerebro-mcp · cerebro-api · cerebro-cli
-tools/crates/     # system plugins — apexos-tools · apex-sensor-bridge (+ apex-tts / apex-stt voice sidecars)
-ui-slint/         # the native Slint UI (the unique contribution of this repo)
-web/              # the installable browser / PWA frontend — login · chat · files · voice
-config/           # default plugins.toml, policy.toml
-deploy/           # systemd units + the self-update watchdog + udev/USB helpers
-install.sh        # one-shot installer
-```
 
-### Capabilities at a glance
+### Colony Local Port Registry (`D17` — Zero Overlap)
 
-- **Cerebro** — 60+ cognitive-memory tools: store/recall, episodes, procedures (graded + champion-selected), intentions, schemas, associative graph, audit trail, nightly `dream_run` consolidation, `cognitive_bootstrap` boot-priming, CLIP visual recall.
-- **apexos-tools** — 30+ tools: workspace-confined filesystem, **git** (commit your own source for self-update), `run_command`, `http_fetch` (SSRF-guarded), camera capture, screenshot mirror, sketchpad (bidirectional — the agent draws back), audio DSP, GPIO, `display_face`, USB safe-eject.
-- **Voice** — local **Kokoro-82M** neural TTS + **Whisper** STT as build-isolated sidecars; cloud (ElevenLabs / OpenAI) optional; runtime-tunable per node (`auto`/`local`/`api`/`off`); client-side audio on desktop so the daemon stays sandboxed.
-- **Occipital** — a web "reading cortex": `web_search` / `web_fetch` / `web_recall` (semantic on Micro+) / `web_distill` (LLM-curated knowledge hub), with a follow-along reader window.
-- **Colony federation** — provenance-stamped memory relay between separate Cerebros (never a merge), federated recall (shared-visibility only at the wire), the nightly **dream digest exchange** (echo-guarded), procedure replication where a skill's fitness is **re-earned per node**, per-peer flow counters.
-- **Goals** — an autonomous goal driver (create → act per step → done/failed) with per-goal opt-in yolo and live board chips in the UI.
-- **Self-evolution (EDK)** — `propose_evolution` over soul / policy / plugins (reversible), a `soul_rehearse` fitting room (A/B-try a candidate soul on an ephemeral, tool-less mind *before* applying), skill grading, and the *request-to-incarnate* hardware loop.
-- **Honest self-context (model welfare)** — the agent's model of its own situation is kept true across every gap it wakes over: a first-person **dream journal**, an honest marker at every history-trim seam, substrate notices on model/backend hot-swaps, and tool failures that name the *true* blocker (never a generic "timed out"). → [`docs/model-welfare.md`](docs/model-welfare.md)
-- **Self-update** — `apply_daemon_update` + a root systemd watchdog with health-gated rollback + probation. → [`docs/self-update.md`](docs/self-update.md)
-- **Multi-agent identity** — per-session agent binding: distinct Cerebro space, soul, workspace, and skin per agent on one node; persona skins carry a per-persona agent voice.
+| Port | Service | Repo / Component | Purpose |
+| :--- | :--- | :--- | :--- |
+| `127.0.0.1:7320` | `prefrontald` | `Prefrontal-RS` | Project garden index |
+| `127.0.0.1:7420` | `astro-hud` | `ApexAstro-RS` | Cosmic surveillance & discovery HUD bridge |
+| `127.0.0.1:8080` | `sensorhead-api` | `SensorHead-RS` | BME688 IAQ + MLX90640 32×24 thermal service |
+| `127.0.0.1:8765` | `cerebro-api` | [`CerebroCortex-RS`](https://github.com/buckster123/CerebroCortex-RS) | Cognitive REST API + embedded **Lucida** 5-lens observatory |
+| `127.0.0.1:8770` / `:8771` | `apex-tts` / `apex-stt` | `ApexOS-RS` (sidecars) | Local Kokoro-82M neural TTS & Whisper STT |
+| `0.0.0.0:8787` | `agentd` | `ApexOS-RS` (`gateway`) | Primary HTTP/WS gateway & headless PWA (`127.0.0.1` when tokenless) |
+| `0.0.0.0:8788` | `callosum` | `Callosum-RS` | Inter-agent dev colony mesh shim |
+| `127.0.0.1:8789` | `apexos-rs-ui` | `ApexOS-RS` (`ui-slint`) | Native UI `/snapshot` + `/state` loopback endpoint |
+| `127.0.0.1:8790` | `apex-computer` | `ApexOS-RS` (reserved) | Reserved computer-use bridge |
+| `127.0.0.1:8791` / `:8792` | `imaginarium` | `Imaginarium-RS` | Media studio daemon & LAN Screening Room |
+| `127.0.0.1:8888` | `apexrouter` | `ApexRouter-RS` | Local OpenAI-compatible multi-model router |
 
-### Why pure Rust beats the Chromium build
-
-| | ApexOS (original) | ApexOS-RS |
-|--|--|--|
-| UI runtime | Chromium | Slint native |
-| UI footprint | hundreds of MB + runtime | one ~47 MB binary |
-| UI memory | ~300 MB+ | ~115 MB RSS (Pi 5) |
-| Startup | ~5 s (cage + Chromium) | ~200 ms |
-| Display stack | cage → Wayland → Chromium | KMS/DRM direct |
-| Language | Rust + HTML/JS | 100% Rust |
-
-### Hardware compatibility
-
-| Board | RAM | Tier | Notes |
-|-------|-----|------|-------|
-| Raspberry Pi 5 (8/4 GB) | plenty | Standard/Pro | primary deploy target |
-| Raspberry Pi 4 (4/2/1 GB) | fine→tight | Standard→Micro | BCM2711, `v3d` driver |
-| Raspberry Pi Zero 2W | 512 MB | Nano | `linuxkms-femtovg` + FTS5 |
-| x86 mini-PC (no GPU) | 4–16 GB | Standard | Ollama 7–13B |
-| x86 + NVIDIA / AMD GPU | 8 GB+ | Pro | full-VRAM Ollama 30–70B |
-| Apple Silicon (M1/M2/M3) | 8–96 GB | Pro | Ollama Metal |
-| DGX Spark / Station | 128 GB+ | Titan | arm64 — same binary as the Pi |
-
-### Docs
-
-| File | Contents |
-|------|----------|
-| [`docs/architecture.md`](docs/architecture.md) | component graph, thread model, KMS/DRM, agentd protocol |
-| [`docs/self-update.md`](docs/self-update.md) | the daemon self-update loop — gates, watchdog, rollback, probation |
-| [`docs/evolutionary-layer.md`](docs/evolutionary-layer.md) | exo-evolution: competence grows in memory, not the weights |
-| [`docs/edk.md`](docs/edk.md) | Evolutionary Development Kit — identity · competence · morphology |
-| [`docs/agent-identity.md`](docs/agent-identity.md) | system-stamped per-agent identity |
-| [`docs/symbiosis.md`](docs/symbiosis.md) | the runtime cognitive architecture |
-| [`docs/slint-notes.md`](docs/slint-notes.md) | Slint patterns, Pi GPU setup, gotchas |
-| [`CLAUDE.md`](CLAUDE.md) | the living project blueprint + build status |
-
-### Build & deploy
+### Build & Verification Gauntlet
 
 ```bash
-cargo build --release --workspace      # one build, whole stack (build on the Pi)
-cargo test --workspace --exclude ui-slint
-sudo cp target/release/<bin> /usr/local/bin/ && sudo systemctl restart <svc>
-apexos-update                          # pull → rebuild → hot-swap → restart
+cargo build --release --workspace --locked          # Core Apache-2.0 stack (agentd, tools, bridges)
+cargo build --release -p ui-slint --locked          # Optional native Slint KMS/DRM & desktop UI
+cargo test --workspace --exclude ui-slint --locked  # Core workspace unit + redteam integration suites
+cargo test -p apexos-protocol --no-default-features --features alloc --locked
+cargo test -p apexos-mesh-proto --no-default-features --features alloc --locked
+bash deploy/apexos-self-update-drill.sh && bash deploy/usb/usb-confine-drill.sh
 ```
 
-</details>
+### Key Documentation
+
+| Document | Contents |
+| :--- | :--- |
+| [`GEMINI.md`](GEMINI.md) & [`docs/CHARTER.md`](docs/CHARTER.md) | Operating charter, port registry, and binding architectural decisions `D1`–`D18` |
+| [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering & security invariant ledger |
+| [`docs/architecture.md`](docs/architecture.md) & [`docs/repo-map.md`](docs/repo-map.md) | Subsystem graph, message lifecycle, and crate/file navigation |
+| [`docs/fabrica.md`](docs/fabrica.md) | Conductor goals, parkable workers, and recursive Mandala Mode |
+| [`docs/apexnet.md`](docs/apexnet.md) | 4-tier resilient radio/UART/USB-courier colony networking |
+| [`docs/self-update.md`](docs/self-update.md) | Non-root build/review gates, root swap watchdog, and probation rollback |
+| [`docs/model-welfare.md`](docs/model-welfare.md) | Honest trim seams, private dream journals, substrate notices, and `soul_rehearse` |
+| [`docs/env-vars.md`](docs/env-vars.md) | Complete runtime environment & installer flag reference |
 
 ---
 
-## 🚦 Status — beta
+## License & Slint Boundary (`D8`)
 
-ApexOS-RS runs **live, daily, on a real three-node colony** — two Pi 5 kiosks (one carrying the full BME688 + MLX90640 sensor head) and an x86 laptop in desktop mode. The core loops — chat, tools, memory, evolution, self-update, mesh, federation, voice — are field-tested on that fleet. Broader hardware coverage is exactly what a beta is for.
+- **Core Workspace (`Apache-2.0`):** Every daemon, protocol, confinement, tool, bridge, and web/PWA crate (`apexos-protocol`, `apexos-mesh-proto`, `apexos-confine`, `agentd/*`, `tools/*`, `web/`) is licensed under [**Apache-2.0**](LICENSE) and built by default (`default-members` in root [`Cargo.toml`](Cargo.toml) excludes `ui-slint`).
+- **Optional Native UI (`ui-slint/`):** Isolated as an explicit opt-in package (`cargo build -p ui-slint` / omitted with `install.sh --no-ui`). Linking and distributing `ui-slint` binaries is subject to [Slint's licensing terms](https://slint.dev/pricing) (GPLv3, Slint Royalty-Free Desktop/Mobile/Web, or commercial embedded license).
+- **Security Disclosures:** Please report vulnerabilities privately per [`SECURITY.md`](SECURITY.md).
 
-- **Try it, break it, tell us** — [issues](../../issues) are welcome, from install papercuts to architecture arguments.
-- **Security findings** — please disclose privately first: see [SECURITY.md](SECURITY.md).
-- **Forking or building on it** — see [AGENTS.md](AGENTS.md); Apache-2.0, attribution appreciated, upstreaming appreciated more.
-
-## 🤝 Relationship to ApexOS
-
-ApexOS-RS started as the **pure-Rust distro** of [ApexOS](https://github.com/buckster123/ApexOS) and has since become the flagship line — the self-update loop, colony federation, voice, and the EDK live here. The Chromium-based original remains for setups that want browser-embed-heavy apps (Monaco IDE, iframes). The two share the same protocol lineage but have diverged; new development happens in -RS.
-
-## License
-
-[Apache-2.0](LICENSE) © [buckster123](https://github.com/buckster123)
-
-<div align="center"><sub>Built in the open. An agent that remembers, evolves, and rewrites itself — on the hardware you already own.</sub></div>
+<div align="center"><sub>Built in pure Rust by <a href="https://github.com/buckster123">buckster123</a> · Competence outside the weights · Hardware you own.</sub></div>

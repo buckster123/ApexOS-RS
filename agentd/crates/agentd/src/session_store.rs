@@ -128,7 +128,7 @@ impl SessionStore {
             .open(path)
             .await
         {
-            if file.write_all(line.as_bytes()).await.is_ok() {
+            if file.write_all(line.as_bytes()).await.is_ok() && file.flush().await.is_ok() {
                 if let Some(idx) = self.index() {
                     let msg = msg.clone();
                     let sid = session_id.0;
@@ -244,8 +244,12 @@ mod tests {
     use apexos_core::ContentBlock;
 
     fn tmp_store(tag: &str) -> SessionStore {
-        let dir =
-            std::env::temp_dir().join(format!("apexos-sstore-test-{tag}-{}", std::process::id()));
+        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "apexos-sstore-test-{tag}-{}-{seq}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sessions")).unwrap();
         SessionStore::new(&dir)
