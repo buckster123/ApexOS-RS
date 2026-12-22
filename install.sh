@@ -2828,6 +2828,16 @@ svc_start() {
   return 1
 }
 
+# Restart privilege-separated tool workers & voice sidecars BEFORE agentd so
+# `apexos-update` swaps live worker processes onto the new binary and isolated
+# `/run/apexos/{fs,net,dev}/tools.sock` sockets (`systemctl enable --now` is a
+# no-op on already-running units!). Remove stale pre-S2g flat sockets too.
+rm -f /run/apexos/tools-fs.sock /run/apexos/tools-net.sock /run/apexos/tools-dev.sock 2>/dev/null || true
+svc_start apexos-tools-fs "apexos-tools (fs)"
+svc_start apexos-net      "apexos-net"
+svc_start apexos-dev      "apexos-dev"
+$VOICE_INSTALLED && { svc_start apex-tts "apex-tts" || true; }
+$STT_INSTALLED   && { svc_start apex-stt "apex-stt" || true; }
 # imaginarium before agentd so the MCP proxy's first calls find the daemon up
 # (not load-bearing — the proxy client is per-call — just tidy).
 $IMAGINARIUM_ACTIVE && { svc_start imaginarium "imaginarium" || true; }
