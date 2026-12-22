@@ -37,6 +37,7 @@ tools/crates/
 firmware/brainstem/  # Workspace-EXCLUDED ESP32-S3 Xtensa firmware (esp toolchain, raw HCI BLE gossip + NOR flash outbox)
 ui-slint/            # Optional native Slint KMS/DRM (`linuxkms`) & desktop (`winit`) shell (isolated from default-members, D8)
 web/                 # Zero-build vanilla-JS browser/mobile PWA cockpit (/var/lib/agentd/ui on every node)
+site/                # Zero-dep interactive Colony & Mandala Observatory (GitHub Pages showcase)
 config/ & deploy/    # Seeded TOMLs/soul.md, hardened systemd units, USB root helpers, self-update watchdog
 install.sh           # Idempotent one-shot provisioner & `apexos-update` driver (builds workspace + sibling repos)
 ```
@@ -76,6 +77,7 @@ install.sh           # Idempotent one-shot provisioner & `apexos-update` driver 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p ui-slint --all-targets --locked -- -D warnings
 cargo test -p apexos-protocol --no-default-features --features alloc --locked
 cargo test -p apexos-mesh-proto --no-default-features --features alloc --locked
 cargo check -p agentd --features enterprise --locked

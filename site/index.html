@@ -1,0 +1,1033 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ApexOS-RS — Pure-Rust Agentic OS &amp; Autonomous Colony Observatory</title>
+  <meta name="description" content="Pure-Rust agent-first operating system turning spare boards (512 MB Pi Zero 2W to GPU workstations) into autonomous colony nodes: openat2/Landlock safety shell, native Gemini v1beta + ApexRouter, CerebroCortex-RS Micro-JEPA + Layer-5 memory, Fabrica Mandalas, ApexNET BLE radio, and watchdog self-updates.">
+  <style>
+    :root {
+      --bg: #070a11;
+      --bg-2: #0c1220;
+      --panel: rgba(13, 19, 32, 0.88);
+      --panel-hi: rgba(18, 26, 44, 0.95);
+      --line: rgba(120, 152, 198, 0.18);
+      --line-hi: rgba(57, 255, 20, 0.42);
+      --ink: #e4ecf8;
+      --ink-2: #97a9c4;
+      --ink-3: #5d708d;
+      --neon: #39ff14;
+      --neon-dim: rgba(57, 255, 20, 0.14);
+      --cyan: #38bdf8;
+      --violet: #a78bfa;
+      --amber: #f59e0b;
+      --rose: #fb7185;
+      --emerald: #34d399;
+      --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+      --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; background: var(--bg); color: var(--ink); }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background:
+        radial-gradient(1100px 540px at 50% -10%, rgba(57, 255, 20, 0.10), transparent 65%),
+        radial-gradient(860px 460px at 88% 18%, rgba(56, 189, 248, 0.11), transparent 65%),
+        var(--bg);
+      color: var(--ink);
+      line-height: 1.6;
+    }
+    a { color: #7dd3fc; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code, pre { font-family: var(--mono); }
+
+    header.topbar {
+      position: sticky; top: 0; z-index: 40;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding: 12px 24px;
+      background: rgba(7, 10, 17, 0.88);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--line);
+    }
+    .wordmark { display: flex; align-items: baseline; gap: 12px; }
+    .wordmark .brand {
+      font-family: var(--mono); font-size: 13.5px; font-weight: 700;
+      letter-spacing: 0.24em; color: var(--ink);
+      text-shadow: 0 0 14px rgba(57, 255, 20, 0.35);
+    }
+    .wordmark .tag {
+      font-family: var(--mono); font-size: 10px; letter-spacing: 0.16em;
+      color: var(--ink-3); text-transform: uppercase;
+    }
+    nav.topnav { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+    nav.topnav a {
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em;
+      text-transform: uppercase; color: var(--ink-2);
+    }
+    nav.topnav a:hover { color: #fff; text-decoration: none; }
+
+    .btn {
+      display: inline-flex; align-items: center; gap: 7px;
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.09em;
+      text-transform: uppercase; padding: 8px 13px; border-radius: 6px;
+      border: 1px solid var(--line-hi);
+      background: var(--neon-dim); color: #eaffea;
+      cursor: pointer; transition: background 0.15s, border-color 0.15s, transform 0.08s;
+    }
+    .btn:hover { background: rgba(57, 255, 20, 0.24); text-decoration: none; }
+    .btn:active { transform: scale(0.98); }
+    .btn.secondary {
+      border-color: var(--line); background: rgba(13, 19, 32, 0.8); color: var(--ink-2);
+    }
+    .btn.secondary:hover { color: var(--ink); border-color: rgba(125, 211, 252, 0.45); }
+    .btn.sm { padding: 5px 9px; font-size: 10px; }
+    .btn.active-mode { border-color: var(--amber); background: rgba(245, 158, 11, 0.18); color: #fde68a; }
+
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+
+    section.hero {
+      padding: 52px 0 44px;
+      border-bottom: 1px solid var(--line);
+    }
+    .hero-grid {
+      display: grid; grid-template-columns: 1.02fr 0.98fr; gap: 30px; align-items: center;
+    }
+    @media (max-width: 940px) {
+      .hero-grid { grid-template-columns: 1fr; }
+      .wordmark .tag { display: none; }
+    }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.13em;
+      text-transform: uppercase; color: #bbf7d0;
+      background: rgba(57, 255, 20, 0.10);
+      border: 1px solid rgba(57, 255, 20, 0.32);
+      padding: 4px 11px; border-radius: 999px; margin-bottom: 16px;
+    }
+    h1 {
+      margin: 0 0 14px; font-size: clamp(1.95rem, 3.5vw, 2.9rem);
+      line-height: 1.12; letter-spacing: -0.02em;
+    }
+    .lead {
+      margin: 0 0 22px; font-size: 1.03rem; color: var(--ink-2); max-width: 60ch;
+    }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px; }
+    .pill-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      font-family: var(--mono); font-size: 11px; padding: 4px 10px;
+      border-radius: 5px; background: rgba(13, 19, 32, 0.88);
+      border: 1px solid var(--line); color: var(--ink-2);
+    }
+    .pill strong { color: var(--ink); }
+
+    /* Interactive Colony Simulator Card */
+    .sim-card {
+      background: radial-gradient(circle at 50% 42%, rgba(19, 32, 56, 0.62), rgba(7, 10, 17, 0.97));
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 22px 60px rgba(0, 0, 0, 0.58);
+    }
+    .sim-head {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line);
+      background: rgba(11, 17, 29, 0.9);
+      font-family: var(--mono); font-size: 11px; color: var(--ink-2);
+    }
+    .live-dot {
+      display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+      background: var(--neon); box-shadow: 0 0 8px var(--neon); margin-right: 7px;
+    }
+    .sim-controls {
+      display: flex; flex-wrap: wrap; gap: 6px; padding: 9px 14px;
+      border-bottom: 1px solid var(--line); background: rgba(9, 14, 24, 0.82);
+    }
+    #colony-canvas {
+      display: block; width: 100%; height: 330px; cursor: pointer;
+    }
+    .sim-foot {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 9px 14px; border-top: 1px solid var(--line);
+      background: rgba(11, 17, 29, 0.92);
+      font-family: var(--mono); font-size: 10.5px; color: var(--ink-2);
+    }
+    .legend { display: flex; flex-wrap: wrap; gap: 10px; }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .swatch { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+    section.block { padding: 52px 0; border-bottom: 1px solid var(--line); }
+    .sec-head { margin-bottom: 24px; }
+    .sec-kicker {
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.18em;
+      text-transform: uppercase; color: #86efac; margin-bottom: 6px;
+    }
+    h2 { margin: 0 0 8px; font-size: 1.68rem; letter-spacing: -0.015em; }
+    .sec-sub { margin: 0; color: var(--ink-2); max-width: 74ch; }
+
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 14px;
+    }
+    .kpi {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: 10px; padding: 15px 16px;
+    }
+    .kpi .label {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em;
+      text-transform: uppercase; color: var(--ink-3); margin-bottom: 6px;
+    }
+    .kpi .val {
+      font-family: var(--mono); font-size: 1.38rem; font-weight: 700; color: var(--ink);
+    }
+    .kpi .note { font-size: 12px; color: var(--ink-2); margin-top: 4px; }
+
+    /* Tabs */
+    .tabs-bar {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px;
+    }
+    .tab-btn {
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+      padding: 8px 13px; border-radius: 7px; cursor: pointer;
+      border: 1px solid var(--line); background: var(--panel); color: var(--ink-2);
+    }
+    .tab-btn[aria-selected="true"] {
+      border-color: var(--line-hi); background: var(--neon-dim); color: #fff; font-weight: 600;
+    }
+    .tab-panel {
+      display: none; background: var(--panel-hi); border: 1px solid var(--line);
+      border-radius: 11px; padding: 22px;
+    }
+    .tab-panel.active { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 22px; align-items: start; }
+    @media (max-width: 860px) { .tab-panel.active { grid-template-columns: 1fr; } }
+    .tab-panel h3 { margin: 0 0 10px; font-size: 1.2rem; }
+    .tab-panel ul { margin: 10px 0 0; padding-left: 18px; color: var(--ink-2); }
+    .tab-panel li { margin-bottom: 7px; }
+    .tab-panel li strong { color: var(--ink); }
+
+    pre {
+      margin: 0; padding: 14px 16px; border-radius: 9px;
+      background: #05080e; border: 1px solid var(--line);
+      overflow-x: auto; font-size: 12px; line-height: 1.55; color: #d6e4ff;
+    }
+
+    /* Cards & Gallery */
+    .cards {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: 10px; padding: 18px;
+    }
+    .card h3 { margin: 0 0 8px; font-size: 1.04rem; }
+    .card p { margin: 0; font-size: 0.92rem; color: var(--ink-2); }
+
+    .gallery {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px;
+    }
+    .shot {
+      background: var(--panel); border: 1px solid var(--line);
+      border-radius: 10px; overflow: hidden;
+    }
+    .shot img { display: block; width: 100%; height: auto; border-bottom: 1px solid var(--line); }
+    .shot figcaption { padding: 11px 14px; font-size: 12.5px; color: var(--ink-2); }
+    .shot figcaption strong { color: var(--ink); display: block; margin-bottom: 2px; }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 11px 14px; text-align: left; border-bottom: 1px solid var(--line); }
+    th {
+      font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em;
+      text-transform: uppercase; color: var(--ink-2); background: rgba(11, 17, 29, 0.85);
+    }
+    tr:last-child td { border-bottom: none; }
+    td.mono { font-family: var(--mono); font-size: 12px; color: #c4d7f5; }
+
+    .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
+
+    footer {
+      padding: 32px 0 44px; text-align: center;
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; color: var(--ink-3);
+    }
+  </style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="wordmark">
+    <span class="brand">APEXOS-RS</span>
+    <span class="tag">Pure-Rust Agentic OS · Colony Observatory</span>
+  </div>
+  <nav class="topnav">
+    <a href="#architecture">Architecture</a>
+    <a href="#tiers">Hardware Tiers</a>
+    <a href="#gallery">Gallery</a>
+    <a href="#ports">Colony Ports</a>
+    <a href="#quickstart">Install</a>
+    <a class="btn secondary sm" href="https://github.com/buckster123/ApexOS-RS">GitHub ↗</a>
+  </nav>
+</header>
+
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <div class="eyebrow">100% Pure Rust · Pi Zero 2W → GPU Cluster · Apache-2.0 Core</div>
+      <h1>An AI operating system that lives on hardware you own.</h1>
+      <p class="lead">
+        Competence and identity live <em>outside</em> the model weights — in <code>soul.md</code>,
+        deterministic Rust confinement (<code>openat2</code> + Landlock), and an out-of-process
+        <a href="https://github.com/buckster123/CerebroCortex-RS">CerebroCortex-RS</a> exo-brain.
+        Streams native Google Gemini <code>v1beta</code> or local <code>ApexRouter</code>, fans out
+        recursive Mandalas, gossips over ESP32 BLE radio when Wi-Fi dies, and hot-swaps its own binary
+        behind a root rollback watchdog.
+      </p>
+      <div class="cta-row">
+        <a class="btn" href="#quickstart">Deploy in 60s</a>
+        <a class="btn secondary" href="https://github.com/buckster123/ApexOS-RS">Source &amp; Docs ↗</a>
+        <a class="btn secondary" href="https://buckster123.github.io/CerebroCortex-RS/">CerebroCortex-RS ↗</a>
+      </div>
+      <div class="pill-strip">
+        <span class="pill"><strong>~200 ms</strong> KMS/DRM UI boot</span>
+        <span class="pill"><strong>~23 MB</strong> Nano FTS5 cortex</span>
+        <span class="pill"><strong>67</strong> MCP memory tools</span>
+        <span class="pill"><strong>4-Tier</strong> LAN / BLE / LoRa / USB mesh</span>
+        <span class="pill"><strong>82/82</strong> adversarial audit findings closed</span>
+      </div>
+    </div>
+
+    <div class="sim-card">
+      <div class="sim-head">
+        <span><i class="live-dot"></i>COLONY &amp; MANDALA SIMULATOR</span>
+        <span id="sim-tier-badge">TIER 1 · WIFI/LAN UP</span>
+      </div>
+      <div class="sim-controls">
+        <button class="btn sm" id="sim-mandala" type="button">⬡ Fan Out Mandala</button>
+        <button class="btn secondary sm" id="sim-radio" type="button">📡 Cut LAN → BLE Radio</button>
+        <button class="btn secondary sm" id="sim-dream" type="button">💤 Dream Digest</button>
+        <button class="btn secondary sm" id="sim-update" type="button">🔄 Self-Update Probe</button>
+      </div>
+      <canvas id="colony-canvas" width="540" height="330"></canvas>
+      <div class="sim-foot">
+        <div class="legend">
+          <span><i class="swatch" style="background:#39ff14"></i>Kiosk / Pro</span>
+          <span><i class="swatch" style="background:#38bdf8"></i>BLE Brainstem</span>
+          <span><i class="swatch" style="background:#a78bfa"></i>Mandala Ring</span>
+          <span><i class="swatch" style="background:#f59e0b"></i>USB Courier</span>
+        </div>
+        <span id="sim-readout">Click any node or trigger an event above</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block">
+  <div class="wrap">
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="label">Safety Boundary</div>
+        <div class="val">openat2 + Landlock</div>
+        <div class="note">3-class UID split (<code>fs</code> / <code>net</code> / <code>dev</code>) + <code>SO_PEERCRED</code></div>
+      </div>
+      <div class="kpi">
+        <div class="label">Inference Substrates</div>
+        <div class="val">7 Native / OAI</div>
+        <div class="note">Gemini <code>v1beta</code>, <code>ApexRouter :8888</code>, Claude, xAI, Ollama</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Cognitive Substrate</div>
+        <div class="val">JEPA + Layer-5</div>
+        <div class="note">ACT-R + FSRS + 8-phase sleep consolidation</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Radio Envelope</div>
+        <div class="val">&le; 223 B BLE HCI</div>
+        <div class="note">ChaCha20-Poly1305 + NOR-flash reserved nonces</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Self-Update Net</div>
+        <div class="val">2-Stage Rollback</div>
+        <div class="note">Boot health probe + 10-min crash-loop probation</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="architecture">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">Deterministic Shell Around a Non-Deterministic Mind</div>
+      <h2>Interactive Subsystem Deep-Dive</h2>
+      <p class="sec-sub">Every safety, wire, and cognitive seam is enforced in pure Rust and locked by offline red-team &amp; hardware golden-vector tests.</p>
+    </div>
+
+    <div class="tabs-bar" role="tablist">
+      <button class="tab-btn" role="tab" aria-selected="true" data-tab="tab-safety">1 · Safety Shell (D1–D3)</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-gemini">2 · Gemini v1beta &amp; ApexRouter</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-cerebro">3 · CerebroCortex-RS Exo-Brain</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-fabrica">4 · Fabrica &amp; Mandalas</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-apexnet">5 · ApexNET Radio &amp; Courier</button>
+      <button class="tab-btn" role="tab" aria-selected="false" data-tab="tab-selfupd">6 · Watchdog Self-Update</button>
+    </div>
+
+    <div class="tab-panel active" id="tab-safety">
+      <div>
+        <h3>Typed Wire Deserialization &amp; Kernel Path Confinement</h3>
+        <p style="color:var(--ink-2); margin:0 0 10px">
+          The LLM never touches the host directly. Every boundary between model intent, network peers,
+          and Linux syscalls is mechanically gated:
+        </p>
+        <ul>
+          <li><strong><code>ClientEvent</code>-only ingress:</strong> Browser/UI sockets deserialize strictly into <code>ClientEvent</code> (<code>Origin == Host</code> CSWSH-checked); internal bus variants like <code>UserApproval</code> cannot be injected from the wire.</li>
+          <li><strong>Kernel <code>openat2</code> confinement:</strong> <code>apexos-confine::Beneath</code> opens files with <code>RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS</code>, blocking symlink TOCTOU hops and protecting <code>.git</code> hooks/filter drivers.</li>
+          <li><strong>3-Class privilege split:</strong> <code>apexos-tools</code> (<code>fs</code>, <code>PrivateNetwork=yes</code>, no <code>/dev</code>), <code>apexos-net</code>, and <code>apexos-dev</code> run under separate UIDs in <code>0750 &lt;worker&gt;:agentd</code> socket dirs verified by <code>SO_PEERCRED</code>.</li>
+          <li><strong>System-stamped identity:</strong> <code>agent_id</code> and per-agent <code>__workspace</code> are overwritten by the supervisor on every MCP call — guests can never cross into Owner memory or files.</li>
+        </ul>
+      </div>
+      <pre><code>// apexos-protocol: ClientEvent ingress firewall
+pub enum ClientEvent {
+    Hello { resume_session: Option&lt;u64&gt;, new: bool, .. },
+    UserPrompt { text: String, images: Vec&lt;ImageSource&gt; },
+    UserApproval { action: ActionId, granted: bool, nonce: u64 },
+    UserCancel,
+    SetPersona { persona: String },
+}
+
+// Per-worker isolated UNIX sockets (H-16)
+/run/apexos/fs/tools.sock   // 0750 apexos-tools:agentd (no WAN)
+/run/apexos/net/tools.sock  // 0750 apexos-net:agentd
+/run/apexos/dev/tools.sock  // 0750 apexos-dev:agentd</code></pre>
+    </div>
+
+    <div class="tab-panel" id="tab-gemini">
+      <div>
+        <h3>Native Google Gemini <code>v1beta</code> SSE + Local <code>ApexRouter :8888</code></h3>
+        <p style="color:var(--ink-2); margin:0 0 10px">
+          Hot-swap inference backends live via <code>POST /api/backend</code> or the browser/Slint Settings UI
+          without losing prompt-cache coherence or cross-provider conversation threads:
+        </p>
+        <ul>
+          <li><strong>Native <code>gemini.rs</code> provider:</strong> Streams <code>:streamGenerateContent?alt=sse</code> directly with <code>part["thought"]</code> routed to <code>ThinkingDelta</code>, exact <code>gemini_v1:</code> <code>thoughtSignature</code> replay across parallel tool calls, and recursive JSON-Schema sanitization.</li>
+          <li><strong>First-class <code>ApexRouter</code> (<code>127.0.0.1:8888</code>):</strong> Auto-discovered by LAN compute sweeps alongside Anthropic, OpenRouter, xAI, and Ollama.</li>
+          <li><strong>Byte-stable token-0 caching:</strong> Tool specs render sorted by name across every provider, volatile ambient clocks ride ephemerally on the latest user turn, and <code>usage.rs</code> tracks cached + reasoning tokens across all backends.</li>
+        </ul>
+      </div>
+      <pre><code>// Live substrate hot-swap (REST or Headless PWA Settings)
+POST /api/backend
+{
+  "backend": "gemini",
+  "model": "gemini-3.1-pro-preview"
+}
+
+// Cross-provider signature namespacing:
+//   gemini_v1:&lt;thoughtSignature&gt;
+//   oai_reasoning_v1:&lt;encrypted_reasoning&gt;
+//   (stripped automatically when switching back to Claude)</code></pre>
+    </div>
+
+    <div class="tab-panel" id="tab-cerebro">
+      <div>
+        <h3>Out-of-Process Biological Memory &amp; Predictive World Models</h3>
+        <p style="color:var(--ink-2); margin:0 0 10px">
+          Unbundled into standalone sibling <a href="https://github.com/buckster123/CerebroCortex-RS"><code>CerebroCortex-RS</code></a>
+          (67 MCP tools + embedded Lucida 5-lens web observatory on <code>:8765</code>):
+        </p>
+        <ul>
+          <li><strong>ACT-R + FSRS + 2-Hop Spread:</strong> Base-level frequency/recency math paired with spaced-repetition stability decay and associative graph spreading.</li>
+          <li><strong>Micro-JEPA &amp; Layer-5 Pyramidal Routing:</strong> Pure-Rust latent predictors calibrate episodic surprise <code>(μ_e, σ_e²)</code> while Layer-5 apical goal coincidence amplifies task-aligned memories via one-shot BTSP plasticity.</li>
+          <li><strong>8-Phase Nightly Dream Engine:</strong> Replays episodes, extracts procedures with a <code>&ge;0.86</code> semantic rediscovery gate, crowns 95% Wilson-LB <code>skill_champion</code>s, prunes untouched nascent spines, and shares nightly dream digests across the colony.</li>
+        </ul>
+      </div>
+      <pre><code># Tier-adaptive provisioning in install.sh (D4 / D5):
+# Nano (512 MB Pi Zero 2W) — ~23 MB RSS, zero ONNX:
+cargo build --release -p cerebro-mcp -p cerebro-cli \
+  --no-default-features --locked
+CEREBRO_EMBED_MODEL=""
+
+# Micro / Standard / Pro — bge-small + Micro-JEPA + Layer-5:
+cargo build --release -p cerebro-mcp -p cerebro-api \
+  -p cerebro-cli --locked
+CEREBRO_EMBED_MODEL="BAAI/bge-small-en-v1.5"</code></pre>
+    </div>
+
+    <div class="tab-panel" id="tab-fabrica">
+      <div>
+        <h3>Fabrica Worker Tier &amp; Recursive Mandala Mode</h3>
+        <p style="color:var(--ink-2); margin:0 0 10px">
+          Long-horizon autonomy runs over lossless command channels (<code>Bus::subscribe_commands()</code>)
+          with crash-consistent transaction ledgers:
+        </p>
+        <ul>
+          <li><strong>3-Way Session Partition:</strong> Normal chats (<code>&lt; 1&lt;&lt;62</code>), persistent parkable Fabrica workers (<code>[1&lt;&lt;62, 1&lt;&lt;63)</code>), and ephemeral sub-agent spawns (<code>&ge; 1&lt;&lt;63</code>, auto-tagged <code>spawn-derived</code>).</li>
+          <li><strong>Evidence-Pointer Law:</strong> Workers write deliverables to workspace/git worktrees and report <code>agents/&lt;worker_id&gt;.json</code> pointers — conductors integrate evidence, never lossy chat summaries.</li>
+          <li><strong>Cross-Node Mandala Rings (<code>M2</code>):</strong> Bindu conductors fan diamond rings and barrier gates across LAN peers; torus epoch fingerprints detect stuck orbits and convene multi-agent Councils automatically.</li>
+        </ul>
+      </div>
+      <pre><code>// Three-way 64-bit SessionId partition (apexos-protocol)
+normal  &lt; 1 &lt;&lt; 62   // human &amp; root(0) sessions (.jsonl / .jsonl.gz)
+worker  in [1&lt;&lt;62, 1&lt;&lt;63) // persistent Fabrica workers (worker_txn.json)
+spawn   &gt;= 1 &lt;&lt; 63  // ephemeral sub-agents (spawn-derived stamped)
+
+// Atomic persist-before-ack transaction
+&lt;log_dir&gt;/worker_txn.json  // seq + workers + batches
+&lt;log_dir&gt;/remote_workers.json // W2 peer mirrors (peer is sovereign)</code></pre>
+    </div>
+
+    <div class="tab-panel" id="tab-apexnet">
+      <div>
+        <h3>ApexNET: Raw-HCI ESP32-S3 BLE Gossip &amp; Encrypted USB Couriers</h3>
+        <p style="color:var(--ink-2); margin:0 0 10px">
+          Both <code>apexos-protocol</code> and <code>apexos-mesh-proto</code> pass bare-metal
+          <code>no_std + alloc</code> gates (shared with <code>ApexOS-RV</code> and Xtensa ESP32-S3 silicon):
+        </p>
+        <ul>
+          <li><strong>ESP32-S3 Brainstem (<code>firmware/brainstem</code>):</strong> Connectionless raw-HCI BLE Extended Advertising (<code>&le;223 B</code> frames, non-connectable, duplicate-filter off), ChaCha20-Poly1305 AEAD, 16-slot persistent replay table, and NOR-flash counter reservations that fail closed on flash errors.</li>
+          <li><strong>PSK-Free UART Bridge:</strong> <code>apexos-mesh-bridge</code> dials <code>/mesh-bridge</code> without ever holding the colony PSK; wired commissioning uses domain-separated <code>blake3::derive_key</code> envelopes.</li>
+          <li><strong>Tier-4 USB Exo-Workspaces:</strong> Sticks labeled <code>APEX-*</code> mount confined under <code>workspace/media/</code> and carry PSK-sealed, <code>Beneath</code>-spooled <code>blake3</code> cargo across air-gaps.</li>
+        </ul>
+      </div>
+      <pre><code>Frozen Wire Recipe (apexos-mesh-proto, no_std + alloc):
+  PlainPacket
+  → ChaCha20-Poly1305(psk, sender || reserved_ctr)
+  → postcard(MeshFrame)
+  → CRC32-LE trailer
+  → COBS → 0x00 delimiter
+
+Durable SA-2 Radio ACK:
+  BLE RX → Flash InboxTable → USB UART → agentd radio_inbox.jsonl
+  → Host Payload::Ack → 450 ms on-air BLE Ack</code></pre>
+    </div>
+
+    <div class="tab-panel" id="tab-selfupd">
+      <div>
+        <h3>Non-Root Self-Compilation + Root Watchdog &amp; Probation Guard</h3>
+        <p style="color:var(--ink-2); margin:0 0 10px">
+          The invariant isn't "never compile a bad change" — it's <strong>never fail to recover from one
+          automatically, with zero human intervention at the board</strong>:
+        </p>
+        <ul>
+          <li><strong>Pre-swap gates in <code>agentd</code>:</strong> Fresh LLM diff review (<code>VERDICT: APPROVE</code>) + isolated <code>--locked</code> test &amp; release build (<code>kill_on_drop</code> bounded) + SHA-256 staging into <code>/var/lib/agentd/update/agentd.staged</code>.</li>
+          <li><strong>Root watchdog isolation (<code>C-17b</code>):</strong> <code>apexos-self-update.sh</code> keeps lock, power-loss phase (<code>BACKED_UP | SWAPPED</code>), and probation state in root-owned <code>0700 /var/lib/apexos-self-update</code>, refusing symlinks on every path.</li>
+          <li><strong>Latent crash-loop guard:</strong> If a binary passes initial health polling but crash-loops within 10 minutes, systemd <code>OnFailure=apexos-rollback.service</code> consumes the root confirm marker once and restores <code>agentd.prev</code>.</li>
+        </ul>
+      </div>
+      <pre><code># Run both offline security &amp; recovery drills locally (97 assertions):
+bash deploy/apexos-self-update-drill.sh   # 49/49 green
+bash deploy/usb/usb-confine-drill.sh      # 48/48 green
+
+# Covers: confirm, health-timeout rollback, fast unit-fail rollback,
+# SHA mismatch reject, symlink staging/outcome attacks, JSON injection,
+# power-loss SWAPPED reconciliation, and probation anti-loop guard.</code></pre>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="tiers">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">One Codebase Across Every Board in Your Drawer</div>
+      <h2>Hardware Fleet Matrix</h2>
+      <p class="sec-sub">No cross-compile fragile toolchains — <code>install.sh</code> detects RAM, architecture, and display session, applying temporary disk-backed swap and job caps automatically on 1–4 GB SBCs.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Tier</th>
+            <th>Board Class</th>
+            <th>RAM</th>
+            <th>Cognitive Memory</th>
+            <th>Human Surface</th>
+            <th>Inference Posture</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="mono"><strong>Nano</strong></td>
+            <td>Pi Zero 2W, 512 MB SBCs</td>
+            <td class="mono">512 MB</td>
+            <td>FTS5-only (<code>--no-default-features</code>, ~23 MB)</td>
+            <td>Headless PWA or <code>linuxkms-femtovg</code></td>
+            <td>Gemini <code>v1beta</code> / LAN <code>ApexRouter</code> peer</td>
+          </tr>
+          <tr>
+            <td class="mono"><strong>Micro</strong></td>
+            <td>Pi 4 (1–2 GB), Rock 3C</td>
+            <td class="mono">1–2 GB</td>
+            <td><code>bge-small</code> ANN + Micro-JEPA + Layer-5</td>
+            <td>Headless PWA or <code>linuxkms</code></td>
+            <td>Gemini Flash / OpenRouter / LAN GPU peer</td>
+          </tr>
+          <tr>
+            <td class="mono"><strong>Standard</strong></td>
+            <td>Pi 5 (4–8 GB), x86 mini-PC</td>
+            <td class="mono">4–8 GB</td>
+            <td>Full cortex + 8-phase nightly Dream</td>
+            <td>KMS/DRM Kiosk · Desktop <code>winit</code> · PWA</td>
+            <td>Gemini 3.1 Pro + local Ollama 7–14B</td>
+          </tr>
+          <tr>
+            <td class="mono"><strong>Pro</strong></td>
+            <td>x86_64 + GPU, Apple Silicon</td>
+            <td class="mono">8–64 GB</td>
+            <td>Full cortex + VLM vision + creative siblings</td>
+            <td>Desktop <code>winit</code> + Headless PWA</td>
+            <td><code>ApexRouter :8888</code> + 30–70B local + cloud</td>
+          </tr>
+          <tr>
+            <td class="mono"><strong>Titan</strong></td>
+            <td>Multi-GPU Rig / DGX Spark</td>
+            <td class="mono">128 GB+</td>
+            <td>Colony memory &amp; inference carrier</td>
+            <td>Headless PWA Cockpit (<code>:8787</code>)</td>
+            <td>70B+ local + vision carrier for entire mesh</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="gallery">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">Field-Proven on Live Hardware</div>
+      <h2>Native KMS/DRM &amp; Colony Cockpit Gallery</h2>
+      <p class="sec-sub">Captured directly from live colony nodes — streaming approvals, raymarched OpenGL SDF emotions, multi-node federation, and Pi 5 I2C thermal/air-quality embodiment.</p>
+    </div>
+    <div class="gallery">
+      <figure class="shot">
+        <img src="./assets/screenshots/chat.png" alt="Streaming chat and inline tool approval card" loading="lazy">
+        <figcaption><strong>Nonce-Bound Inline Tool Approvals</strong>Streaming chat with collapsible tool arguments and 53-bit CSPRNG approval gates across native Slint and mobile PWA.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="./assets/screenshots/face.png" alt="Raymarched SDF OpenGL face" loading="lazy">
+        <figcaption><strong>Raymarched SDF OpenGL Face</strong>12 agent-driven emotive states (<code>display_face</code>), smooth gaze tracking, blink dynamics, and automatic 2D fallback on Nano boards.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="./assets/screenshots/mesh.png" alt="Colony mesh roster and A2A inbox" loading="lazy">
+        <figcaption><strong>Colony Mesh &amp; A2A Federation</strong>mDNS discovery, one-time pairing codes, per-peer federation counters, and provenance-stamped cross-node memory recall.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="./assets/screenshots/kiosk-sensors.png" alt="Pi 5 KMS/DRM kiosk sensors and personas" loading="lazy">
+        <figcaption><strong>Pi 5 KMS/DRM Kiosk Embodiment</strong>Live 32×24 MLX90640 ironbow thermal heatmap, BME688 air quality, 6 persona chromes, Sketchpad, and local Sonus music.</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="ports">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">Charter Decision D17 &amp; D8</div>
+      <h2>Zero-Overlap Colony Port Registry &amp; Licensing</h2>
+      <p class="sec-sub">Every standalone <code>*-RS</code> sibling binds a dedicated loopback/LAN port so the entire colony stack runs side-by-side on one workstation without collisions.</p>
+    </div>
+    <div class="two-col">
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>Port</th><th>Service</th><th>Role</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="mono">127.0.0.1:7320</td><td class="mono">prefrontald</td><td>Project garden index</td></tr>
+            <tr><td class="mono">127.0.0.1:7420</td><td class="mono">astro-hud</td><td>ApexAstro discovery HUD</td></tr>
+            <tr><td class="mono">127.0.0.1:8080</td><td class="mono">sensorhead</td><td>BME688 + MLX90640 I2C bridge</td></tr>
+            <tr><td class="mono">127.0.0.1:8765</td><td class="mono">cerebro-api</td><td>Cerebro REST + Lucida Web</td></tr>
+            <tr><td class="mono">127.0.0.1:8770/71</td><td class="mono">apex-tts/stt</td><td>Kokoro-82M TTS &amp; Whisper STT</td></tr>
+            <tr><td class="mono">0.0.0.0:8787</td><td class="mono">agentd</td><td>Main WS/REST gateway &amp; PWA</td></tr>
+            <tr><td class="mono">0.0.0.0:8788</td><td class="mono">callosum</td><td>Colony dev mesh shim</td></tr>
+            <tr><td class="mono">127.0.0.1:8789</td><td class="mono">apexos-rs-ui</td><td>Slint <code>/snapshot</code> &amp; <code>/state</code></td></tr>
+            <tr><td class="mono">127.0.0.1:8791/92</td><td class="mono">imaginarium</td><td>Media studio &amp; Screening Room</td></tr>
+            <tr><td class="mono">127.0.0.1:8888</td><td class="mono">apexrouter</td><td>Local OpenAI-compat model router</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="cards" style="grid-template-columns:1fr;">
+        <div class="card">
+          <h3>⚖️ Clean Apache-2.0 Core vs. Optional <code>ui-slint</code> (<code>D8</code>)</h3>
+          <p style="margin-bottom:10px">
+            All daemon, protocol, confinement, tool, bridge, and web/PWA crates are strictly
+            <strong>Apache-2.0</strong>, and root <code>Cargo.toml</code> <code>default-members</code>
+            excludes <code>ui-slint</code> so <code>cargo build --workspace</code> produces a 100%
+            permissively-licensed stack.
+          </p>
+          <p>
+            The native <code>ui-slint</code> KMS/DRM &amp; desktop shell is an explicit opt-in package
+            (<code>cargo build -p ui-slint</code>, skipped via <code>install.sh --no-ui</code>) subject
+            to Slint's GPLv3 / Royalty-Free / commercial terms.
+          </p>
+        </div>
+        <div class="card">
+          <h3>🌐 Self-Sufficient Headless Browser &amp; Mobile PWA</h3>
+          <p>
+            Headless GPU and Pi nodes need zero native UI dependencies: <code>http://&lt;node&gt;:8787</code>
+            serves the zero-build PWA with PIN login, reconnect-resilient chat, inline approvals,
+            <strong>Sessions Drawer</strong> (with 1-tap Cerebro distillation), Owner <strong>Node Settings</strong>,
+            and single-use 30s ticketed file downloads.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="block" id="quickstart">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-kicker">From Bare Board to Living Colony Node</div>
+      <h2>60-Second Quick Start</h2>
+    </div>
+    <div class="two-col">
+      <div>
+        <p style="margin:0 0 8px; font-family:var(--mono); font-size:11px; color:var(--ink-2); text-transform:uppercase">1 · One-Shot Provisioner (Pi OS Lite / Debian / Ubuntu)</p>
+        <pre><code># Auto-detects hardware tier, display mode &amp; USB apexos.env:
+curl -fsSL https://raw.githubusercontent.com/buckster123/ApexOS-RS/main/install.sh | sudo bash
+
+# Or configure native Gemini / local ApexRouter non-interactively:
+sudo bash install.sh --gemini-key=AIza... --mode=desktop
+sudo bash install.sh --backend=apexrouter --no-ui
+
+# Pull + rebuild + hot-swap anytime:
+apexos-update</code></pre>
+      </div>
+      <div>
+        <p style="margin:0 0 8px; font-family:var(--mono); font-size:11px; color:var(--ink-2); text-transform:uppercase">2 · Manual Cargo Build &amp; Offline Verification Gauntlet</p>
+        <pre><code>git clone https://github.com/buckster123/ApexOS-RS.git
+cd ApexOS-RS
+
+# Build Apache-2.0 core workspace (+ optional Slint shell):
+cargo build --release --workspace --locked
+cargo build --release -p ui-slint --locked
+
+# Run unit, redteam, bare-metal no_std &amp; watchdog/USB drills:
+cargo test --workspace --exclude ui-slint --locked
+bash deploy/apexos-self-update-drill.sh &amp;&amp; bash deploy/usb/usb-confine-drill.sh</code></pre>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    APEXOS-RS · APACHE-2.0 CORE · BUILT IN PURE RUST BY
+    <a href="https://github.com/buckster123">BUCKSTER123</a> ·
+    SIBLINGS:
+    <a href="https://github.com/buckster123/CerebroCortex-RS">CerebroCortex-RS</a> ·
+    <a href="https://github.com/buckster123/Occipital-RS">Occipital-RS</a> ·
+    <a href="https://github.com/buckster123/Imaginarium-RS">Imaginarium-RS</a> ·
+    <a href="https://github.com/buckster123/Sonus-RS">Sonus-RS</a> ·
+    <a href="https://github.com/buckster123/Aditus-RS">Aditus-RS</a> ·
+    <a href="https://github.com/buckster123/ApexAstro-RS">ApexAstro-RS</a>
+  </div>
+</footer>
+
+<script>
+(() => {
+  // 1. Interactive Architecture Tabs
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.setAttribute('aria-selected', 'false'));
+      document.querySelectorAll('.tab-panel').forEach((p) => p.classList.remove('active'));
+      btn.setAttribute('aria-selected', 'true');
+      const panel = document.getElementById(btn.dataset.tab);
+      if (panel) panel.classList.add('active');
+    });
+  });
+
+  // 2. Interactive Canvas2D Colony, Mandala & BLE Radio Simulator
+  const canvas = document.getElementById('colony-canvas');
+  const ctx = canvas.getContext('2d');
+  const readout = document.getElementById('sim-readout');
+  const tierBadge = document.getElementById('sim-tier-badge');
+  const radioBtn = document.getElementById('sim-radio');
+
+  let lanCut = false;
+  let mandalaTimer = 0;
+  let watchdogPhase = null; // { nodeIdx, phase, t }
+  const packets = [];
+
+  const nodes = [
+    {
+      id: 'andre-rig',
+      title: 'andre-rig (Pro · Ryzen)',
+      sub: 'Gemini v1beta + ApexRouter :8888 · Lucida :8765',
+      x: 270, y: 84, r: 17, color: '#39ff14', ble: false, pulse: 0.4
+    },
+    {
+      id: 'apex-1',
+      title: 'apex-1 (Pi 5 Kiosk + Sensors)',
+      sub: 'KMS/DRM Face · BME688/MLX90640 · ESP32-S3 BLE #1',
+      x: 118, y: 176, r: 15, color: '#38bdf8', ble: true, pulse: 0.2
+    },
+    {
+      id: 'apex-2',
+      title: 'apex-2 (Pi 5 Fabrica Host)',
+      sub: 'KMS/DRM Shell · W2 Mandala Workers · ESP32-S3 BLE #2',
+      x: 422, y: 176, r: 15, color: '#38bdf8', ble: true, pulse: 0.2
+    },
+    {
+      id: 'apex-zero',
+      title: 'apex-zero (Pi Zero 2W · Nano)',
+      sub: '512 MB · ~23 MB FTS5 Cerebro · ESP32-S3 BLE #3',
+      x: 162, y: 276, r: 12, color: '#34d399', ble: true, pulse: 0.1
+    },
+    {
+      id: 'usb-courier',
+      title: 'APEX-field (Tier-4 USB Stick)',
+      sub: 'PSK-sealed blake3 cargo · Beneath-spooled air-gap courier',
+      x: 382, y: 276, r: 12, color: '#f59e0b', ble: false, courier: true, pulse: 0.1
+    }
+  ];
+
+  const links = [
+    { a: 0, b: 1, kind: 'lan' },
+    { a: 0, b: 2, kind: 'lan' },
+    { a: 1, b: 2, kind: 'lan' },
+    { a: 1, b: 3, kind: 'lan' },
+    { a: 1, b: 2, kind: 'ble' },
+    { a: 1, b: 3, kind: 'ble' },
+    { a: 2, b: 3, kind: 'ble' },
+    { a: 2, b: 4, kind: 'usb' },
+    { a: 0, b: 4, kind: 'usb' }
+  ];
+
+  function spawnPacket(a, b, color, label, speed = 0.018) {
+    packets.push({ a, b, t: 0, speed, color, label });
+    nodes[a].pulse = 1.0;
+  }
+
+  document.getElementById('sim-mandala').addEventListener('click', () => {
+    mandalaTimer = 190;
+    if (!lanCut) {
+      spawnPacket(0, 1, '#a78bfa', 'W2 cell-A', 0.02);
+      spawnPacket(0, 2, '#a78bfa', 'W2 cell-B', 0.02);
+      setTimeout(() => {
+        spawnPacket(1, 0, '#39ff14', 'evidence.json', 0.022);
+        spawnPacket(2, 0, '#39ff14', 'evidence.json', 0.022);
+      }, 650);
+      readout.textContent = 'Mandala M2 diamond fanned out from andre-rig → apex-1 & apex-2';
+    } else {
+      spawnPacket(1, 2, '#38bdf8', 'BLE task (188B)', 0.015);
+      spawnPacket(2, 4, '#f59e0b', 'spool cargo', 0.016);
+      readout.textContent = 'LAN down: proof-sized task over BLE Gossip; bulk artifact queued to APEX-field USB';
+    }
+  });
+
+  radioBtn.addEventListener('click', () => {
+    lanCut = !lanCut;
+    radioBtn.classList.toggle('active-mode', lanCut);
+    radioBtn.textContent = lanCut ? '🌐 Restore Wi-Fi / LAN' : '📡 Cut LAN → BLE Radio';
+    tierBadge.textContent = lanCut ? 'TIER 2a · BLE GOSSIP + USB COURIER' : 'TIER 1 · WIFI/LAN UP';
+    tierBadge.style.color = lanCut ? '#fde68a' : '#86efac';
+    if (lanCut) {
+      spawnPacket(1, 2, '#38bdf8', 'HCI adv 223B', 0.016);
+      spawnPacket(1, 3, '#38bdf8', 'HCI adv 223B', 0.016);
+      spawnPacket(2, 4, '#f59e0b', 'blake3 spool', 0.014);
+      readout.textContent = 'ConnectivityState → Minimal: ESP32-S3 raw-HCI BLE Gossip + Tier-4 USB courier active';
+    } else {
+      spawnPacket(1, 0, '#39ff14', 'outbox drain', 0.024);
+      spawnPacket(2, 0, '#39ff14', 'outbox drain', 0.024);
+      readout.textContent = 'ConnectivityState → Full: Wi-Fi/LAN mDNS restored, courier outbox auto-drained';
+    }
+  });
+
+  document.getElementById('sim-dream').addEventListener('click', () => {
+    const kindColor = lanCut ? '#38bdf8' : '#34d399';
+    if (!lanCut) {
+      spawnPacket(0, 1, kindColor, 'dream digest', 0.017);
+      spawnPacket(1, 2, kindColor, 'dream digest', 0.017);
+      spawnPacket(2, 0, kindColor, 'skill_champion', 0.017);
+    } else {
+      spawnPacket(1, 2, '#38bdf8', 'BLE digest ≤96B', 0.014);
+      spawnPacket(2, 3, '#38bdf8', 'BLE digest ≤96B', 0.014);
+    }
+    nodes.forEach((n) => { if (!n.courier) n.pulse = 0.95; });
+    readout.textContent = '8-phase Dream complete: JEPA calibrated, Wilson-LB champions synced across peers';
+  });
+
+  document.getElementById('sim-update').addEventListener('click', () => {
+    watchdogPhase = { nodeIdx: 1, step: 'STAGE & SHA256', ticks: 180 };
+    nodes[1].pulse = 1.0;
+    readout.textContent = 'apex-1: apply_daemon_update → root watchdog backing up agentd.prev & swapping…';
+  });
+
+  canvas.addEventListener('click', (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const sx = (ev.clientX - rect.left) * (canvas.width / rect.width);
+    const sy = (ev.clientY - rect.top) * (canvas.height / rect.height);
+    let hit = null, best = 36;
+    nodes.forEach((n) => {
+      const d = Math.hypot(n.x - sx, n.y - sy);
+      if (d < best) { best = d; hit = n; }
+    });
+    if (hit) {
+      hit.pulse = 1.0;
+      readout.textContent = `${hit.title} — ${hit.sub}`;
+    }
+  });
+
+  // Ambient heartbeat traffic
+  setInterval(() => {
+    if (document.hidden) return;
+    if (lanCut) {
+      spawnPacket(1, 2, '#38bdf8', '', 0.012);
+    } else {
+      const pick = Math.random() > 0.5 ? [0, 1] : [0, 2];
+      spawnPacket(pick[0], pick[1], '#39ff14', '', 0.015);
+    }
+  }, 2800);
+
+  let tick = 0;
+  function draw() {
+    tick++;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle Mandala ring geometry when active
+    if (mandalaTimer > 0) {
+      mandalaTimer--;
+      const alpha = Math.min(1, mandalaTimer / 40) * 0.36;
+      ctx.save();
+      ctx.translate(270, 152);
+      ctx.rotate(tick * 0.006);
+      ctx.strokeStyle = `rgba(167, 139, 250, ${alpha})`;
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 112, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const ang = (i * Math.PI) / 3;
+        const px = Math.cos(ang) * 112, py = Math.sin(ang) * 112;
+        if (i === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Links
+    for (const l of links) {
+      const a = nodes[l.a], b = nodes[l.b];
+      if (l.kind === 'lan' && lanCut) {
+        ctx.save();
+        ctx.setLineDash([3, 7]);
+        ctx.strokeStyle = 'rgba(251, 113, 133, 0.16)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+      if (l.kind === 'ble') {
+        ctx.save();
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = lanCut ? 'rgba(56, 189, 248, 0.62)' : 'rgba(56, 189, 248, 0.18)';
+        ctx.lineWidth = lanCut ? 1.7 : 1.0;
+        ctx.beginPath();
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2 + 16;
+        ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(mx, my, b.x, b.y); ctx.stroke();
+        ctx.restore();
+      } else if (l.kind === 'usb') {
+        ctx.save();
+        ctx.setLineDash([2, 5]);
+        ctx.strokeStyle = lanCut ? 'rgba(245, 158, 11, 0.52)' : 'rgba(245, 158, 11, 0.20)';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.strokeStyle = 'rgba(57, 255, 20, 0.24)';
+        ctx.lineWidth = 1.3;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+    }
+
+    // Packets
+    for (let i = packets.length - 1; i >= 0; i--) {
+      const p = packets[i];
+      p.t += p.speed;
+      if (p.t >= 1) {
+        nodes[p.b].pulse = Math.max(nodes[p.b].pulse, 0.85);
+        packets.splice(i, 1);
+        continue;
+      }
+      const a = nodes[p.a], b = nodes[p.b];
+      const x = a.x + (b.x - a.x) * p.t;
+      const y = a.y + (b.y - a.y) * p.t;
+      ctx.beginPath();
+      ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = p.color;
+      ctx.fill();
+      if (p.label) {
+        ctx.font = '10px ui-monospace, monospace';
+        ctx.fillStyle = 'rgba(228, 236, 248, 0.88)';
+        ctx.fillText(p.label, x + 6, y - 5);
+      }
+    }
+
+    // Watchdog self-update state machine animation
+    if (watchdogPhase) {
+      watchdogPhase.ticks--;
+      if (watchdogPhase.ticks === 120) {
+        watchdogPhase.step = 'SWAP & HEALTH POLL';
+        readout.textContent = 'apex-1: atomic mv → polling /var/lib/agentd/update/health.json…';
+      } else if (watchdogPhase.ticks === 55) {
+        watchdogPhase.step = 'CONFIRMED ✓';
+        readout.textContent = 'apex-1: health.json verified (cognitive_ok + listeners_bound) → update CONFIRMED';
+      } else if (watchdogPhase.ticks <= 0) {
+        watchdogPhase = null;
+      }
+    }
+
+    // Nodes
+    nodes.forEach((n, idx) => {
+      n.pulse *= 0.965;
+      if (n.pulse > 0.05) {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.r + 5 + n.pulse * 9, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(56, 189, 248, ${n.pulse * 0.20})`;
+        ctx.fill();
+      }
+      if (n.ble && lanCut) {
+        const wave = ((tick + idx * 22) % 70) / 70;
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.r + wave * 28, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(56, 189, 248, ${(1 - wave) * 0.45})`;
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+      ctx.fillStyle = '#0c1424';
+      ctx.fill();
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = n.color;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = n.color;
+      ctx.fill();
+
+      ctx.font = '600 11px ui-monospace, monospace';
+      ctx.fillStyle = '#e4ecf8';
+      ctx.textAlign = 'center';
+      ctx.fillText(n.id, n.x, n.y + n.r + 15);
+
+      if (watchdogPhase && watchdogPhase.nodeIdx === idx) {
+        ctx.font = '700 10px ui-monospace, monospace';
+        ctx.fillStyle = watchdogPhase.step.includes('✓') ? '#39ff14' : '#fde68a';
+        ctx.fillText(watchdogPhase.step, n.x, n.y - n.r - 9);
+      }
+    });
+    ctx.textAlign = 'left';
+
+    requestAnimationFrame(draw);
+  }
+  requestAnimationFrame(draw);
+})();
+</script>
+</body>
+</html>

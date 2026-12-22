@@ -48,8 +48,12 @@ jobs:
           cargo test --workspace --exclude ui-slint --locked
           cargo test -p ui-slint --locked
 
-      - name: Validate shell scripts & run self-update + USB confinement drills
+      - name: Validate JS, shell scripts & run self-update + USB confinement drills
         run: |
+          if command -v node >/dev/null 2>&1; then
+            node --check web/app.js
+            node --check web/sw.js
+          fi
           bash -n install.sh scripts/backup-apexos.sh deploy/*.sh deploy/usb/*
           bash deploy/apexos-self-update-drill.sh
           bash deploy/usb/usb-confine-drill.sh
