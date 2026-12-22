@@ -261,15 +261,15 @@ find_key_file() {
     done
   done
 
-  # 2) Probe unmounted removable partitions read-only.
+  # 2) Probe unmounted removable partitions read-only (no `eval` as root — M-23).
   local mp=/run/apexos-usb
   mkdir -p "$mp"
-  local line NAME FSTYPE RM TYPE
-  while IFS= read -r line; do
-    eval "$line"                       # sets NAME FSTYPE RM TYPE from lsblk -P
+  local NAME RM TYPE FSTYPE
+  while read -r NAME RM TYPE FSTYPE; do
     [[ "${TYPE:-}" == "part" ]]   || continue
     [[ "${RM:-0}" == "1" ]]       || continue
     [[ -n "${FSTYPE:-}" ]]        || continue
+    [[ "$NAME" == /dev/* ]]       || continue
     if findmnt -nS "$NAME" &>/dev/null; then continue; fi
     mount -o ro "$NAME" "$mp" 2>/dev/null || continue
     for name in "${KEYFILE_NAMES[@]}"; do
@@ -284,7 +284,7 @@ find_key_file() {
       done < <(find "$mp" -maxdepth 2 -iname "$name" -type f 2>/dev/null || true)
     done
     umount "$mp" 2>/dev/null || true
-  done < <(lsblk -Ppo NAME,FSTYPE,RM,TYPE 2>/dev/null || true)
+  done < <(lsblk -rnpo NAME,RM,TYPE,FSTYPE 2>/dev/null || true)
   rmdir "$mp" 2>/dev/null || true
   return 1
 }
@@ -335,7 +335,7 @@ load_persisted_config() {
     fi
     return 0
   fi
-  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_astro c_ui_root
+  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_astro c_ui_root c_repo_dir
   c_mode=$(_envval "$CONF_FILE" APEXOS_MODE)
   c_tier=$(_envval "$CONF_FILE" APEXOS_TIER)
   c_no_ui=$(_envval "$CONF_FILE" APEXOS_NO_UI)
@@ -348,9 +348,16 @@ load_persisted_config() {
   c_aditus=$(_envval "$CONF_FILE" APEXOS_ADITUS)
   c_astro=$(_envval "$CONF_FILE" APEXOS_ASTRO)
   c_ui_root=$(_envval "$CONF_FILE" APEXOS_UI_AS_ROOT)
+  c_repo_dir=$(_envval "$CONF_FILE" APEXOS_REPO_DIR)
   [[ -n "$c_mode" ]] && ! $MODE_CLI && MODE="$c_mode"
   [[ -n "$c_tier" ]] && ! $TIER_CLI && TIER="$c_tier"
+  [[ -n "$c_repo_dir" && -d "$c_repo_dir" ]] && ! $REPO_DIR_CLI && REPO_DIR="$c_repo_dir"
   [[ -n "$c_no_ui"     ]] && ! $NO_UI_CLI          && { _truthy "$c_no_ui"     && NO_UI=true          || NO_UI=false; }
+  # H-26c: upgrading a previously headless node via `--mode=desktop|kiosk` (without
+  # an explicit `--no-ui`) must re-enable the native UI instead of staying stuck headless.
+  if $MODE_CLI && ! $NO_UI_CLI && [[ "$MODE" == "desktop" || "$MODE" == "kiosk" ]]; then
+    NO_UI=false
+  fi
   [[ -n "$c_no_sensor" ]] && ! $NO_SENSOR_CLI      && { _truthy "$c_no_sensor" && NO_SENSOR=true      || NO_SENSOR=false; }
   [[ -n "$c_no_api"    ]] && ! $NO_CEREBRO_API_CLI && { _truthy "$c_no_api"    && NO_CEREBRO_API=true || NO_CEREBRO_API=false; }
   [[ -n "$c_no_occipital" ]] && ! $NO_OCCIPITAL_CLI && { _truthy "$c_no_occipital" && NO_OCCIPITAL=true || NO_OCCIPITAL=false; }
@@ -404,7 +411,7 @@ IS_DESKTOP=false   # MODE==desktop → build the UI but launch a winit window, n
 # Provenance markers — which knobs were set explicitly on the command line. A CLI
 # flag always wins; stored install.conf and USB provisioning only fill knobs the
 # user did NOT pass. (Precedence: CLI > USB file > install.conf > auto-detect.)
-MODE_CLI=false; TIER_CLI=false
+MODE_CLI=false; TIER_CLI=false; REPO_DIR_CLI=false
 NO_UI_CLI=false; NO_CEREBRO_API_CLI=false; NO_SENSOR_CLI=false; NO_VOICE_CLI=false
 NO_OCCIPITAL_CLI=false; IMAGINARIUM_CLI=false; SONUS_CLI=false; ADITUS_CLI=false; ASTRO_CLI=false
 # Kiosk DRM fallback (SA-13). Default is User=apexos-ui; persist via install.conf.
@@ -414,6 +421,7 @@ for arg in "$@"; do
   case "$arg" in
     -y|--yes)              YES=true ;;
     --tui)                 TUI_FORCE=true ;;
+    --ui)                  NO_UI=false; NO_UI_CLI=true ;;
     --no-ui)               NO_UI=true; NO_UI_CLI=true ;;
     --ui-as-root)          UI_AS_ROOT=true;  UI_AS_ROOT_CLI=true ;;
     --ui-unpriv)           UI_AS_ROOT=false; UI_AS_ROOT_CLI=true ;;
@@ -439,7 +447,7 @@ for arg in "$@"; do
     --ollama-host=*)       OLLAMA_HOST_URL="${arg#*=}" ;;
     --tier=*)              TIER="${arg#*=}"; TIER_CLI=true ;;
     --mode=*)              MODE="${arg#*=}"; MODE_CLI=true ;;
-    --repo-dir=*)          REPO_DIR="${arg#*=}" ;;
+    --repo-dir=*)          REPO_DIR="${arg#*=}"; REPO_DIR_CLI=true ;;
     *) warn "unknown option: $arg" ;;
   esac
 done
@@ -678,7 +686,10 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
     "kiosk"    "Kiosk    — dedicated HDMI display (Pi + monitor)" \
     "headless" "Headless — browser/mobile UI, no local display" \
     "desktop"  "Desktop  — shared monitor, native window (x86 / Mac / desktop-OS Pi)")
-  [[ -n "$MODE_CHOICE" ]] && MODE="$MODE_CHOICE"
+  [[ -n "$MODE_CHOICE" ]] && {
+    MODE="$MODE_CHOICE"
+    ! $NO_UI_CLI && [[ "$MODE" == "kiosk" || "$MODE" == "desktop" ]] && NO_UI=false
+  }
 fi
 # Headless = no local UI. Desktop = build the UI but run it as a winit window in the
 # user's session (app-menu + autostart launcher), NOT the KMS/DRM kiosk service.
@@ -689,14 +700,15 @@ info "Mode: $MODE | Tier: $TIER | Arch: $ARCH"
 
 # ── TUI: Addon checklist (manual only — auto uses sensible defaults) ──────────
 if ! $YES && [[ "$STYLE" == "manual" ]]; then
-  SENSOR_STATE="ON"; $NO_SENSOR && SENSOR_STATE="OFF"
-  API_STATE="ON";    $NO_CEREBRO_API && API_STATE="OFF"
-  UI_STATE="ON";     $NO_UI && UI_STATE="OFF"
-  OCC_STATE="ON";    $NO_OCCIPITAL && OCC_STATE="OFF"
-  IMAG_STATE="OFF";  $NO_IMAGINARIUM || IMAG_STATE="ON"
-  SONUS_STATE="OFF"; $NO_SONUS || SONUS_STATE="ON"
-  ADITUS_STATE="OFF"; $NO_ADITUS || ADITUS_STATE="ON"
-  ASTRO_STATE="OFF";  $NO_ASTRO  || ASTRO_STATE="ON"
+  SENSOR_STATE="ON";  $NO_SENSOR      && SENSOR_STATE="OFF"
+  API_STATE="ON";     $NO_CEREBRO_API && API_STATE="OFF"
+  UI_STATE="ON";      $NO_UI          && UI_STATE="OFF"
+  OCC_STATE="ON";     $NO_OCCIPITAL   && OCC_STATE="OFF"
+  IMAG_STATE="OFF";   $NO_IMAGINARIUM || IMAG_STATE="ON"
+  SONUS_STATE="OFF";  $NO_SONUS       || SONUS_STATE="ON"
+  ADITUS_STATE="OFF"; $NO_ADITUS      || ADITUS_STATE="ON"
+  ASTRO_STATE="OFF";  $NO_ASTRO       || ASTRO_STATE="ON"
+  VOICE_STATE="OFF";  $NO_VOICE       || VOICE_STATE="ON"
 
   ADDONS=$(tui_checklist "Components" \
     "Select the components to install:\n(Space to toggle, Enter to confirm)" \
@@ -708,7 +720,7 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
     "aditus"      "Aditus           Third-party MCP/OpenAPI/skill airlock"      "$ADITUS_STATE" \
     "astro"       "ApexAstro        Autonomous sky surveillance & triage"       "$ASTRO_STATE" \
     "sensor"      "Sensor Head      BME688 air quality + MLX90640 thermal cam"  "$SENSOR_STATE" \
-    "voice"       "Voice            Wake-word + whisper transcription"          "OFF")
+    "voice"       "Voice            Wake-word + whisper transcription"          "$VOICE_STATE")
 
   # Parse whiptail checklist output (space-separated quoted tags)
   echo "$ADDONS" | grep -q '"ui"'          || NO_UI=true
@@ -888,13 +900,8 @@ if [[ -z "$REPO_DIR" ]]; then
   # at .../target. Chown BEFORE pulling so an existing root-owned clone (left by a
   # prior run) can be updated as $BUILD_USER without git "dubious ownership".
   if [[ -d "$REPO_DIR/.git" ]]; then
-    [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$REPO_DIR"
+    [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$REPO_DIR"
     info "Updating existing clone at $REPO_DIR …"
-    # A prior `cargo build` (without --locked) can rewrite the tracked Cargo.lock,
-    # leaving the deploy tree dirty so the next `git pull --ff-only` aborts. Discard
-    # that drift before pulling — the /opt clone mirrors remote, it is not a dev tree.
-    # (target/ is gitignored; the build below now uses --locked so future builds stay
-    # clean, but legacy clones still carry the old drift, so we self-heal here.)
     GIT_RUN=(git -C "$REPO_DIR")
     [[ "$BUILD_USER" != "root" ]] && GIT_RUN=(sudo -u "$BUILD_USER" git -C "$REPO_DIR")
     "${GIT_RUN[@]}" checkout -- Cargo.lock 2>/dev/null || true
@@ -902,7 +909,7 @@ if [[ -z "$REPO_DIR" ]]; then
   else
     info "Cloning ApexOS-RS …"
     git clone --depth=1 https://github.com/buckster123/ApexOS-RS "$REPO_DIR"
-    [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$REPO_DIR"
+    [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$REPO_DIR"
   fi
 fi
 [[ -f "$REPO_DIR/Cargo.toml" ]] || die "Cargo.toml not found in $REPO_DIR"
@@ -1065,7 +1072,9 @@ find /var/lib/agentd -xdev \
 # Workspace is the only tree the tools users may write (2770 setgid).
 chown agentd:apexos-workspace /var/lib/agentd/workspace
 chmod 2770 /var/lib/agentd/workspace
-install -d -o agentd -g apexos-workspace -m 2770 /var/lib/agentd/usb-eject /var/lib/agentd/usb-prep
+install -d -o agentd -g apexos-workspace -m 2770 /var/lib/agentd/usb-eject
+install -d -o agentd -g agentd -m 0700 /var/lib/agentd/usb-prep
+install -d -o root -g root -m 0700 /var/lib/apexos-self-update
 touch /var/lib/agentd/notifications.jsonl
 chown agentd:apexos-workspace /var/lib/agentd/notifications.jsonl
 chmod 660 /var/lib/agentd/notifications.jsonl
@@ -1167,29 +1176,58 @@ ensure_build_swap() {                                   # $1 = desired DISK-BACK
 # can only be slowed, never killed. High-RAM and headless (no ui-slint) builds are untouched.
 BUILD_ENV=()
 RAM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
-if ! $NO_UI && [[ "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]]; then   # < 6 GiB
+if [[ "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]] && { ! $NO_UI || [[ "$RAM_KB" -lt 4718592 ]]; }; then
   BUILD_JOBS=2
-  [[ "$RAM_KB" -lt 4718592 ]] && BUILD_JOBS=1                          # ≤ 4 GiB → serialize fully
-  warn "Low-RAM node ($((RAM_KB / 1024)) MB) — UI build capped: -j$BUILD_JOBS, opt-level 2, LTO off"
+  [[ "$RAM_KB" -lt 4718592 ]] && BUILD_JOBS=1                          # ≤ 4 GiB (incl. headless Pis, M-23) → serialize
+  warn "Low-RAM node ($((RAM_KB / 1024)) MB) — build capped: -j$BUILD_JOBS, opt-level 2, LTO off"
   BUILD_ENV=(
     CARGO_BUILD_JOBS="$BUILD_JOBS"
     CARGO_PROFILE_RELEASE_OPT_LEVEL=2
     CARGO_PROFILE_RELEASE_LTO=off
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
   )
-  ensure_build_swap 6291456                        # top up to ~6 GiB DISK-BACKED swap (07-31: 4 GiB-total sizing OOMed apex2)
+  ensure_build_swap 6291456
 else
-  # Mid-RAM guard (08-07: apex1 OOMed at full -j4 with the UI face + agentd +
-  # cerebro resident — total-RAM gating misses a BUSY board). The full-workspace
-  # release build peaks ~10 GB (measured, 07-31 cgroup memory.peak), so gate on
-  # what's actually AVAILABLE at build start. Binary output is untouched (full
-  # opt-level/LTO) — swap just turns an OOM kill into a slower build.
   AVAIL_KB=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
   if ! $NO_UI && [[ "$AVAIL_KB" -gt 0 && "$AVAIL_KB" -lt 10485760 ]]; then   # < 10 GiB available
     warn "Only $((AVAIL_KB / 1024)) MB RAM available at build start (release build peaks ~10 GB) — topping up build swap"
     ensure_build_swap 6291456
   fi
 fi
+
+# Shared sibling build helper (H-26a, M-23): applies low-RAM bounds on 1-6 GB nodes,
+# captures the real cargo exit status via PIPESTATUS[0] (never swallowed by grep || true),
+# and verifies the target binary exists after a clean compile.
+run_sibling_cargo_build() { # $1=label $2=grep_regex $3...=cargo args
+  local label="$1" filter="$2"; shift 2
+  local sib_env=("${BUILD_ENV[@]}")
+  if [[ ${#sib_env[@]} -eq 0 && "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]]; then
+    local sjobs=2
+    [[ "$RAM_KB" -lt 4718592 ]] && sjobs=1
+    sib_env=(
+      CARGO_BUILD_JOBS="$sjobs"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+      CARGO_PROFILE_RELEASE_LTO=off
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+    )
+    ensure_build_swap 4194304
+  fi
+  local slog
+  slog=$(mktemp "/tmp/apexos-${label}-build.XXXXXX.log")
+  set +e
+  sudo -u "$BUILD_USER" env "${sib_env[@]}" "$CARGO" "$@" 2>&1 \
+    | tee "$slog" \
+    | grep --line-buffered -E "$filter"
+  local rc=${PIPESTATUS[0]}
+  set -e
+  if (( rc != 0 )) || grep -q "^error" "$slog"; then
+    grep -E "(^error|signal: 9)" "$slog" | head -8 || true
+    warn "$label cargo build failed (exit $rc) — see $slog"
+    return 1
+  fi
+  rm -f "$slog"
+  return 0
+}
 
 BUILD_LOG=$(mktemp /tmp/apexos-cargo-build.XXXXXX.log)
 info "Build log → $BUILD_LOG"
@@ -1330,7 +1368,7 @@ if ! $NO_UI; then
     if [[ -n "$DESK_HOME" && -d "$DESK_HOME" && "$BUILD_USER" != "root" ]]; then
       if install -Dm 644 "$REPO_DIR/deploy/apexos-rs-ui.desktop" \
            "$DESK_HOME/.config/autostart/apexos-rs-ui.desktop"; then
-        chown -R "$BUILD_USER":"$BUILD_USER" "$DESK_HOME/.config/autostart" 2>/dev/null || true
+        chown -hR "$BUILD_USER":"$BUILD_USER" "$DESK_HOME/.config/autostart" 2>/dev/null || true
         ok "Autostart for $BUILD_USER (rm ~/.config/autostart/apexos-rs-ui.desktop to disable)"
       fi
     fi
@@ -1351,7 +1389,7 @@ if [[ -d "$REPO_DIR/web" ]]; then
   for f in index.html style.css app.js sw.js manifest.json icon.svg; do
     [[ -f "$REPO_DIR/web/$f" ]] && install -Dm 644 "$REPO_DIR/web/$f" "$WEB_DST/$f"
   done
-  chown -R agentd:agentd "$WEB_DST" 2>/dev/null || true
+  chown -hR agentd:agentd "$WEB_DST" 2>/dev/null || true
   ok "Web UI → $WEB_DST (open http://<node>:8787/ — log in with your profile)"
 else
   warn "web/ not found in repo — browser/PWA UI not installed"
@@ -1415,10 +1453,14 @@ if [[ -d "$REPO_DIR/deploy/usb" ]]; then
       chmod 0755 "$_d"
     fi
   done
-  install -d -o agentd -g agentd /var/lib/agentd/usb-eject 2>/dev/null \
-    || mkdir -p /var/lib/agentd/usb-eject
-  install -d -o agentd -g agentd /var/lib/agentd/usb-prep 2>/dev/null \
-    || mkdir -p /var/lib/agentd/usb-prep
+  # Keep 2770 agentd:apexos-workspace on usb-eject so apexos-tools-fs can drop eject
+  # markers (H-25), while usb-prep stays 0700 agentd:agentd (Owner gateway only).
+  install -d -o agentd -g apexos-workspace -m 2770 /var/lib/agentd/usb-eject
+  chown agentd:apexos-workspace /var/lib/agentd/usb-eject
+  chmod 2770 /var/lib/agentd/usb-eject
+  install -d -o agentd -g agentd -m 0700 /var/lib/agentd/usb-prep
+  chown agentd:agentd /var/lib/agentd/usb-prep
+  chmod 0700 /var/lib/agentd/usb-prep
   systemctl daemon-reload >/dev/null 2>&1 || true
   udevadm control --reload >/dev/null 2>&1 || true
   # Arm the eject + prep watchers now (idempotent on re-runs); the dirs above must exist first.
@@ -1448,25 +1490,24 @@ if ! $NO_OCCIPITAL; then
   esac
 
   occipital_provision() {
-    ensure_bootstrap_deps                              # git/curl/ca-certs (idempotent)
+    ensure_bootstrap_deps
     if [[ -d "$OCCIPITAL_DIR/.git" ]]; then
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$OCCIPITAL_DIR"
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$OCCIPITAL_DIR"
       info "Updating Occipital-RS clone at $OCCIPITAL_DIR …"
       local GIT_OCC=(git -C "$OCCIPITAL_DIR")
       [[ "$BUILD_USER" != "root" ]] && GIT_OCC=(sudo -u "$BUILD_USER" git -C "$OCCIPITAL_DIR")
-      "${GIT_OCC[@]}" checkout -- Cargo.lock 2>/dev/null || true   # self-heal build drift
-      "${GIT_OCC[@]}" pull --ff-only
+      "${GIT_OCC[@]}" checkout -- Cargo.lock 2>/dev/null || true
+      "${GIT_OCC[@]}" pull --ff-only || warn "Occipital-RS git pull --ff-only skipped — building existing checkout"
     else
       info "Cloning Occipital-RS …"
-      git clone --depth=1 https://github.com/buckster123/Occipital-RS "$OCCIPITAL_DIR"
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$OCCIPITAL_DIR"
+      git clone --depth=1 https://github.com/buckster123/Occipital-RS "$OCCIPITAL_DIR" || return 1
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$OCCIPITAL_DIR"
     fi
     info "Building occipital-mcp${OCC_FEATURES:+ ($OCC_FEATURES)} …"
-    # NOT --locked: a foreign repo whose committed lock we don't gate-keep — a stale
-    # lock shouldn't fail the build (the checkout above keeps re-runs from dirtying it).
-    sudo -u "$BUILD_USER" "$CARGO" build --release -p occipital-mcp $OCC_FEATURES \
-      --manifest-path "$OCCIPITAL_DIR/Cargo.toml" 2>&1 \
-      | grep --line-buffered -E "(^[[:space:]]*Compiling occipital|Finished|^error)" || true
+    local occ_args=(build --release -p occipital-mcp)
+    [[ -n "$OCC_FEATURES" ]] && occ_args+=(--features embeddings)
+    occ_args+=(--manifest-path "$OCCIPITAL_DIR/Cargo.toml")
+    run_sibling_cargo_build "occipital" "(^[[:space:]]*Compiling occipital|Finished|^error)" "${occ_args[@]}" || return 1
     [[ -x "$OCCIPITAL_DIR/target/release/occipital-mcp" ]] \
       || { warn "occipital-mcp build produced no binary"; return 1; }
     install -m 755 "$OCCIPITAL_DIR/target/release/occipital-mcp" /usr/local/bin/occipital-mcp
@@ -1506,11 +1547,8 @@ if ! $NO_VOICE; then
       || warn "espeak-ng install failed — Kokoro phonemization + the TTS fallback need it"
 
     info "Building apex-tts (Kokoro sidecar; pulls onnxruntime — first build is heavy) …"
-    # Excluded crate → build by its own manifest. NOT --locked (pinned ort lives in
-    # its own lock; a foreign onnxruntime fetch shouldn't fail on a lock nicety).
-    sudo -u "$BUILD_USER" "$CARGO" build --release \
-      --manifest-path "$REPO_DIR/tools/crates/apex-tts/Cargo.toml" 2>&1 \
-      | grep --line-buffered -E "(^[[:space:]]*Compiling (apex-tts|tts-rs|ort)|Finished|^error)" || true
+    run_sibling_cargo_build "apex-tts" "(^[[:space:]]*Compiling (apex-tts|tts-rs|ort)|Finished|^error)" \
+      build --release --manifest-path "$REPO_DIR/tools/crates/apex-tts/Cargo.toml" || return 1
     local bin="$REPO_DIR/tools/crates/apex-tts/target/release/apex-tts"
     [[ -x "$bin" ]] || { warn "apex-tts build produced no binary"; return 1; }
     install -m 755 "$bin" /usr/local/bin/apex-tts
@@ -1528,7 +1566,7 @@ if ! $NO_VOICE; then
       curl -fSL --retry 3 -o "$voices.tmp" "$KOKORO_VOICES_URL" \
         && mv "$voices.tmp" "$voices" || { rm -f "$voices.tmp"; warn "Kokoro voices download failed"; return 1; }
     fi
-    chown -R agentd:agentd "$KOKORO_DIR" 2>/dev/null || true
+    chown -hR agentd:agentd "$KOKORO_DIR" 2>/dev/null || true
     ok "apex-tts → /usr/local/bin/apex-tts (Kokoro model in $KOKORO_DIR)"
     return 0
   }
@@ -1547,9 +1585,8 @@ if ! $NO_VOICE; then
 
   stt_provision() {
     info "Building apex-stt (Whisper sidecar; compiles whisper.cpp — heavy first build) …"
-    sudo -u "$BUILD_USER" "$CARGO" build --release \
-      --manifest-path "$REPO_DIR/tools/crates/apex-stt/Cargo.toml" 2>&1 \
-      | grep --line-buffered -E "(^[[:space:]]*Compiling (apex-stt|whisper-rs)|Finished|^error)" || true
+    run_sibling_cargo_build "apex-stt" "(^[[:space:]]*Compiling (apex-stt|whisper-rs)|Finished|^error)" \
+      build --release --manifest-path "$REPO_DIR/tools/crates/apex-stt/Cargo.toml" || return 1
     local bin="$REPO_DIR/tools/crates/apex-stt/target/release/apex-stt"
     [[ -x "$bin" ]] || { warn "apex-stt build produced no binary"; return 1; }
     install -m 755 "$bin" /usr/local/bin/apex-stt
@@ -1562,7 +1599,7 @@ if ! $NO_VOICE; then
       curl -fSL --retry 3 -o "$model.tmp" "$WHISPER_GGML_URL" \
         && mv "$model.tmp" "$model" || { rm -f "$model.tmp"; warn "Whisper model download failed"; return 1; }
     fi
-    chown -R agentd:agentd "$WHISPER_DIR" 2>/dev/null || true
+    chown -hR agentd:agentd "$WHISPER_DIR" 2>/dev/null || true
     ok "apex-stt → /usr/local/bin/apex-stt (Whisper model in $WHISPER_DIR)"
     return 0
   }
@@ -1589,25 +1626,22 @@ if ! $NO_IMAGINARIUM; then
   IMAGINARIUM_DIR="$(dirname "$REPO_DIR")/Imaginarium-RS"   # sibling of the ApexOS-RS clone
 
   imaginarium_provision() {
-    ensure_bootstrap_deps                              # git/curl/ca-certs (idempotent)
+    ensure_bootstrap_deps
     if [[ -d "$IMAGINARIUM_DIR/.git" ]]; then
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$IMAGINARIUM_DIR"
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$IMAGINARIUM_DIR"
       info "Updating Imaginarium-RS clone at $IMAGINARIUM_DIR …"
       local GIT_IMAG=(git -C "$IMAGINARIUM_DIR")
       [[ "$BUILD_USER" != "root" ]] && GIT_IMAG=(sudo -u "$BUILD_USER" git -C "$IMAGINARIUM_DIR")
-      "${GIT_IMAG[@]}" checkout -- Cargo.lock 2>/dev/null || true   # self-heal build drift
-      "${GIT_IMAG[@]}" pull --ff-only
+      "${GIT_IMAG[@]}" checkout -- Cargo.lock 2>/dev/null || true
+      "${GIT_IMAG[@]}" pull --ff-only || warn "Imaginarium-RS git pull --ff-only skipped — building existing checkout"
     else
       info "Cloning Imaginarium-RS …"
-      git clone --depth=1 https://github.com/buckster123/Imaginarium-RS "$IMAGINARIUM_DIR"
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$IMAGINARIUM_DIR"
+      git clone --depth=1 https://github.com/buckster123/Imaginarium-RS "$IMAGINARIUM_DIR" || return 1
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$IMAGINARIUM_DIR"
     fi
     info "Building imaginarium (headless CLI — the slint app is not built) …"
-    # NOT --locked: a foreign repo whose committed lock we don't gate-keep (same
-    # stance as occipital); the checkout above keeps re-runs from dirtying it.
-    sudo -u "$BUILD_USER" "$CARGO" build --release -p imaginarium-cli \
-      --manifest-path "$IMAGINARIUM_DIR/Cargo.toml" 2>&1 \
-      | grep --line-buffered -E "(^[[:space:]]*Compiling imaginarium|Finished|^error)" || true
+    run_sibling_cargo_build "imaginarium" "(^[[:space:]]*Compiling imaginarium|Finished|^error)" \
+      build --release -p imaginarium-cli --manifest-path "$IMAGINARIUM_DIR/Cargo.toml" || return 1
     [[ -x "$IMAGINARIUM_DIR/target/release/imaginarium" ]] \
       || { warn "imaginarium build produced no binary"; return 1; }
     install -m 755 "$IMAGINARIUM_DIR/target/release/imaginarium" /usr/local/bin/imaginarium
@@ -1684,25 +1718,22 @@ if ! $NO_SONUS; then
   SONUS_DIR="$(dirname "$REPO_DIR")/Sonus-RS"   # sibling of the ApexOS-RS clone
 
   sonus_provision() {
-    ensure_bootstrap_deps                              # git/curl/ca-certs (idempotent)
+    ensure_bootstrap_deps
     if [[ -d "$SONUS_DIR/.git" ]]; then
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$SONUS_DIR"
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$SONUS_DIR"
       info "Updating Sonus-RS clone at $SONUS_DIR …"
       local GIT_SONUS=(git -C "$SONUS_DIR")
       [[ "$BUILD_USER" != "root" ]] && GIT_SONUS=(sudo -u "$BUILD_USER" git -C "$SONUS_DIR")
-      "${GIT_SONUS[@]}" checkout -- Cargo.lock 2>/dev/null || true   # self-heal build drift
-      "${GIT_SONUS[@]}" pull --ff-only
+      "${GIT_SONUS[@]}" checkout -- Cargo.lock 2>/dev/null || true
+      "${GIT_SONUS[@]}" pull --ff-only || warn "Sonus-RS git pull --ff-only skipped — building existing checkout"
     else
       info "Cloning Sonus-RS …"
-      git clone --depth=1 https://github.com/buckster123/Sonus-RS "$SONUS_DIR"
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$SONUS_DIR"
+      git clone --depth=1 https://github.com/buckster123/Sonus-RS "$SONUS_DIR" || return 1
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$SONUS_DIR"
     fi
     info "Building sonus-mcp …"
-    # NOT --locked: a foreign repo whose committed lock we don't gate-keep (same
-    # stance as occipital/imaginarium); the checkout above keeps re-runs clean.
-    sudo -u "$BUILD_USER" "$CARGO" build --release -p sonus-mcp \
-      --manifest-path "$SONUS_DIR/Cargo.toml" 2>&1 \
-      | grep --line-buffered -E "(^[[:space:]]*Compiling sonus|Finished|^error)" || true
+    run_sibling_cargo_build "sonus" "(^[[:space:]]*Compiling sonus|Finished|^error)" \
+      build --release -p sonus-mcp --manifest-path "$SONUS_DIR/Cargo.toml" || return 1
     [[ -x "$SONUS_DIR/target/release/sonus-mcp" ]] \
       || { warn "sonus-mcp build produced no binary"; return 1; }
     install -m 755 "$SONUS_DIR/target/release/sonus-mcp" /usr/local/bin/sonus-mcp
@@ -1761,21 +1792,20 @@ if ! $NO_ADITUS; then
   aditus_provision() {
     ensure_bootstrap_deps
     if [[ -d "$ADITUS_DIR/.git" ]]; then
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$ADITUS_DIR"
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$ADITUS_DIR"
       info "Updating Aditus-RS clone at $ADITUS_DIR …"
       local GIT_ADITUS=(git -C "$ADITUS_DIR")
       [[ "$BUILD_USER" != "root" ]] && GIT_ADITUS=(sudo -u "$BUILD_USER" git -C "$ADITUS_DIR")
       "${GIT_ADITUS[@]}" checkout -- Cargo.lock 2>/dev/null || true
-      "${GIT_ADITUS[@]}" pull --ff-only
+      "${GIT_ADITUS[@]}" pull --ff-only || warn "Aditus-RS git pull --ff-only skipped — building existing checkout"
     else
       info "Cloning Aditus-RS …"
-      git clone --depth=1 https://github.com/buckster123/Aditus-RS "$ADITUS_DIR"
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$ADITUS_DIR"
+      git clone --depth=1 https://github.com/buckster123/Aditus-RS "$ADITUS_DIR" || return 1
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$ADITUS_DIR"
     fi
     info "Building aditus-mcp + aditus CLI …"
-    sudo -u "$BUILD_USER" "$CARGO" build --release -p aditus-mcp -p aditus-cli \
-      --manifest-path "$ADITUS_DIR/Cargo.toml" 2>&1 \
-      | grep --line-buffered -E "(^[[:space:]]*Compiling aditus|Finished|^error)" || true
+    run_sibling_cargo_build "aditus" "(^[[:space:]]*Compiling aditus|Finished|^error)" \
+      build --release -p aditus-mcp -p aditus-cli --manifest-path "$ADITUS_DIR/Cargo.toml" || return 1
     [[ -x "$ADITUS_DIR/target/release/aditus-mcp" ]] \
       || { warn "aditus-mcp build produced no binary"; return 1; }
     install -m 755 "$ADITUS_DIR/target/release/aditus-mcp" /usr/local/bin/aditus-mcp
@@ -1823,52 +1853,24 @@ if ! $NO_ASTRO; then
   astro_provision() {
     ensure_bootstrap_deps
     if [[ -d "$ASTRO_DIR/.git" ]]; then
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$ASTRO_DIR"
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$ASTRO_DIR"
       info "Updating ApexAstro-RS clone at $ASTRO_DIR …"
       local GIT_ASTRO=(git -C "$ASTRO_DIR")
       [[ "$BUILD_USER" != "root" ]] && GIT_ASTRO=(sudo -u "$BUILD_USER" git -C "$ASTRO_DIR")
       "${GIT_ASTRO[@]}" checkout -- Cargo.lock 2>/dev/null || true
-      "${GIT_ASTRO[@]}" pull --ff-only
+      "${GIT_ASTRO[@]}" pull --ff-only || warn "ApexAstro-RS git pull --ff-only skipped — building existing checkout"
     else
       info "Cloning ApexAstro-RS …"
-      git clone --depth=1 https://github.com/buckster123/ApexAstro-RS "$ASTRO_DIR"
-      [[ "$BUILD_USER" != "root" ]] && chown -R "$BUILD_USER:" "$ASTRO_DIR"
-    fi
-
-    # Low-RAM build guard + temporary disk-backed swap (ignores zram).
-    local ASTRO_BUILD_ENV=()
-    local ASTRO_RAM_KB ASTRO_AVAIL_KB ASTRO_JOBS
-    ASTRO_RAM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
-    ASTRO_AVAIL_KB=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
-    if [[ "$ASTRO_RAM_KB" -gt 0 && "$ASTRO_RAM_KB" -lt 6291456 ]]; then
-      ASTRO_JOBS=2
-      [[ "$ASTRO_RAM_KB" -lt 4718592 ]] && ASTRO_JOBS=1
-      warn "Low-RAM node ($((ASTRO_RAM_KB / 1024)) MB) — ApexAstro build capped: -j$ASTRO_JOBS, opt-level=2, LTO off"
-      ASTRO_BUILD_ENV=(
-        CARGO_BUILD_JOBS="$ASTRO_JOBS"
-        CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-        CARGO_PROFILE_RELEASE_LTO=off
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-      )
-      ensure_build_swap 4194304
-    elif [[ "$ASTRO_AVAIL_KB" -gt 0 && "$ASTRO_AVAIL_KB" -lt 8388608 ]]; then
-      warn "Busy/8GB-class node ($((ASTRO_AVAIL_KB / 1024)) MB RAM available) — capping ApexAstro build to -j2 + swap check"
-      ASTRO_BUILD_ENV=(
-        CARGO_BUILD_JOBS=2
-        CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-        CARGO_PROFILE_RELEASE_LTO=off
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-      )
-      ensure_build_swap 4194304
+      git clone --depth=1 https://github.com/buckster123/ApexAstro-RS "$ASTRO_DIR" || return 1
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$ASTRO_DIR"
     fi
 
     info "Building astro-mcp + apex-astro CLI …"
     local ASTRO_LOCK=()
     [[ -f "$ASTRO_DIR/Cargo.lock" ]] && ASTRO_LOCK=(--locked)
-    sudo -u "$BUILD_USER" env "${ASTRO_BUILD_ENV[@]}" "$CARGO" build --release "${ASTRO_LOCK[@]}" \
-      --bin astro-mcp --bin apex-astro \
-      --manifest-path "$ASTRO_DIR/Cargo.toml" 2>&1 \
-      | grep --line-buffered -E "(^[[:space:]]*Compiling astro|Finished|^error)" || true
+    run_sibling_cargo_build "astro" "(^[[:space:]]*Compiling astro|Finished|^error)" \
+      build --release "${ASTRO_LOCK[@]}" --bin astro-mcp --bin apex-astro \
+      --manifest-path "$ASTRO_DIR/Cargo.toml" || { remove_build_swap; return 1; }
     remove_build_swap
 
     [[ -x "$ASTRO_DIR/target/release/astro-mcp" ]] \
@@ -2004,7 +2006,7 @@ ensure_tools_net_split() {
       echo 'cmd       = "/usr/local/bin/apexos-tools"'
       echo 'args      = ["--class", "net"]'
       echo 'transport = "unix"'
-      echo 'socket    = "/run/apexos/tools-net.sock"'
+      echo 'socket    = "/run/apexos/net/tools.sock"'
       echo 'restart   = "always"'
     } >> "$f"
     ok "apexos-net plugin registered (finding 11 net/no-net split)"
@@ -2018,7 +2020,7 @@ ensure_tools_net_split() {
       echo 'cmd       = "/usr/local/bin/apexos-tools"'
       echo 'args      = ["--class", "dev"]'
       echo 'transport = "unix"'
-      echo 'socket    = "/run/apexos/tools-dev.sock"'
+      echo 'socket    = "/run/apexos/dev/tools.sock"'
       echo 'restart   = "always"'
     } >> "$f"
     ok "apexos-dev plugin registered (finding 11 device split)"
@@ -2036,9 +2038,9 @@ import pathlib, re, sys
 path = pathlib.Path(sys.argv[1])
 text = path.read_text()
 sockets = {
-    "apexos-tools": "/run/apexos/tools-fs.sock",
-    "apexos-net": "/run/apexos/tools-net.sock",
-    "apexos-dev": "/run/apexos/tools-dev.sock",
+    "apexos-tools": "/run/apexos/fs/tools.sock",
+    "apexos-net": "/run/apexos/net/tools.sock",
+    "apexos-dev": "/run/apexos/dev/tools.sock",
 }
 parts = re.split(r"(?=^\[\[plugin\]\])", text, flags=re.M)
 out, changed = [], False
@@ -2220,16 +2222,17 @@ except Exception:
 PYEOF
 }
 
-# Drop LATER duplicate rule keys, quote-insensitively ("key" = and key = are
-# the SAME TOML key — toml_edit's evolution writer emits bare keys, this file
-# ships quoted ones). Keep-first = the live/self-evolved line wins; the later
-# copy is a re-append. $1 in → $2 out.
+# Drop LATER duplicate rule keys PER TOML SECTION (L-13), quote-insensitively.
 policy_dedupe() {
   awk '
+    /^[[:space:]]*\[[^]]+\]/ {
+      sec = $0
+      sub(/^[[:space:]]*/, "", sec); sub(/[[:space:]]*$/, "", sec)
+    }
     /^[[:space:]]*"?[A-Za-z_0-9.*-]+"?[[:space:]]*=/ {
       k = $0
       sub(/^[[:space:]]*/, "", k); sub(/[[:space:]]*=.*$/, "", k); gsub(/"/, "", k)
-      if (k != "mode" && seen[k]++) next
+      if (k != "mode" && seen[sec SUBSEP k]++) next
     }
     { print }
   ' "$1" > "$2"
@@ -2374,7 +2377,7 @@ chown agentd:agentd /etc/agentd/soul.md /etc/agentd/policy.toml \
 touch /etc/agentd/identities.toml
 mkdir -p /etc/agentd/souls
 chown agentd:agentd /etc/agentd/identities.toml
-chown -R agentd:agentd /etc/agentd/souls
+chown -hR agentd:agentd /etc/agentd/souls
 
 # install.conf — persist the resolved deployment shape so a re-run restores it
 # (load_persisted_config above) instead of re-auto-detecting. Non-secret (mode/tier/
@@ -2399,6 +2402,7 @@ write_install_conf() {
     echo "APEXOS_ADITUS=$( $NO_ADITUS && echo false || echo true )"
     echo "APEXOS_ASTRO=$( $NO_ASTRO && echo false || echo true )"
     echo "APEXOS_UI_AS_ROOT=$UI_AS_ROOT"
+    [[ -n "$REPO_DIR" && "$REPO_DIR" != "/opt/ApexOS-RS" ]] && echo "APEXOS_REPO_DIR=$REPO_DIR"
   } > "$tmp"
   chmod 644 "$tmp"; chown root:root "$tmp"
   mv "$tmp" "$CONF_FILE"
@@ -2762,13 +2766,21 @@ hdr "Update command"
 cat > /usr/local/bin/apexos-update <<'UPD'
 #!/usr/bin/env bash
 # ApexOS-RS self-update — pull latest, rebuild, hot-swap binaries + restart.
-# Flags forward to install.sh: `apexos-update --sonus` adds an add-on to this
-# node (persisted in install.conf, so future plain runs keep it updated);
-# `apexos-update --tui` opens the interactive picker seeded with the node's
-# current choices — new add-ons shipped since install appear as new rows.
 set -euo pipefail
 if [[ $EUID -ne 0 ]]; then exec sudo -E "$0" "$@"; fi
 echo "── ApexOS-RS update — pulling, building, hot-swapping… ──"
+_custom_repo=""
+if [[ -f /etc/agentd/install.conf ]]; then
+  _custom_repo=$(grep -aE '^[[:space:]]*APEXOS_REPO_DIR=' /etc/agentd/install.conf 2>/dev/null \
+    | head -1 | sed -E 's/^[^=]*=//; s/^["'"'"']//; s/["'"'"']$//' | tr -d '\r\n' || true)
+fi
+_has_repo_flag=false
+for _a in "$@"; do
+  [[ "$_a" == --repo-dir=* ]] && _has_repo_flag=true
+done
+if ! $_has_repo_flag && [[ -n "$_custom_repo" && -f "$_custom_repo/install.sh" ]]; then
+  exec bash "$_custom_repo/install.sh" --repo-dir="$_custom_repo" "$@"
+fi
 curl -fsSL https://raw.githubusercontent.com/buckster123/ApexOS-RS/main/install.sh | bash -s -- "$@"
 UPD
 chmod 755 /usr/local/bin/apexos-update
@@ -2959,7 +2971,7 @@ if ! $YES && $HAVE_WHIPTAIL; then
   STATUS_BODY+="  • Agent UI:  http://$(hostname -I | awk '{print $1}'):8787\n"
   ! $NO_CEREBRO_API && STATUS_BODY+="  • Cerebro:   http://localhost:8765\n" || true
   ! $NO_UI          && STATUS_BODY+="  • Display:   KMS/DRM on HDMI (auto-started)\n" || true
-  [[ -n "$API_CHECK" ]] && STATUS_BODY+="\n⚠  Add your Anthropic key to $ENV_FILE\n   to enable LLM calls." || true
+  [[ -n "$API_CHECK" ]] && STATUS_BODY+="\n⚠  Configure an API key or local backend in\n   :8787 Settings or $ENV_FILE." || true
   $SENSOR_I2C_PROVISIONED && STATUS_BODY+="\n\n🌡  Sensor head: I2C enabled — REBOOT to activate.\n   BME688/MLX90640 also need the external SensorHead\n   dashboard + SENSORHEAD_URL (see CLAUDE.md)." || true
   STATUS_BODY+="\n\nInstall log: $LOG"
   tui_msg "Installation Complete" "$STATUS_BODY"

@@ -18,7 +18,7 @@ id        = "apexos-tools"
 cmd       = "/usr/local/bin/apexos-tools"
 args      = ["--class", "fs"]
 transport = "unix"
-socket    = "/run/apexos/tools-fs.sock"
+socket    = "/run/apexos/fs/tools.sock"
 restart   = "always"
 
 # Finding 11: net-class worker. http_fetch / screenshot_mirror / notify / ui_query
@@ -28,7 +28,7 @@ id        = "apexos-net"
 cmd       = "/usr/local/bin/apexos-tools"
 args      = ["--class", "net"]
 transport = "unix"
-socket    = "/run/apexos/tools-net.sock"
+socket    = "/run/apexos/net/tools.sock"
 restart   = "always"
 
 # Finding 11: device-class worker. camera_capture + gpio_*. Sibling unit
@@ -38,7 +38,7 @@ id        = "apexos-dev"
 cmd       = "/usr/local/bin/apexos-tools"
 args      = ["--class", "dev"]
 transport = "unix"
-socket    = "/run/apexos/tools-dev.sock"
+socket    = "/run/apexos/dev/tools.sock"
 restart   = "always"
 
 # Sonus — Suno music generation (generate_song / check_status / download_track …).

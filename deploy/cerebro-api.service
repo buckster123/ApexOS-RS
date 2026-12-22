@@ -1,7 +1,7 @@
 [Unit]
 Description=CerebroCortex-RS REST API + dashboard (port 8765)
 After=network.target agentd.service
-Requires=agentd.service
+Wants=agentd.service
 
 [Service]
 Type=simple

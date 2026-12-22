@@ -14,7 +14,7 @@ UMask=0007
 EnvironmentFile=-/etc/agentd/tools.env
 EnvironmentFile=-/etc/agentd/tools-net.env
 Environment=APEXOS_TOOLS_CLASS=net
-ExecStart=/usr/local/bin/apexos-tools --class net --listen /run/apexos/tools-net.sock
+ExecStart=/usr/local/bin/apexos-tools --class net --listen /run/apexos/net/tools.sock
 Restart=on-failure
 RestartSec=2
 
@@ -22,9 +22,9 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/agentd/workspace /run/apexos
+ReadWritePaths=/var/lib/agentd/workspace -/var/lib/agentd/notifications.jsonl /run/apexos/net
 ReadOnlyPaths=/var/lib/agentd/events
-InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus
+InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus -/etc/aditus -/var/lib/aditus/secrets
 
 [Install]
 WantedBy=multi-user.target

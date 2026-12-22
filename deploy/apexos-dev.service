@@ -15,7 +15,7 @@ UMask=0007
 EnvironmentFile=-/etc/agentd/tools.env
 Environment=APEXOS_TOOLS_CLASS=dev
 Environment=APEXOS_NETNS=0
-ExecStart=/usr/local/bin/apexos-tools --class dev --listen /run/apexos/tools-dev.sock
+ExecStart=/usr/local/bin/apexos-tools --class dev --listen /run/apexos/dev/tools.sock
 Restart=on-failure
 RestartSec=2
 
@@ -24,9 +24,9 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes
-ReadWritePaths=/var/lib/agentd/workspace /run/apexos
+ReadWritePaths=/var/lib/agentd/workspace /run/apexos/dev
 ReadOnlyPaths=/var/lib/agentd/events
-InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus
+InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus -/etc/aditus -/var/lib/aditus/secrets
 # udev/gpio/camera enumerate over netlink (kiosk #385).
 BindReadOnlyPaths=/run/udev
 DeviceAllow=/dev/video* rw

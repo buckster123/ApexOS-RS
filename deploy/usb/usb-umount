@@ -1,17 +1,7 @@
 #!/usr/bin/env bash
 # apexos usb-umount — unmount an ApexOS exo-workspace stick. Two call paths:
-#
-#   usb-umount <kernel-dev>        from the udev `remove` event (device gone →
-#                                  resolve the mountpoint from the /run state file)
-#   usb-umount --label APEX-<name> from the UI/agent eject — invoked by the root drain
-#                                  service (apexos-usb-eject) that agentd triggers by
-#                                  dropping a request file (agentd can't sudo under
-#                                  NoNewPrivileges, so it never calls this directly)
-#
-# Always runs as root, from a systemd unit (the mount @.service ExecStop, or the eject
-# drain) — never via sudo. lstat-refuses a symlink mountpoint; umounts only when
-# mountinfo TARGET matches the constructed media path and SOURCE matches the
-# expected device / label. See usb-confine.sh.
+#   usb-umount <kernel-dev>        from systemd BindsTo/udev unplug (device already gone)
+#   usb-umount --label APEX-<name> from the UI/agent live safe-eject drain
 set -euo pipefail
 
 _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,7 +14,9 @@ MNT=""
 STATE=""
 EXPECTED_DEV=""
 EXPECTED_LABEL=""
+LIVE_EJECT=false
 if [[ "${1:-}" == "--label" ]]; then
+  LIVE_EJECT=true
   LABEL="${2:?usage: usb-umount --label APEX-<name>}"
   SAFE_LABEL="$(safe_exo_label "$LABEL" || true)"
   [[ -n "$SAFE_LABEL" ]] || { echo "usb-umount: '$LABEL' is not an APEX-* label" >&2; exit 1; }
@@ -44,9 +36,6 @@ else
     IFS= read -r EXPECTED_DEV || true
     IFS= read -r EXPECTED_LABEL || true
   } < "$STATE"
-  # Never use the stated path — a `media/../../etc` prefix still matches
-  # MEDIA_ROOT/. Reconstruct from the label (or the basename of a legacy
-  # one-line state file).
   if [[ -z "$EXPECTED_LABEL" ]]; then
     EXPECTED_LABEL="$(basename "${_stated_mnt:-}")"
   fi
@@ -59,7 +48,6 @@ assert_under "$MNT" "$MEDIA_ROOT" || exit 1
 assert_not_symlink "$MEDIA_ROOT" "media root" || exit 1
 assert_not_symlink "$MNT" "umount target" || exit 1
 
-# Hostility (symlink / wrong source) is exit 1. Not mounted is 2 — just clean up.
 set +e
 SRC="$(assert_umount_ok "$MNT" "$EXPECTED_DEV" "$EXPECTED_LABEL")"
 rc=$?
@@ -68,10 +56,13 @@ if [[ "$rc" -eq 1 ]]; then
   exit 1
 fi
 if [[ "$rc" -eq 0 ]]; then
-  # Recheck immediately before the syscall.
   assert_not_symlink "$MNT" "umount target" || exit 1
   assert_umount_ok "$MNT" "$EXPECTED_DEV" "$EXPECTED_LABEL" >/dev/null || exit 1
-  sync
+  # Flush only THIS mount on live safe-ejects while the block device still exists;
+  # never run global `sync` on a yanked USB device (stalls block queues, M-24).
+  if $LIVE_EJECT && [[ -b "$(strip_mount_subvol "$SRC")" ]]; then
+    sync -f "$MNT" 2>/dev/null || sync
+  fi
   umount "$MNT" 2>/dev/null || umount -l "$MNT"
   echo "usb-umount: unmounted $MNT (was $SRC)" >&2
 fi

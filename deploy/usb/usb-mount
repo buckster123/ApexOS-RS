@@ -4,16 +4,7 @@
 # it (they confine to AGENTD_WORKSPACE; mounting inside it needs zero code changes).
 #
 # Invoked as root by apexos-usb-mount@.service (triggered by the udev rule on a
-# stick whose filesystem LABEL matches APEX-*). Marker-gated by design: only
-# APEX-* sticks are claimed, so a daily-driver's other USBs are left to the DE.
-#
-#   usb-mount <kernel-dev>        e.g. usb-mount sdb1
-#
-# Safety: mounts noexec,nosuid,nodev; FAT/exFAT get uid=agentd,gid=apexos-workspace
-# (portable; the fs tools worker is a different uid). Media root + unmounted
-# mountpoints are root-owned; helpers lstat and
-# refuse symlinks; mountinfo TARGET + SOURCE are checked immediately before and
-# after mount. See usb-confine.sh.
+# stick whose filesystem LABEL matches APEX-*).
 set -euo pipefail
 
 _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,59 +14,59 @@ _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEV_NAME="${1:?usage: usb-mount <kernel-dev>}"
 safe_kernel_dev "$DEV_NAME" || { echo "usb-mount: unsafe device name '$DEV_NAME'" >&2; exit 1; }
 DEV="/dev/${DEV_NAME}"
-[[ -b "$DEV" ]] || { echo "usb-mount: $DEV is not a block device" >&2; exit 1; }
 [[ ! -L "$DEV" ]] || { echo "usb-mount: $DEV is a symlink — refusing" >&2; exit 1; }
+[[ -b "$DEV" ]] || { echo "usb-mount: $DEV is not a block device" >&2; exit 1; }
 
 MEDIA_ROOT="$(usb_media_root)"
 LABEL="$(blkid -s LABEL -o value "$DEV" 2>/dev/null || true)"
 FSTYPE="$(blkid -s TYPE -o value "$DEV" 2>/dev/null || true)"
 
-# Claim only ApexOS exo-workspace sticks (defense-in-depth; udev already gated).
 SAFE_LABEL="$(safe_exo_label "$LABEL" || true)"
 [[ -n "$SAFE_LABEL" ]] || { echo "usb-mount: $DEV label '$LABEL' is not APEX-* — not claiming" >&2; exit 0; }
+
+write_run_state() {
+  local _run="${APEXOS_USB_RUNDIR:-/run/apexos-usb}"
+  assert_not_symlink "$_run" "usb rundir" || exit 1
+  install -d -o root -g root -m 0755 "$_run"
+  local _st="${_run}/${DEV_NAME}.mnt"
+  [[ ! -L "$_st" ]] || rm -f "$_st"
+  local _tmp
+  _tmp="$(mktemp "${_run}/.mnt.XXXXXX")"
+  printf '%s\n%s\n%s\n' "$MNT" "$DEV" "$SAFE_LABEL" > "$_tmp"
+  chmod 0644 "$_tmp"
+  mv -Tf "$_tmp" "$_st"
+}
 
 ensure_media_root "$MEDIA_ROOT" || exit 1
 MNT="$(prepare_mountpoint "$MEDIA_ROOT" "$SAFE_LABEL")" || exit 1
 
-# Already mounted at this exact path? (idempotent — re-trigger / re-plug is a no-op.)
 if existing="$(mountinfo_source_for "$MNT" || true)" && [[ -n "$existing" ]]; then
   source_is_dev "$existing" "$DEV" \
     || { echo "usb-mount: $MNT already holds $existing, not $DEV" >&2; exit 1; }
   echo "usb-mount: $MNT already mounted" >&2
-  _run="${APEXOS_USB_RUNDIR:-/run/apexos-usb}"
-  install -d -m 755 "$_run"
-  printf '%s\n%s\n%s\n' "$MNT" "$DEV" "$SAFE_LABEL" > "${_run}/${DEV_NAME}.mnt"
+  write_run_state
   exit 0
 fi
 
-# Last look before the mount syscall — close the obvious rename/swap window.
 assert_not_symlink "$MEDIA_ROOT" "media root" || exit 1
 assert_not_symlink "$MNT" "mountpoint" || exit 1
 assert_root_owned_dir "$MNT" "mountpoint" || exit 1
 assert_canonical_mnt "$MNT" "$(realpath -e "$MEDIA_ROOT")/${SAFE_LABEL}" || exit 1
 
 AGENT_UID="$(id -u agentd 2>/dev/null || echo 0)"
-# Group must be apexos-workspace so the fs tools worker (different uid) can
-# write the stick. Fall back to agentd's primary gid on a pre-split node.
 AGENT_GID="$(getent group apexos-workspace 2>/dev/null | cut -d: -f3 || true)"
 [[ -n "$AGENT_GID" ]] || AGENT_GID="$(id -g agentd 2>/dev/null || echo 0)"
 
 case "$FSTYPE" in
   vfat|exfat|msdos)
-    # FAT-family: no on-disk owners — set them at mount time, so the stick is
-    # portable across nodes whatever agentd's uid is there. umask 0007 = owner+group.
     mount -t "$FSTYPE" -o "noexec,nosuid,nodev,uid=${AGENT_UID},gid=${AGENT_GID},umask=0007" "$DEV" "$MNT"
     ;;
   *)
-    # ext4/btrfs/…: on-disk owners apply; mount safely then best-effort chown the
-    # root so agentd can traverse (existing files keep their owners — the portability
-    # caveat is documented; exFAT is the recommended exo-workspace filesystem).
     mount -o "noexec,nosuid,nodev" "$DEV" "$MNT"
-    chown "${AGENT_UID}:${AGENT_GID}" "$MNT" 2>/dev/null || true
+    chown -h "${AGENT_UID}:${AGENT_GID}" "$MNT" 2>/dev/null || true
     ;;
 esac
 
-# Confirm the kernel recorded THIS path + THIS device. If not, unwind.
 got="$(mountinfo_source_for "$MNT" || true)"
 if [[ -z "$got" ]] || ! source_is_dev "$got" "$DEV"; then
   echo "usb-mount: post-mount check failed (source='${got:-none}') — unmounting" >&2
@@ -83,24 +74,18 @@ if [[ -z "$got" ]] || ! source_is_dev "$got" "$DEV"; then
   exit 1
 fi
 
-# Record dev→mountpoint so usb-umount can clean up on an unplug (the device node is
-# gone by then, so we can't re-derive the label).
-_run="${APEXOS_USB_RUNDIR:-/run/apexos-usb}"
-install -d -m 755 "$_run"
-printf '%s\n%s\n%s\n' "$MNT" "$DEV" "$SAFE_LABEL" > "${_run}/${DEV_NAME}.mnt"
-
+write_run_state
 echo "usb-mount: ${DEV} (${FSTYPE:-?}, ${LABEL}) → ${MNT}" >&2
 
-# Best-effort: tell agentd a stick just landed so APEX can greet it proactively (the
-# embodiment block already lists it on the next turn — this is the live, the-moment-you-
-# plug-it nudge). agentd may be down / the call may fail → never let that fail the mount.
-# Loopback + the shared token from agentd's env (this runs as root, outside that env).
+# Best-effort loopback greeting — parses /etc/agentd/env line-by-line, never sourcing it (H-25).
 notify_agentd() {
+  local env_file="${APEXOS_AGENTD_ENV_FILE:-/etc/agentd/env}"
   local token bind port
-  token="$(. /etc/agentd/env 2>/dev/null; echo "${AGENTD_TOKEN:-}")"
-  bind="$(. /etc/agentd/env 2>/dev/null; echo "${AGENTD_BIND:-127.0.0.1:8787}")"
+  token="$(_usb_envval "$env_file" AGENTD_TOKEN)"
+  bind="$(_usb_envval "$env_file" AGENTD_BIND)"
+  [[ -n "$bind" ]] || bind="127.0.0.1:8787"
   port="${bind##*:}"; [[ "$port" =~ ^[0-9]+$ ]] || port=8787
-  [[ -n "$token" ]] || return 0   # no token → no LAN bind → nothing to notify
+  [[ -n "$token" ]] || return 0
   curl -fsS -m 4 -o /dev/null \
     -H "Authorization: Bearer ${token}" -H "Content-Type: application/json" \
     -d "{\"label\":\"${SAFE_LABEL}\"}" \
