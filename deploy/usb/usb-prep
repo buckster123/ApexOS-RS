@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
 # apexos usb-prep — turn a USB stick into an ApexOS exo-workspace ("Use this drive").
 #
-# Privilege-separated like the eject: agentd (non-root, NoNewPrivileges) can't touch a
-# block device, so it drops a prep request and the root apexos-usb-prep drain runs THIS.
-# Never invoked via sudo.
+#   usb-prep relabel <dev> <name>   relabel <dev>'s volume to APEX-<name> (KEEPS files)
+#   usb-prep format  <dev> <name>   wipe <dev> to a clean exFAT APEX-<name>
 #
-#   usb-prep relabel <dev> <name>   relabel <dev>'s volume to APEX-<name> (KEEPS files),
-#                                   write the marker + layout, mount it as an exo-workspace
-#   usb-prep format  <dev> <name>   [slice B] wipe <dev> to a clean exFAT APEX-<name>
-#
-# SAFETY — this is the security boundary. agentd passes a device path, so we re-validate
-# it here and NEVER trust it: the device MUST sit on a USB-transport disk and MUST NOT be
-# (or sit on) the system disk holding / or /boot. Relabel is non-destructive (a wrong pick
-# just renames a volume + adds folders — recoverable); format (slice B) is gated harder.
+# SAFETY (H-25):
+#   1. $DEV must be `/dev/<safe_kernel_dev>`, NOT a symlink, and a real block device.
+#   2. Top-level disk ancestry is climbed recursively (partitions, LUKS, LVM, dm-*) via
+#      `top_disks_for_source`, requiring a single USB-transport root disk (`TRAN=usb`).
+#   3. Every system mount (`/`, `/boot`, `/boot/firmware`, `/var`, `/home`) and active
+#      swap device has btrfs `[/@subvol]` stripped and full `PKNAME` ancestry climbed;
+#      any overlap with $DEV's root disk aborts immediately.
 set -euo pipefail
 
 _HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,33 +21,58 @@ MODE="${1:?usage: usb-prep <relabel|format> <dev> <name>}"
 DEV="${2:?usage: usb-prep <relabel|format> <dev> <name>}"
 NAME="${3:?usage: usb-prep <relabel|format> <dev> <name>}"
 
-# ── Name → APEX-<label> (single safe component, bounded) ─────────────────────
 SAFE_NAME="$(printf '%s' "$NAME" | tr -cd 'A-Za-z0-9._-')"
-[[ -n "$SAFE_NAME" && "$SAFE_NAME" != *..* ]] || { echo "usb-prep: unsafe name '$NAME'" >&2; exit 1; }
+[[ -n "$SAFE_NAME" && "$SAFE_NAME" == "$NAME" && "$SAFE_NAME" != *..* ]] \
+  || { echo "usb-prep: unsafe name '$NAME'" >&2; exit 1; }
 LABEL="APEX-${SAFE_NAME}"
-# exFAT/FAT volume labels max out at 11 chars (exfatlabel/mkfs.exfat ERROR beyond it, not
-# truncate), so APEX- (5) leaves 6 for the name. The gateway enforces this too.
 [[ "${#LABEL}" -le 11 ]] || { echo "usb-prep: name too long (max 6 chars after APEX-)" >&2; exit 1; }
 
 # ── Resolve + HARD-GATE the device (never trust the caller) ──────────────────
+[[ "$DEV" == /dev/* ]] || { echo "usb-prep: $DEV must be a direct /dev/<name> node" >&2; exit 1; }
+DEV_NAME="${DEV#/dev/}"
+safe_kernel_dev "$DEV_NAME" || { echo "usb-prep: unsafe kernel device '$DEV_NAME'" >&2; exit 1; }
+[[ ! -L "$DEV" ]] || { echo "usb-prep: REFUSING symlink device $DEV" >&2; exit 1; }
 [[ -b "$DEV" ]] || { echo "usb-prep: $DEV is not a block device" >&2; exit 1; }
-DEV_NAME="$(basename "$DEV")"                                  # e.g. sdb1
-PARENT="$(lsblk -no PKNAME "$DEV" 2>/dev/null | head -1)"      # e.g. sdb (empty if $DEV is a disk)
-DISK="${PARENT:-$DEV_NAME}"                                    # the top-level disk
 
-# (1) Transport must be USB — never an internal SATA/NVMe/MMC bus.
-TRAN="$(lsblk -dno TRAN "/dev/${DISK}" 2>/dev/null | head -1)"
+mapfile -t DEV_DISKS < <(top_disks_for_source "$DEV" || true)
+(( ${#DEV_DISKS[@]} == 1 )) \
+  || { echo "usb-prep: REFUSING $DEV — could not resolve single root disk (got: ${DEV_DISKS[*]:-none})" >&2; exit 1; }
+DISK="${DEV_DISKS[0]}"
+safe_kernel_dev "$DISK" || { echo "usb-prep: unsafe resolved disk '$DISK'" >&2; exit 1; }
+
+# (1) Transport must be USB — never an internal SATA/NVMe/MMC/virtual bus.
+LSBLK_BIN="${APEXOS_LSBLK_CMD:-lsblk}"
+TRAN="$("$LSBLK_BIN" -dno TRAN "/dev/${DISK}" 2>/dev/null | head -1 | tr -d '[:space:]')"
 [[ "$TRAN" == "usb" ]] || { echo "usb-prep: REFUSING $DEV — disk /dev/$DISK is not USB (TRAN='${TRAN:-?}')" >&2; exit 1; }
 
-# (2) The disk must not hold a system mount (/, /boot, /boot/firmware).
-for m in / /boot /boot/firmware; do
+# (2) The disk must not hold any system mount or active swap (climbs LUKS/LVM/btrfs).
+for m in / /boot /boot/firmware /var /home; do
   src="$(findmnt -no SOURCE --target "$m" 2>/dev/null || true)"
+  src="$(strip_mount_subvol "$src")"
   [[ -n "$src" ]] || continue
-  sdisk="$(lsblk -no PKNAME "$src" 2>/dev/null | head -1)"; sdisk="${sdisk:-$(basename "$src")}"
-  [[ "$sdisk" != "$DISK" ]] || { echo "usb-prep: REFUSING $DEV — /dev/$DISK holds the system mount $m" >&2; exit 1; }
+  while IFS= read -r sdisk; do
+    [[ -n "$sdisk" ]] || continue
+    [[ "$sdisk" != "$DISK" ]] || {
+      echo "usb-prep: REFUSING $DEV — /dev/$DISK backs system mount $m ($src)" >&2
+      exit 1
+    }
+  done < <(top_disks_for_source "$src" || true)
 done
 
-# ── Unmount the device wherever it's currently mounted (e.g. a DE auto-mount) ─
+if [[ -r /proc/swaps ]]; then
+  while IFS= read -r swsrc; do
+    [[ -n "$swsrc" ]] || continue
+    while IFS= read -r sdisk; do
+      [[ -n "$sdisk" ]] || continue
+      [[ "$sdisk" != "$DISK" ]] || {
+        echo "usb-prep: REFUSING $DEV — /dev/$DISK backs active swap ($swsrc)" >&2
+        exit 1
+      }
+    done < <(top_disks_for_source "$swsrc" || true)
+  done < <(awk 'NR>1 {print $1}' /proc/swaps 2>/dev/null || true)
+fi
+
+# ── Unmount the device wherever it's currently mounted ────────────────────────
 while read -r mp; do
   [[ -n "$mp" ]] || continue
   echo "usb-prep: unmounting $DEV from $mp" >&2
@@ -62,16 +85,12 @@ case "$MODE" in
   relabel)
     case "$FSTYPE" in
       exfat)          exfatlabel "$DEV" "$LABEL" >&2 ;;
-      vfat|msdos|fat) fatlabel   "$DEV" "$LABEL" >&2 ;;   # NB: FAT labels uppercase, ≤11 chars
-      "") echo "usb-prep: $DEV has no filesystem — needs format mode (slice B) for a fresh exo-workspace" >&2; exit 1 ;;
+      vfat|msdos|fat) fatlabel   "$DEV" "$LABEL" >&2 ;;
+      "") echo "usb-prep: $DEV has no filesystem — needs format mode for a fresh exo-workspace" >&2; exit 1 ;;
       *)  echo "usb-prep: filesystem '$FSTYPE' can't be relabelled in place — needs format mode" >&2; exit 1 ;;
     esac
     ;;
   format)
-    # DESTRUCTIVE — wipe the device to a fresh exFAT exo-workspace. The hard device
-    # gate above (USB transport, never the system disk) already ran; the UI adds an
-    # explicit erase-confirm. Works on a partition (sdb1) or a blank/whole disk (sdb,
-    # superfloppy) — mkfs.exfat formats whatever $DEV is.
     command -v mkfs.exfat >/dev/null 2>&1 || { echo "usb-prep: mkfs.exfat not found (install exfatprogs)" >&2; exit 1; }
     wipefs -a "$DEV" >&2 2>/dev/null || true
     mkfs.exfat -n "$LABEL" "$DEV" >&2 || { echo "usb-prep: mkfs.exfat failed on $DEV" >&2; exit 1; }
@@ -79,8 +98,6 @@ case "$MODE" in
   *) echo "usb-prep: unknown mode '$MODE'" >&2; exit 1 ;;
 esac
 
-# ── Mount as an exo-workspace + write the marker/layout ──────────────────────
-# Re-probe so blkid/usb-mount see the new label (a relabel doesn't emit an add uevent).
 udevadm trigger --settle --action=change "$DEV" 2>/dev/null || true
 /usr/local/lib/apexos/usb-mount "$DEV_NAME"
 

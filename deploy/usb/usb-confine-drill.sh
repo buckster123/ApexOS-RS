@@ -120,6 +120,54 @@ m_rc=$?
 set -e
 check "usb-mount ../sda exits nonzero" "$([ "$m_rc" -ne 0 ] && echo yes || echo no)" yes
 
+say "=== H-25 & M-24 hardening: non-eval env parser, LUKS/LVM/btrfs ancestry, overmount, drain symlink ==="
+cat > "$ROOT/hostile.env" <<EOF
+export AGENTD_WORKSPACE="$ROOT/parsed-ws"
+AGENTD_TOKEN="\$(touch $ROOT/pwned-by-env)"
+EOF
+unset APEXOS_USB_WORKSPACE
+parsed_ws="$(APEXOS_AGENTD_ENV_FILE="$ROOT/hostile.env" usb_workspace)"
+check "env parser extracts AGENTD_WORKSPACE" "$parsed_ws" "$ROOT/parsed-ws"
+check "env parser NEVER executes command substitution" "$([ -e "$ROOT/pwned-by-env" ] && echo pwned || echo safe)" "safe"
+APEXOS_USB_WORKSPACE="$ROOT/workspace"
+export APEXOS_USB_WORKSPACE
+
+# Fake lsblk simulating nvme0n1 -> nvme0n1p2 -> dm-0 (LUKS) -> dm-1 (LVM) + btrfs [/@]
+cat > "$ROOT/fake-lsblk" <<'FLS'
+#!/usr/bin/env bash
+dev="${*: -1}"
+case "$dev" in
+  */dm-1)      echo "dm-0" ;;
+  */dm-0)      echo "nvme0n1p2" ;;
+  */nvme0n1p2) echo "nvme0n1" ;;
+  */nvme0n1)   echo "" ;;
+  */sdb1)      echo "sdb" ;;
+  */sdb)       echo "" ;;
+esac
+FLS
+chmod +x "$ROOT/fake-lsblk"
+check "btrfs subvol stripped + 3-hop LUKS/LVM climbs to nvme0n1" \
+  "$(APEXOS_LSBLK_CMD="$ROOT/fake-lsblk" top_disks_for_source '/dev/dm-1[/@rootfs]')" "nvme0n1"
+check "USB partition climbs to sdb" \
+  "$(APEXOS_LSBLK_CMD="$ROOT/fake-lsblk" top_disks_for_source '/dev/sdb1')" "sdb"
+
+# Topmost mountinfo resolution when an overmount shadows an older entry (M-24)
+cat > "$ROOT/fake-mountinfo" <<'FMI'
+41 29 8:1 / /mnt/stick rw,relatime - vfat /dev/sda1 rw
+58 41 8:17 / /mnt/stick rw,nosuid,nodev,noexec - exfat /dev/sdb1 rw
+FMI
+check "mountinfo_source_for picks topmost overmount" \
+  "$(APEXOS_MOUNTINFO_PATH="$ROOT/fake-mountinfo" mountinfo_source_for '/mnt/stick')" "/dev/sdb1"
+
+# usb-prep-drain refuses a symlinked *.req file without reading or deleting target
+mkdir -p "$ROOT/prep-reqs"
+printf 'format\n/dev/sda\npwn\n' > "$ROOT/secret-env"
+ln -s "$ROOT/secret-env" "$ROOT/prep-reqs/evil.req"
+AGENTD_USB_PREP_DIR="$ROOT/prep-reqs" "$HERE/usb-prep-drain" >"$ROOT/prep-drain.log" 2>&1
+check "usb-prep-drain unlinked symlink req" "$([ ! -L "$ROOT/prep-reqs/evil.req" ] && echo yes || echo no)" yes
+check "usb-prep-drain preserved symlink target" "$(grep -c '^format$' "$ROOT/secret-env")" "1"
+check "usb-prep-drain logged symlink refusal" "$(grep -c 'refusing symlink' "$ROOT/prep-drain.log")" "1"
+
 say "=== bash -n ==="
 for f in usb-confine.sh usb-mount usb-umount usb-prep usb-prep-drain usb-eject-drain apexos-workspace-init; do
   if bash -n "$HERE/$f"; then PASS=$((PASS+1)); say "  ✓ syntax $f"

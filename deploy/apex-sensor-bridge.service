@@ -1,7 +1,7 @@
 [Unit]
 Description=ApexOS sensor bridge daemon
 After=network.target agentd.service
-Requires=agentd.service
+Wants=agentd.service
 
 [Service]
 Type=simple
