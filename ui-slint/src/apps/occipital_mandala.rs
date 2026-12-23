@@ -252,13 +252,11 @@ pub(crate) fn apply_mandala_render(
     ui.set_mandala_rows(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
     ui.set_mandala_scroll_tick(ui.get_mandala_scroll_tick() + 1);
     ui.global::<FabricaBridge>().invoke_refresh();
-    WINDOWS.with(|w| {
-        if let Some(model) = w.borrow(UiThread::current()).as_ref() {
-            if wm_index_by_kind(model, AppKind::Mandala).is_none() {
-                agent_open_window(ui, model, AppKind::Mandala, false);
-            }
+    if let Some(model) = WINDOWS.with(|w| w.borrow(UiThread::current()).clone()) {
+        if wm_index_by_kind(&model, AppKind::Mandala).is_none() {
+            agent_open_window(ui, &model, AppKind::Mandala, false);
         }
-    });
+    }
 }
 
 /// Strip inline markdown to clean reading text: `[t](u)`→t, `![a](u)`→"🖼 a",
@@ -1001,13 +999,11 @@ pub(crate) fn apply_occipital_render(ui: &AppWindow, r: OccipitalRender) {
     // SAME latch-aware path as ui_open (A3: the standalone suppress flag folded
     // into the generalized latch): a user-closed reader stays closed until the
     // user re-invites it from the menu. Quiet — auto-reveal never toasted.
-    WINDOWS.with(|w| {
-        if let Some(model) = w.borrow(UiThread::current()).as_ref() {
-            if wm_index_by_kind(model, AppKind::Occipital).is_none() {
-                agent_open_window(ui, model, AppKind::Occipital, false);
-            }
+    if let Some(model) = WINDOWS.with(|w| w.borrow(UiThread::current()).clone()) {
+        if wm_index_by_kind(&model, AppKind::Occipital).is_none() {
+            agent_open_window(ui, &model, AppKind::Occipital, false);
         }
-    });
+    }
 }
 
 /// Sample render for `APEX_OCCIPITAL_DEMO` (page|results|recall|dom|click|submit|distill|related)

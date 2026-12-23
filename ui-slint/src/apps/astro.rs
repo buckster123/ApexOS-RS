@@ -223,13 +223,11 @@ pub(crate) fn astro_follow_along_detected(tool_name: &str) -> bool {
 }
 
 pub(crate) fn apply_astro_follow_along(ui: &AppWindow) {
-    WINDOWS.with(|w| {
-        if let Some(model) = w.borrow(UiThread::current()).as_ref() {
-            if wm_index_by_kind(model, AppKind::Astro).is_none() {
-                agent_open_window(ui, model, AppKind::Astro, false);
-            }
+    if let Some(model) = WINDOWS.with(|w| w.borrow(UiThread::current()).clone()) {
+        if wm_index_by_kind(&model, AppKind::Astro).is_none() {
+            agent_open_window(ui, &model, AppKind::Astro, false);
         }
-    });
+    }
     ui.global::<AstroBridge>().invoke_refresh();
 }
 

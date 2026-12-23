@@ -202,16 +202,18 @@ pub(crate) fn refresh_start_apps(ui: &AppWindow, query: &str) {
         })
         .collect();
     let ut = UiThread::current();
-    START_APPS.with(|cell| {
-        if let Some(model) = cell.borrow(ut).as_ref() {
-            model.set_vec(rows);
-        } else {
-            let model = Rc::new(slint::VecModel::from(rows));
-            ui.global::<ShellBridge>()
-                .set_start_apps(slint::ModelRc::from(model.clone()));
-            *cell.borrow_mut(ut) = Some(model);
-        }
-    });
+    // Clone `Option<Rc<_>>` out first so the `Ref` borrow drops BEFORE the `else`
+    // branch runs `borrow_mut` (in Rust 2021, `if let ... = cell.borrow(ut)` keeps
+    // the temporary `Ref` alive across the `else` block and panics on first boot!).
+    let existing = START_APPS.with(|cell| cell.borrow(ut).clone());
+    if let Some(model) = existing {
+        model.set_vec(rows);
+    } else {
+        let model = Rc::new(slint::VecModel::from(rows));
+        ui.global::<ShellBridge>()
+            .set_start_apps(slint::ModelRc::from(model.clone()));
+        START_APPS.with(|cell| *cell.borrow_mut(ut) = Some(model));
+    }
 }
 
 pub(crate) fn geometry_config_path() -> std::path::PathBuf {
