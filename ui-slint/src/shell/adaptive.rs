@@ -178,9 +178,27 @@ pub(crate) fn reflex_table_remove(table: &mut Vec<ReflexRec>, on: &str, app: &st
     table.len() != before
 }
 
+/// Sync the `SettingsBridge.reflexes` view model on the Slint UI thread (`U2`).
+pub(crate) fn sync_settings_reflexes(ui: &AppWindow) {
+    let ut = UiThread::current();
+    let rows: Vec<ReflexItem> = REFLEXES.with(|r| {
+        r.borrow(ut)
+            .iter()
+            .map(|rec| ReflexItem {
+                on_ev: rec.on.clone().into(),
+                action: rec.action.clone().into(),
+                app: rec.app.clone().into(),
+                fires: rec.fires as i32,
+            })
+            .collect()
+    });
+    ui.global::<SettingsBridge>()
+        .set_reflexes(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
+}
+
 /// Apply a `ui_reflex` install/remove verb (the UI is the last validator —
 /// unknown vocab is ignored, not an error). Slint thread only.
-pub(crate) fn apply_ui_reflex(_ui: &AppWindow, args: &serde_json::Value) {
+pub(crate) fn apply_ui_reflex(ui: &AppWindow, args: &serde_json::Value) {
     let on = args["on"].as_str().unwrap_or("");
     let app = args["app"].as_str().unwrap_or("");
     if !REFLEX_TRIGGERS.contains(&on) || kind_from_slug(app).is_none() {
@@ -191,6 +209,7 @@ pub(crate) fn apply_ui_reflex(_ui: &AppWindow, args: &serde_json::Value) {
             REFLEXES.with(|r| reflex_table_remove(&mut r.borrow_mut(UiThread::current()), on, app));
         if removed {
             reflex_save();
+            sync_settings_reflexes(ui);
             notify(
                 ToastKind::Info,
                 format!("⚡ APEX removed a reflex: {on} → {app}"),
@@ -213,6 +232,7 @@ pub(crate) fn apply_ui_reflex(_ui: &AppWindow, args: &serde_json::Value) {
     });
     if installed {
         reflex_save();
+        sync_settings_reflexes(ui);
         notify(
             ToastKind::Success,
             format!("⚡ APEX installed a reflex: {on} → {action} {app}"),
@@ -293,6 +313,7 @@ pub(crate) fn reflex_fire(ui: &AppWindow, trigger: &str) {
             }
         });
         reflex_save();
+        sync_settings_reflexes(ui);
     }
 }
 

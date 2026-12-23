@@ -223,6 +223,9 @@ async fn main() -> anyhow::Result<()> {
     // block reverts to this exact value, which is correct even when AGENTD_MODEL is
     // unset (the per-backend default), unlike re-reading AGENTD_MODEL alone.
     let default_model = boot_cfg.model.clone();
+    if !boot_cfg.thinking_level.is_empty() {
+        let _ = apexos_agent::set_gemini_thinking_level(Some(&boot_cfg.thinking_level));
+    }
     let model_arc = Arc::new(RwLock::new(boot_cfg.model.clone()));
     let backend_arc = Arc::new(RwLock::new(boot_cfg.backend.clone()));
     let oai_base_url_arc = Arc::new(RwLock::new(boot_cfg.oai_base_url.clone()));
@@ -602,6 +605,8 @@ async fn main() -> anyhow::Result<()> {
         Arc::new(std::sync::atomic::AtomicU32::new(rag_boot.idle_gzip_days));
     let session_never_delete = Arc::new(std::sync::atomic::AtomicBool::new(rag_boot.never_delete));
 
+    let gw_supervisor_tx: Arc<std::sync::OnceLock<mpsc::Sender<SupervisorCmd>>> =
+        Arc::new(std::sync::OnceLock::new());
     eprintln!("[agentd] serving UI from {}", ui_dir.display());
     let gw_state = GatewayState {
         bus: handle.clone(),
@@ -692,6 +697,8 @@ async fn main() -> anyhow::Result<()> {
         sessions: Arc::new(std::sync::Mutex::new(
             apexos_gateway::SessionStore::default(),
         )),
+        supervisor_tx: Arc::clone(&gw_supervisor_tx),
+        session_index: session_index.clone(),
     };
     let gw_bind = std::env::var("AGENTD_BIND").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let gw_addr: std::net::SocketAddr = gw_bind.parse()?;
@@ -769,6 +776,7 @@ async fn main() -> anyhow::Result<()> {
         Arc::clone(&mesh_hops),
     );
     let sv_cmd_tx = supervisor.cmd_tx();
+    let _ = gw_supervisor_tx.set(sv_cmd_tx.clone());
     // Rollback channel: applier receives (session, call_id, evolution_id) requests.
     let (rollback_tx, rollback_rx) = mpsc::channel::<(SessionId, ActionId, EvolutionId)>(16);
     supervisor.set_rollback_tx(rollback_tx);
@@ -2702,20 +2710,26 @@ fn spawn_agent_router(
                 // JSONL; abort the in-flight generation; then move/remove the file.
                 Some(req) = retire_rx.recv() => {
                     let sid = SessionId(req.session_id);
-                    session_store.tombstone(sid);
-                    gate.retire(sid);
-                    cascade_cancel(sid, &session_children, &abort_handles).await;
-                    boot_primings.lock().await.remove(&sid);
-                    session_depths.lock().await.remove(&sid);
-                    session_children.lock().await.remove(&sid);
-                    if let Ok(mut ps) = persona_sessions.lock() {
-                        ps.remove(&sid);
+                    if matches!(req.kind, SessionRetireKind::Unarchive) {
+                        session_store.untombstone(sid);
+                        gate.unretire(sid);
+                        apply_session_retire(&session_store, &histories, &session_bindings, req).await;
+                    } else {
+                        session_store.tombstone(sid);
+                        gate.retire(sid);
+                        cascade_cancel(sid, &session_children, &abort_handles).await;
+                        boot_primings.lock().await.remove(&sid);
+                        session_depths.lock().await.remove(&sid);
+                        session_children.lock().await.remove(&sid);
+                        if let Ok(mut ps) = persona_sessions.lock() {
+                            ps.remove(&sid);
+                        }
+                        if let Ok(mut mh) = mesh_hops.lock() {
+                            mh.remove(&sid);
+                        }
+                        engine.clear_session(sid);
+                        apply_session_retire(&session_store, &histories, &session_bindings, req).await;
                     }
-                    if let Ok(mut mh) = mesh_hops.lock() {
-                        mh.remove(&sid);
-                    }
-                    engine.clear_session(sid);
-                    apply_session_retire(&session_store, &histories, &session_bindings, req).await;
                 }
             }
 
@@ -5048,7 +5062,7 @@ async fn apply_session_retire(
             if let Ok(mut b) = bindings.lock() {
                 b.remove(&sid);
             }
-            for ext in ["owner", "agent"] {
+            for ext in ["owner", "agent", "title"] {
                 let _ = tokio::fs::remove_file(store.sessions_dir.join(format!("{}.{ext}", sid.0)))
                     .await;
             }
@@ -5062,7 +5076,7 @@ async fn apply_session_retire(
                         b.remove(&sid);
                     }
                     let arch = store.sessions_dir.join("archive");
-                    for ext in ["owner", "agent"] {
+                    for ext in ["owner", "agent", "title"] {
                         let _ = tokio::fs::rename(
                             store.sessions_dir.join(format!("{}.{ext}", sid.0)),
                             arch.join(format!("{}.{ext}", sid.0)),
@@ -5071,6 +5085,34 @@ async fn apply_session_retire(
                     }
                 }
                 serde_json::json!({ "ok": moved, "session_id": sid.0, "archived": moved })
+            }
+            Err(e) => serde_json::json!({ "ok": false, "error": e }),
+        },
+        SessionRetireKind::Unarchive => match store.unarchive_file(sid).await {
+            Ok(moved) => {
+                if moved {
+                    let arch = store.sessions_dir.join("archive");
+                    for ext in ["owner", "agent", "title"] {
+                        let _ = tokio::fs::rename(
+                            arch.join(format!("{}.{ext}", sid.0)),
+                            store.sessions_dir.join(format!("{}.{ext}", sid.0)),
+                        )
+                        .await;
+                    }
+                    if let Ok(raw_agent) = tokio::fs::read_to_string(
+                        store.sessions_dir.join(format!("{}.agent", sid.0)),
+                    )
+                    .await
+                    {
+                        let clean = raw_agent.trim();
+                        if !clean.is_empty() {
+                            if let Ok(mut b) = bindings.lock() {
+                                b.insert(sid, clean.to_string());
+                            }
+                        }
+                    }
+                }
+                serde_json::json!({ "ok": moved, "session_id": sid.0, "unarchived": moved })
             }
             Err(e) => serde_json::json!({ "ok": false, "error": e }),
         },
@@ -5144,6 +5186,10 @@ impl TurnGate {
     fn retire(&mut self, session: SessionId) {
         self.queued.remove(&session);
         self.retired.insert(session);
+    }
+
+    fn unretire(&mut self, session: SessionId) {
+        self.retired.remove(&session);
     }
 
     #[allow(dead_code)]

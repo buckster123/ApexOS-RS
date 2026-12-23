@@ -69,14 +69,26 @@ pub(crate) fn spawn_ws_loop(
             backoff_secs = 2; // reset on successful connect
             let (mut write, mut read) = ws.split();
 
-            let init = serde_json::json!({"type": "session_init"});
-            write.send(Message::Text(init.to_string())).await.ok();
-            // G5 tier-2: announce the active persona on every (re)connect so the
-            // agent's voice matches the current face from the first turn.
-            let persona_frame = serde_json::json!({
-                "type": "set_persona", "persona": current_persona_slug(),
-            });
-            write.send(Message::Text(persona_frame.to_string())).await.ok();
+            // UB-02: Resume the active session across reconnects via `hello { resume_session }`
+            // instead of the invalid `{"type":"session_init"}` frame (which gateway dropped,
+            // wiping the active conversation!). Skip the gateway's pre-`hello` provisional frame.
+            let resume_sid = state_ws.lock().unwrap_or_else(|e| e.into_inner()).session_id;
+            let mut skip_provisional_init = if let Some(sid) = resume_sid {
+                let hello = serde_json::json!({
+                    "type": "hello",
+                    "resume_session": sid,
+                    "persona": current_persona_slug(),
+                });
+                write.send(Message::Text(hello.to_string())).await.ok();
+                true
+            } else {
+                let persona_frame = serde_json::json!({
+                    "type": "set_persona",
+                    "persona": current_persona_slug(),
+                });
+                write.send(Message::Text(persona_frame.to_string())).await.ok();
+                false
+            };
 
             {
                 let w = ui_weak.clone();
@@ -97,6 +109,12 @@ pub(crate) fn spawn_ws_loop(
                         match msg {
                             Some(Ok(Message::Text(text))) => {
                                 if let Ok(ev) = serde_json::from_str::<Value>(&text) {
+                                    if skip_provisional_init
+                                        && ev["type"].as_str() == Some("session_init")
+                                    {
+                                        skip_provisional_init = false;
+                                        continue;
+                                    }
                                     let ctx = DispatchCtx {
                                         rt_handle:   rt_current.clone(),
                                         http_client: Arc::clone(&client_ws),
@@ -169,9 +187,13 @@ pub(crate) fn dispatch_event(
         "session_init" | "hello" => {
             let id = ev["session_id"].as_u64();
             let history = ev["history"].as_array().cloned().unwrap_or_default();
-            let items = replay_history(&history);
-            let has_history = !items.is_empty();
+            let entries = replay_history_send(&history);
+            let has_history = !entries.is_empty();
             let w = ui_weak.clone();
+            let w_appr = ui_weak.clone();
+            let rt_appr = ctx.rt_handle.clone();
+            let client_appr = Arc::clone(&ctx.http_client);
+            let base_appr = ctx.http_base.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
                     if let Some(id) = id {
@@ -179,14 +201,20 @@ pub(crate) fn dispatch_event(
                         ui.set_status(format!("Session {id}").into());
                         ui.set_current_session_id(id.to_string().into());
                     }
-                    // Fresh/restored session — the adaptive-UI rate rail refills.
                     UI_TURN_MUTATIONS.with(|m| m.set(UiThread::current(), 0));
+                    ui.set_agent_busy(false);
                     clear_messages();
-                    for item in items {
-                        push_message(item);
+                    for entry in entries {
+                        push_message(entry.into_message_item());
                     }
                     if has_history {
-                        bump_scroll(&ui);
+                        bump_force_scroll(&ui);
+                    }
+                    // UB-03: Hydrate any in-flight tool approvals after reconnect / session restore.
+                    if let Some(sid) = id {
+                        rt_appr.spawn(async move {
+                            hydrate_pending_approvals(&client_appr, &base_appr, sid, w_appr).await;
+                        });
                     }
                 }
             })
@@ -204,12 +232,7 @@ pub(crate) fn dispatch_event(
                         role: "agent".into(),
                         text: "".into(),
                         streaming: true,
-                        call_id: "".into(),
-                        tool_name: "".into(),
-                        tool_args: "".into(),
-                        tool_output: "".into(),
-                        tool_status: "".into(),
-                        awaiting_approval: false,
+                        ..Default::default()
                     });
                     bump_scroll(&ui);
                 }
@@ -235,6 +258,26 @@ pub(crate) fn dispatch_event(
     };
 
     match event {
+        // UB-01: Stream Gemini `v1beta` `thought` / Claude thinking / OAI reasoning traces
+        // into a collapsible `ThoughtCard` and flip `agent_busy = true` immediately so the
+        // `■` Stop button is reachable throughout 10–45s reasoning phases.
+        Event::AgentThinking { delta, .. } => {
+            if delta.is_empty() {
+                return;
+            }
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    ui.set_agent_busy(true);
+                    ui.set_face_state("thinking".into());
+                    board_active("thinking…");
+                    append_thought_delta(&delta);
+                    bump_scroll(&ui);
+                }
+            })
+            .ok();
+        }
+
         Event::AgentText { delta, .. } => {
             if delta.is_empty() {
                 return;
@@ -242,8 +285,7 @@ pub(crate) fn dispatch_event(
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
-                    // Lazily create an agent bubble if none is in progress.
-                    // The Rust agentd has no TurnStarted event; Python agentd does.
+                    finish_last_thought_message();
                     let needs_bubble = MESSAGES.with(|m| {
                         m.borrow(UiThread::current())
                             .as_ref()
@@ -264,17 +306,11 @@ pub(crate) fn dispatch_event(
                             role: "agent".into(),
                             text: "".into(),
                             streaming: true,
-                            call_id: "".into(),
-                            tool_name: "".into(),
-                            tool_args: "".into(),
-                            tool_output: "".into(),
-                            tool_status: "".into(),
-                            awaiting_approval: false,
+                            ..Default::default()
                         });
                         ui.set_agent_busy(true);
                         board_active("responding…");
                     }
-                    // Streaming text → APEX is speaking.
                     ui.set_face_state("speaking".into());
                     update_last_agent_message(&delta);
                     bump_scroll(&ui);
@@ -283,8 +319,6 @@ pub(crate) fn dispatch_event(
             .ok();
         }
 
-        // Provider / turn failures (bad key, 4xx, etc.) — must not be silent.
-        // agentd emits Error then TurnComplete; without this arm the chat just goes idle.
         Event::Error { message, .. } => {
             let msg = if message.is_empty() {
                 "turn failed (no detail)".to_string()
@@ -296,16 +330,13 @@ pub(crate) fn dispatch_event(
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
+                    finish_last_thought_message();
+                    finish_last_agent_message();
                     push_message(MessageItem {
                         role: "agent".into(),
                         text: format!("⚠ {msg}").into(),
-                        streaming: false,
-                        call_id: "".into(),
-                        tool_name: "".into(),
-                        tool_args: "".into(),
-                        tool_output: "".into(),
-                        tool_status: "".into(),
-                        awaiting_approval: false,
+                        is_error: true,
+                        ..Default::default()
                     });
                     ui.set_agent_busy(false);
                     ui.set_face_state("idle".into());
@@ -345,14 +376,26 @@ pub(crate) fn dispatch_event(
                             None => board_turn_done(),
                         }
                     }
+                    finish_last_thought_message();
                     finish_last_agent_message();
                     ui.set_agent_busy(false);
-                    // Turn boundary — the adaptive-UI rate rail refills.
                     UI_TURN_MUTATIONS.with(|m| m.set(UiThread::current(), 0));
-                    // Turn done — restore APEX's held emote if it set one this turn,
-                    // else a calm idle (unless mic is live; see below).
                     if !ui.get_recording() {
                         face_rest(&ui);
+                    }
+                    // Drain any type-ahead queued user prompt (`U2`).
+                    let is_main_turn = sess.is_none_or(|s| {
+                        !st.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .subagents
+                            .contains(&s)
+                    });
+                    if is_main_turn {
+                        let queued = ui.global::<AgentBridge>().get_queued_prompt().to_string();
+                        if !queued.is_empty() {
+                            ui.global::<AgentBridge>().set_queued_prompt("".into());
+                            ui.invoke_send_message(queued.into());
+                        }
                     }
                     if tts {
                         // Grab last agent bubble text for TTS
@@ -558,16 +601,14 @@ pub(crate) fn dispatch_event(
                 let w = ui_weak.clone();
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = w.upgrade() {
+                        finish_last_thought_message();
                         push_message(MessageItem {
                             role: "tool".into(),
-                            text: "".into(),
-                            streaming: false,
                             call_id: call_id.into(),
                             tool_name: tool_name.into(),
                             tool_args: tool_args.into(),
-                            tool_output: "".into(),
                             tool_status: "running".into(),
-                            awaiting_approval: false,
+                            ..Default::default()
                         });
                         // Running a tool — APEX is working.
                         ui.set_face_state("thinking".into());
@@ -674,14 +715,12 @@ pub(crate) fn dispatch_event(
                 } else {
                     push_message(MessageItem {
                         role: "tool".into(),
-                        text: "".into(),
-                        streaming: false,
                         call_id: call_id.into(),
                         tool_name: tool_name.into(),
                         tool_args: tool_args.into(),
-                        tool_output: "".into(),
                         tool_status: "running".into(),
                         awaiting_approval: true,
+                        ..Default::default()
                     });
                 }
                 // Pin the latest into view whether the card was just created or

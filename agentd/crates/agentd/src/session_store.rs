@@ -40,6 +40,13 @@ impl SessionStore {
             .insert(id.0);
     }
 
+    pub fn untombstone(&self, id: SessionId) {
+        self.tombstones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id.0);
+    }
+
     pub fn is_tombstoned(&self, id: SessionId) -> bool {
         self.tombstones
             .lock()
@@ -76,6 +83,33 @@ impl SessionStore {
         let moved_gz = fs::rename(&gz, archive_dir.join(format!("{}.jsonl.gz", id.0)))
             .await
             .is_ok();
+        if moved_jsonl || moved_gz {
+            if let Some(idx) = self.index() {
+                let _ = idx.drop_session(id.0);
+            }
+        }
+        Ok(moved_jsonl || moved_gz)
+    }
+
+    /// Move an archived `.jsonl` / `.jsonl.gz` transcript back from `sessions/archive/` into `sessions/` (`U2`).
+    pub async fn unarchive_file(&self, id: SessionId) -> Result<bool, String> {
+        let archive_dir = self.sessions_dir.join("archive");
+        let dst_jsonl = self.session_path(id);
+        let dst_gz = apexos_core::session_gzip::gz_path(&dst_jsonl);
+        if dst_jsonl.exists() || dst_gz.exists() {
+            return Err("live session file already exists".into());
+        }
+        let src_jsonl = archive_dir.join(format!("{}.jsonl", id.0));
+        let src_gz = archive_dir.join(format!("{}.jsonl.gz", id.0));
+        let moved_jsonl = fs::rename(&src_jsonl, &dst_jsonl).await.is_ok();
+        let moved_gz = fs::rename(&src_gz, &dst_gz).await.is_ok();
+        if moved_jsonl {
+            if let Some(idx) = self.index() {
+                let p = dst_jsonl.clone();
+                let sid = id.0;
+                let _ = tokio::task::spawn_blocking(move || idx.catch_up_file(sid, &p)).await;
+            }
+        }
         Ok(moved_jsonl || moved_gz)
     }
 

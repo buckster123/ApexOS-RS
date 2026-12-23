@@ -1,4 +1,6 @@
-//! Node settings, model filtering, provider/cache/voice/sensor controls, and URL launcher.
+//! Categorized 6-tab Settings wiring (`U2`, `UB-10`): safe model filtering,
+//! Anthropic + OAI key rings, Gemini `thinkingConfig`, Session-RAG, Watchdog Health,
+//! Reflex Inspector, and honest JSON `{ "ok": false }` response checks.
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -7,6 +9,7 @@ use serde_json::Value;
 use slint::Model;
 
 use crate::*;
+
 pub(crate) fn replace_models(items: Vec<ModelItem>) {
     MODELS.with(|m| {
         if let Some(model) = m.borrow(UiThread::current()).as_ref() {
@@ -20,18 +23,18 @@ pub(crate) fn replace_models(items: Vec<ModelItem>) {
     });
 }
 
-// The un-filtered model catalog for the Settings picker. An OAI backend's /models can
-// be huge (OpenRouter: hundreds), so the visible list is a capped/filtered view over
-// this cache — `set_models_full` stores + shows the head, `apply_model_filter` narrows.
 thread_local! {
     pub(crate) static MODELS: UiCell<Option<Rc<slint::VecModel<ModelItem>>>> =
         const { UiCell::new(None) };
     pub(crate) static MODELS_FULL: UiCell<Vec<ModelItem>> = const { UiCell::new(Vec::new()) };
 }
 
-pub(crate) fn set_models_full(items: Vec<ModelItem>) {
-    replace_models(items.iter().take(MODELS_VIEW_CAP).cloned().collect());
+pub(crate) fn set_models_full(ui: &AppWindow, items: Vec<ModelItem>) {
+    let total = items.len() as i32;
+    ui.global::<SettingsBridge>().set_models_total_count(total);
+    let current_filter = ui.global::<SettingsBridge>().get_model_filter().to_string();
     MODELS_FULL.with(|f| *f.borrow_mut(UiThread::current()) = items);
+    apply_model_filter(&current_filter);
 }
 
 pub(crate) fn apply_model_filter(filter: &str) {
@@ -51,6 +54,143 @@ pub(crate) fn apply_model_filter(filter: &str) {
     replace_models(view);
 }
 
+/// Honest POST helper (`UB-10` / Charter Honesty Rule #4): inspects BOTH HTTP status
+/// AND JSON `{"ok": false, "error": "..."}` so HTTP 200 error payloads never toast fake success!
+pub(crate) fn check_json_response_ok(status_ok: bool, body: &Value) -> Result<(), String> {
+    if !status_ok {
+        let msg = body["error"]
+            .as_str()
+            .unwrap_or("request failed")
+            .to_string();
+        return Err(msg);
+    }
+    if body.get("ok").and_then(Value::as_bool) == Some(false) {
+        let msg = body["error"]
+            .as_str()
+            .unwrap_or("operation refused by daemon")
+            .to_string();
+        return Err(msg);
+    }
+    Ok(())
+}
+
+async fn post_json_checked(
+    client: &reqwest::Client,
+    url: String,
+    payload: Value,
+) -> Result<Value, String> {
+    let resp = client
+        .post(url)
+        .json(&payload)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status_ok = resp.status().is_success();
+    let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+    check_json_response_ok(status_ok, &body)?;
+    Ok(body)
+}
+
+/// Pure active-provider status line (`UB-10`: never shows false Anthropic warnings on Gemini/ApexRouter/Ollama!).
+pub(crate) fn format_active_provider_status(
+    backend: &str,
+    oai_base_url: &str,
+    anthropic_set: bool,
+    oai_slot_set: bool,
+) -> (bool, String) {
+    match backend {
+        "gemini" => (
+            oai_slot_set,
+            if oai_slot_set {
+                "Native Google Gemini v1beta · GEMINI_API_KEY configured ✓".into()
+            } else {
+                "Native Google Gemini v1beta · GEMINI_API_KEY NOT SET — paste key below".into()
+            },
+        ),
+        "apexrouter" => {
+            let u = if oai_base_url.is_empty() {
+                "http://127.0.0.1:8888/v1"
+            } else {
+                oai_base_url
+            };
+            (true, format!("Local ApexRouter ({u}) · ready ✓"))
+        }
+        "anthropic" => (
+            anthropic_set,
+            if anthropic_set {
+                "Anthropic Messages API · ANTHROPIC_API_KEY configured ✓".into()
+            } else {
+                "Anthropic Messages API · ANTHROPIC_API_KEY NOT SET — paste key below".into()
+            },
+        ),
+        "openrouter" => (
+            oai_slot_set,
+            if oai_slot_set {
+                "OpenRouter (openrouter.ai/api/v1) · API key configured ✓".into()
+            } else {
+                "OpenRouter (openrouter.ai/api/v1) · API key NOT SET — paste key below".into()
+            },
+        ),
+        "xai" => (
+            oai_slot_set,
+            if oai_slot_set {
+                "xAI (api.x.ai/v1) · API key configured ✓".into()
+            } else {
+                "xAI (api.x.ai/v1) · API key NOT SET — paste key below".into()
+            },
+        ),
+        "ollama" => {
+            let u = if oai_base_url.is_empty() {
+                "http://127.0.0.1:11434/v1"
+            } else {
+                oai_base_url
+            };
+            (true, format!("Local Ollama ({u}) · $0 local inference ✓"))
+        }
+        other => {
+            let u = if oai_base_url.is_empty() {
+                "custom endpoint"
+            } else {
+                oai_base_url
+            };
+            (
+                true,
+                format!(
+                    "OpenAI-compatible ({other} · {u}) · key {}",
+                    if oai_slot_set {
+                        "set ✓"
+                    } else {
+                        "optional/unset"
+                    }
+                ),
+            )
+        }
+    }
+}
+
+pub(crate) fn format_update_health(v: &Value) -> (String, String) {
+    let ver = v["version"].as_str().unwrap_or("0.1.0");
+    let health_status = v["health"]["status"].as_str().unwrap_or("healthy");
+    let sha = v["health"]["sha"]
+        .as_str()
+        .or_else(|| v["confirmed"]["sha"].as_str())
+        .map(|s| &s[..s.len().min(8)])
+        .unwrap_or("local");
+    let summary = format!("agentd v{ver} ({sha}) · watchdog status: {health_status}");
+
+    let last = if let Some(ts) = v["confirmed"]["at"].as_str() {
+        format!("✓ Last confirmed update: {sha} at {ts}")
+    } else if let Some(reason) = v["rolled_back"]["reason"].as_str() {
+        format!("↩ Watchdog rolled back prior update: {reason}")
+    } else if let Some(reason) = v["rejected"]["reason"].as_str() {
+        format!("✕ Watchdog rejected prior update: {reason}")
+    } else {
+        "No self-update swaps recorded on this node yet.".into()
+    };
+    (summary, last)
+}
+
 pub(crate) struct SettingsData {
     pub(crate) soul_text: String,
     pub(crate) policy_mode: String,
@@ -68,11 +208,13 @@ pub(crate) struct SettingsData {
     pub(crate) backend: String,
     pub(crate) oai_base_url: String,
     pub(crate) oai_key_set: bool,
+    pub(crate) thinking_level: String,
+    pub(crate) rag_idle_gzip_days: i32,
+    pub(crate) rag_never_delete: bool,
+    pub(crate) update_summary: String,
+    pub(crate) update_last: String,
 }
 
-/// Stepped Settings label for a budget (0 → "off"); non-preset values render as
-/// "<n>k" so an env-seeded custom budget still displays (no button highlights —
-/// that's honest).
 pub(crate) fn history_budget_label(budget: u64) -> String {
     if budget == 0 {
         "off".into()
@@ -81,7 +223,6 @@ pub(crate) fn history_budget_label(budget: u64) -> String {
     }
 }
 
-/// The tapped Settings label → tokens for POST /api/history. Unknown → None.
 pub(crate) fn history_label_tokens(label: &str) -> Option<u64> {
     match label {
         "off" => Some(0),
@@ -93,8 +234,6 @@ pub(crate) fn history_label_tokens(label: &str) -> Option<u64> {
     }
 }
 
-/// The "window in use" readout from GET /api/history: the largest loaded session
-/// (sessions[] arrives sorted desc) against the budget. Empty when nothing loaded.
 pub(crate) fn history_usage_line(h: &serde_json::Value) -> String {
     let (sid, est) = match h["sessions"].as_array().and_then(|a| a.first()) {
         Some(s) => (
@@ -120,10 +259,8 @@ pub(crate) fn history_usage_line(h: &serde_json::Value) -> String {
     }
 }
 
-// Fetch /api/status, /api/soul, /api/models, /api/cache, /api/history,
-// /api/sensors/config, /api/voice, /api/backend in parallel.
 pub(crate) async fn fetch_settings(client: &reqwest::Client, base_url: &str) -> SettingsData {
-    let (status, soul, models_resp, cache, history, sensors, voice, backend) = tokio::join!(
+    let (status, soul, models_resp, cache, history, sensors, voice, backend, rag, upd) = tokio::join!(
         json_get(client, format!("{base_url}/api/status")),
         json_get(client, format!("{base_url}/api/soul")),
         json_get(client, format!("{base_url}/api/models")),
@@ -132,6 +269,8 @@ pub(crate) async fn fetch_settings(client: &reqwest::Client, base_url: &str) -> 
         json_get(client, format!("{base_url}/api/sensors/config")),
         json_get(client, format!("{base_url}/api/voice")),
         json_get(client, format!("{base_url}/api/backend")),
+        json_get(client, format!("{base_url}/api/session-rag")),
+        json_get(client, format!("{base_url}/api/update/status")),
     );
     let models: Vec<ModelItem> = models_resp["models"]
         .as_array()
@@ -142,20 +281,27 @@ pub(crate) async fn fetch_settings(client: &reqwest::Client, base_url: &str) -> 
             model_name: m["name"].as_str().unwrap_or("").into(),
         })
         .collect();
+    let (update_summary, update_last) = format_update_health(&upd);
+    let anthropic_set = backend["anthropic_key_set"]
+        .as_bool()
+        .or_else(|| status["api_key_set"].as_bool())
+        .unwrap_or(false);
     SettingsData {
         soul_text: soul["content"].as_str().unwrap_or("").to_string(),
         policy_mode: status["policy_mode"]
             .as_str()
             .unwrap_or("suggest")
             .to_string(),
-        current_model: status["model"].as_str().unwrap_or("").to_string(),
-        api_key_set: status["api_key_set"].as_bool().unwrap_or(false),
+        current_model: status["model"]
+            .as_str()
+            .or_else(|| backend["model"].as_str())
+            .unwrap_or("")
+            .to_string(),
+        api_key_set: anthropic_set,
         models,
-        // Defaults (caching on, 5m) if agentd predates /api/cache.
         cache_enabled: cache["enabled"].as_bool().unwrap_or(true),
         cache_conversation: cache["cache_conversation"].as_bool().unwrap_or(true),
         cache_ttl: cache["ttl"].as_str().unwrap_or("5m").to_string(),
-        // Defaults ("120k", no readout) if agentd predates /api/history.
         history_budget_label: history["budget"]
             .as_u64()
             .map(history_budget_label)
@@ -177,16 +323,24 @@ pub(crate) async fn fetch_settings(client: &reqwest::Client, base_url: &str) -> 
             .to_string(),
         oai_base_url: backend["oai_base_url"].as_str().unwrap_or("").to_string(),
         oai_key_set: backend["oai_key_set"].as_bool().unwrap_or(false),
+        thinking_level: backend["thinking_level"]
+            .as_str()
+            .unwrap_or("auto")
+            .to_string(),
+        rag_idle_gzip_days: rag["idle_gzip_days"].as_u64().unwrap_or(7) as i32,
+        rag_never_delete: rag["never_delete"].as_bool().unwrap_or(true),
+        update_summary,
+        update_last,
     }
 }
-
-// POST /api/run to fetch CPU / RAM / disk percentages from the server.
-// Returns (cpu_pct, ram_pct, disk_pct) on success.
 
 pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
     let rt = &shared.rt;
     let http_client = Arc::clone(&shared.http);
     let http_base = &shared.http_base;
+
+    sync_settings_reflexes(ui);
+
     // ── refresh-settings callback ─────────────────────────────────────────────
     let rt_h_stg = rt.clone();
     let client_stg = Arc::clone(&http_client);
@@ -198,8 +352,6 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let ui_w = ui_weak_stg.clone();
         rt_h_stg.spawn(async move {
             let data = fetch_settings(&client, &base).await;
-            // Slice 3e: who am I (session-token login) + is my profile this device's
-            // auto-login default? `me.user_id` is null for the admin/device token.
             let me = json_get(&client, format!("{base}/api/auth/me")).await;
             let me_id = me["user_id"].as_str().unwrap_or("").to_string();
             let me_name = me["name"].as_str().unwrap_or("").to_string();
@@ -209,6 +361,12 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
                 .unwrap_or("")
                 .to_string();
             let is_default = !me_id.is_empty() && me_id == default_user;
+            let (active_ready, active_status) = format_active_provider_status(
+                &data.backend,
+                &data.oai_base_url,
+                data.api_key_set,
+                data.oai_key_set,
+            );
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
                     ui.set_soul_text(data.soul_text.into());
@@ -226,17 +384,144 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
                     ui.set_settings_backend(data.backend.into());
                     ui.set_settings_oai_url(data.oai_base_url.into());
                     ui.set_settings_oai_key_set(data.oai_key_set);
+
+                    let sb = ui.global::<SettingsBridge>();
+                    sb.set_thinking_level(data.thinking_level.into());
+                    sb.set_active_key_set(active_ready);
+                    sb.set_active_provider_status(active_status.into());
+                    sb.set_rag_idle_gzip_days(data.rag_idle_gzip_days);
+                    sb.set_rag_never_delete(data.rag_never_delete);
+                    sb.set_update_health_summary(data.update_summary.into());
+                    sb.set_update_last_event(data.update_last.into());
+
                     LOGIN_ME.with(|m| *m.borrow_mut(UiThread::current()) = me_id);
                     ui.set_settings_login_user_name(me_name.into());
                     ui.set_settings_login_is_default(is_default);
-                    set_models_full(data.models);
+                    set_models_full(&ui, data.models);
+                    sync_settings_reflexes(&ui);
                 }
             })
             .ok();
         });
     });
 
-    // Slice 3e: set/clear this device's auto-login default = the logged-in profile.
+    // ── SettingsBridge callbacks: Anthropic key, Thinking, Session-RAG, Reflex remove ──
+    {
+        let rt_h = rt.clone();
+        let client_c = Arc::clone(&http_client);
+        let base_c = http_base.clone();
+        let ui_w = ui.as_weak();
+        ui.global::<SettingsBridge>()
+            .on_save_anthropic_key(move |key| {
+                let k = key.trim().to_string();
+                if k.is_empty() {
+                    return;
+                }
+                let (client, base, uw) = (Arc::clone(&client_c), base_c.clone(), ui_w.clone());
+                rt_h.spawn(async move {
+                    match post_json_checked(
+                        &client,
+                        format!("{base}/api/keys"),
+                        serde_json::json!({ "anthropic": k }),
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            notify(ToastKind::Success, "Anthropic API key saved");
+                            slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = uw.upgrade() {
+                                    ui.set_settings_api_key_set(true);
+                                    ui.invoke_refresh_settings();
+                                }
+                            })
+                            .ok();
+                        }
+                        Err(e) => notify(ToastKind::Error, format!("Failed to save key: {e}")),
+                    }
+                });
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let client_c = Arc::clone(&http_client);
+        let base_c = http_base.clone();
+        let ui_w = ui.as_weak();
+        ui.global::<SettingsBridge>()
+            .on_set_thinking_level(move |lvl| {
+                let l = lvl.to_string();
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.global::<SettingsBridge>()
+                        .set_thinking_level(l.clone().into());
+                }
+                let (client, base) = (Arc::clone(&client_c), base_c.clone());
+                rt_h.spawn(async move {
+                    match post_json_checked(
+                        &client,
+                        format!("{base}/api/backend"),
+                        serde_json::json!({ "thinking_level": l }),
+                    )
+                    .await
+                    {
+                        Ok(_) => notify(ToastKind::Info, "Thinking effort updated"),
+                        Err(e) => notify(ToastKind::Error, format!("Thinking update failed: {e}")),
+                    }
+                });
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let client_c = Arc::clone(&http_client);
+        let base_c = http_base.clone();
+        let ui_w = ui.as_weak();
+        ui.global::<SettingsBridge>()
+            .on_set_session_rag(move |days, never_del| {
+                if let Some(ui) = ui_w.upgrade() {
+                    let sb = ui.global::<SettingsBridge>();
+                    sb.set_rag_idle_gzip_days(days);
+                    sb.set_rag_never_delete(never_del);
+                }
+                let (client, base) = (Arc::clone(&client_c), base_c.clone());
+                rt_h.spawn(async move {
+                    match post_json_checked(
+                        &client,
+                        format!("{base}/api/session-rag"),
+                        serde_json::json!({
+                            "idle_gzip_days": days.max(0) as u64,
+                            "never_delete": never_del,
+                        }),
+                    )
+                    .await
+                    {
+                        Ok(_) => notify(ToastKind::Info, "Session-RAG archival updated"),
+                        Err(e) => {
+                            notify(ToastKind::Error, format!("Session-RAG update failed: {e}"))
+                        }
+                    }
+                });
+            });
+    }
+    {
+        let ui_w = ui.as_weak();
+        ui.global::<SettingsBridge>()
+            .on_remove_reflex(move |on_ev, app| {
+                let removed = REFLEXES.with(|r| {
+                    reflex_table_remove(
+                        &mut r.borrow_mut(UiThread::current()),
+                        on_ev.as_str(),
+                        app.as_str(),
+                    )
+                });
+                if removed {
+                    reflex_save();
+                    if let Some(ui) = ui_w.upgrade() {
+                        sync_settings_reflexes(&ui);
+                    }
+                    notify(ToastKind::Info, format!("Removed reflex: {on_ev} → {app}"));
+                }
+            });
+    }
+
+    // ── Auto-login default ────────────────────────────────────────────────────
     let rt_h_dl = rt.clone();
     let client_dl = Arc::clone(&http_client);
     let base_dl = http_base.clone();
@@ -245,57 +530,53 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let me = LOGIN_ME.with(|m| m.borrow(UiThread::current()).clone());
         if me.is_empty() {
             return;
-        } // admin/device token — no profile to default
+        }
         let user_id = if enabled { me } else { String::new() };
         let client = Arc::clone(&client_dl);
         let base = base_dl.clone();
         let ui_w = ui_weak_dl.clone();
         rt_h_dl.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/auth/default"))
-                .json(&serde_json::json!({ "user_id": user_id }))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(
-                    ToastKind::Success,
-                    if enabled {
-                        "Auto-login set for this device"
-                    } else {
-                        "Auto-login cleared"
-                    },
-                );
-                slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = ui_w.upgrade() {
-                        ui.set_settings_login_is_default(enabled);
-                    }
-                })
-                .ok();
-            } else {
-                notify(ToastKind::Error, "Couldn't update auto-login");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/auth/default"),
+                serde_json::json!({ "user_id": user_id }),
+            )
+            .await
+            {
+                Ok(_) => {
+                    notify(
+                        ToastKind::Success,
+                        if enabled {
+                            "Auto-login set for this device"
+                        } else {
+                            "Auto-login cleared"
+                        },
+                    );
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.set_settings_login_is_default(enabled);
+                        }
+                    })
+                    .ok();
+                }
+                Err(e) => notify(ToastKind::Error, format!("Couldn't update auto-login: {e}")),
             }
         });
     });
 
-    // ── Tier-A parity apps: refresh + mesh peer actions ───────────────────────
-
+    // ── Browser URL launcher ──────────────────────────────────────────────────
     let rt_h_url = rt.clone();
     ui.on_open_url(move |url| {
         let u = url.to_string();
         if u.is_empty() {
             return;
         }
-        // Never toast the raw token (Lucida URLs carry ?token=).
         let shown = redact_ws_url(&u);
         notify(ToastKind::Info, format!("Opening {shown}…"));
         let prog = std::env::var("BROWSER")
             .ok()
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "xdg-open".into());
-        // Run + reap on the blocking pool without leaking AGENTD_TOKEN in env (`H-21`).
         rt_h_url.spawn_blocking(move || {
             match std::process::Command::new(&prog)
                 .env_remove("AGENTD_TOKEN")
@@ -313,7 +594,7 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         });
     });
 
-    // ── save-soul callback ────────────────────────────────────────────────────
+    // ── save-soul callback (`UB-10`: honest body check) ───────────────────────
     let rt_h_soul = rt.clone();
     let client_soul = Arc::clone(&http_client);
     let base_soul = http_base.clone();
@@ -322,86 +603,72 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let base = base_soul.clone();
         let content = text.to_string();
         rt_h_soul.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/soul"))
-                .json(&serde_json::json!({"content": content}))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Success, "Soul saved");
-            } else {
-                notify(ToastKind::Error, "Failed to save soul");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/soul"),
+                serde_json::json!({ "content": content }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Success, "Soul saved"),
+                Err(e) => notify(ToastKind::Error, format!("Failed to save soul: {e}")),
             }
         });
     });
 
-    // ── set-policy callback ───────────────────────────────────────────────────
+    // ── set-policy callback (`UB-10`) ─────────────────────────────────────────
     let rt_h_pol = rt.clone();
     let client_pol = Arc::clone(&http_client);
     let base_pol = http_base.clone();
     let ui_weak_pol = ui.as_weak();
     ui.on_set_policy(move |mode| {
         let mode_str = mode.to_string();
-        // Optimistic UI update
         if let Some(ui) = ui_weak_pol.upgrade() {
             ui.set_settings_policy(mode_str.clone().into());
         }
         let client = Arc::clone(&client_pol);
         let base = base_pol.clone();
         rt_h_pol.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/policy"))
-                .json(&serde_json::json!({"mode": mode_str}))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "Policy updated");
-            } else {
-                notify(ToastKind::Error, "Failed to update policy");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/policy"),
+                serde_json::json!({ "mode": mode_str }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "Policy updated"),
+                Err(e) => notify(ToastKind::Error, format!("Failed to update policy: {e}")),
             }
         });
     });
 
-    // ── set-model callback ────────────────────────────────────────────────────
+    // ── set-model callback (`UB-10`) ──────────────────────────────────────────
     let rt_h_mod = rt.clone();
     let client_mod = Arc::clone(&http_client);
     let base_mod = http_base.clone();
     let ui_weak_mod = ui.as_weak();
     ui.on_set_model(move |model_id| {
         let id = model_id.to_string();
-        // Optimistic: update current-model display and highlight
         if let Some(ui) = ui_weak_mod.upgrade() {
             ui.set_settings_model(id.clone().into());
         }
         let client = Arc::clone(&client_mod);
         let base = base_mod.clone();
         rt_h_mod.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/model"))
-                .json(&serde_json::json!({"model": id}))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "Model switched");
-            } else {
-                notify(ToastKind::Error, "Failed to switch model");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/model"),
+                serde_json::json!({ "model": id }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "Model switched"),
+                Err(e) => notify(ToastKind::Error, format!("Failed to switch model: {e}")),
             }
         });
     });
 
-    // ── set-backend callback ──────────────────────────────────────────────────
-    // Chip tap → POST /api/backend (live next turn, persisted server-side). The
-    // server pins openrouter/xai canonical URLs itself; a full settings refetch then
-    // pulls the new backend's model catalog into the picker.
+    // ── set-backend callback (`UB-10`: clears stale filter + checks JSON ok) ──
     let rt_h_be = rt.clone();
     let client_be = Arc::clone(&http_client);
     let base_be = http_base.clone();
@@ -410,23 +677,21 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let b = backend.to_string();
         if let Some(ui) = ui_weak_be.upgrade() {
             ui.set_settings_backend(b.clone().into());
+            ui.global::<SettingsBridge>().set_model_filter("".into());
         }
         let client = Arc::clone(&client_be);
         let base = base_be.clone();
         let ui_w = ui_weak_be.clone();
         rt_h_be.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/backend"))
-                .json(&serde_json::json!({"backend": b}))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "Backend switched");
-            } else {
-                notify(ToastKind::Error, "Failed to switch backend");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/backend"),
+                serde_json::json!({ "backend": b }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "Backend switched"),
+                Err(e) => notify(ToastKind::Error, format!("Failed to switch backend: {e}")),
             }
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
@@ -437,8 +702,7 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         });
     });
 
-    // ── apply-endpoint callback ───────────────────────────────────────────────
-    // A typed URL (APPLY) or a discovered endpoint row → adopt backend + URL.
+    // ── apply-endpoint callback (`UB-10`) ─────────────────────────────────────
     let rt_h_ep = rt.clone();
     let client_ep = Arc::clone(&http_client);
     let base_ep = http_base.clone();
@@ -449,18 +713,15 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let base = base_ep.clone();
         let ui_w = ui_weak_ep.clone();
         rt_h_ep.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/backend"))
-                .json(&serde_json::json!({"backend": k, "oai_base_url": u}))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "Endpoint adopted");
-            } else {
-                notify(ToastKind::Error, "Failed to set endpoint");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/backend"),
+                serde_json::json!({ "backend": k, "oai_base_url": u }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "Endpoint adopted"),
+                Err(e) => notify(ToastKind::Error, format!("Failed to set endpoint: {e}")),
             }
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui_w.upgrade() {
@@ -471,9 +732,7 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         });
     });
 
-    // ── save-oai-key callback ─────────────────────────────────────────────────
-    // Writes the active backend's key-ring slot (oai | openrouter | xai) so cloud
-    // keys coexist — no more overwriting OpenRouter when pasting an xAI key.
+    // ── save-oai-key callback (`UB-10`) ───────────────────────────────────────
     let rt_h_key = rt.clone();
     let client_key = Arc::clone(&http_client);
     let base_key = http_base.clone();
@@ -483,7 +742,6 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let client = Arc::clone(&client_key);
         let base = base_key.clone();
         let ui_w = ui_weak_key.clone();
-        // Read the live Settings backend so we hit the right ring slot.
         let backend = ui_w
             .upgrade()
             .map(|ui| ui.get_settings_backend().to_string())
@@ -493,43 +751,32 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
             "apexrouter" => "apexrouter",
             "openrouter" => "openrouter",
             "xai" => "xai",
-            _ => "oai", // ollama/vllm/custom
+            _ => "oai",
         };
         rt_h_key.spawn(async move {
-            let body = serde_json::json!({ slot: k });
-            let ok = match client
-                .post(format!("{base}/api/keys"))
-                .json(&body)
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
+            match post_json_checked(
+                &client,
+                format!("{base}/api/keys"),
+                serde_json::json!({ slot: k }),
+            )
+            .await
             {
-                Ok(r) if r.status().is_success() => r
-                    .json::<Value>()
-                    .await
-                    .ok()
-                    .and_then(|v| v["ok"].as_bool())
-                    .unwrap_or(false),
-                _ => false,
-            };
-            if ok {
-                notify(ToastKind::Success, format!("{slot} API key saved"));
-            } else {
-                notify(ToastKind::Error, "Failed to save key");
-            }
-            slint::invoke_from_event_loop(move || {
-                if let Some(ui) = ui_w.upgrade() {
-                    if ok {
-                        ui.set_settings_oai_key_set(true);
-                    }
+                Ok(_) => {
+                    notify(ToastKind::Success, format!("{slot} API key saved"));
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.set_settings_oai_key_set(true);
+                            ui.invoke_refresh_settings();
+                        }
+                    })
+                    .ok();
                 }
-            })
-            .ok();
+                Err(e) => notify(ToastKind::Error, format!("Failed to save key: {e}")),
+            }
         });
     });
 
     // ── scan-compute callback ─────────────────────────────────────────────────
-    // Operator-triggered LAN sweep (GET /api/compute/discover, a few seconds).
     let rt_h_scan = rt.clone();
     let client_scan = Arc::clone(&http_client);
     let base_scan = http_base.clone();
@@ -587,20 +834,17 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
     });
 
     // ── filter-models callback ────────────────────────────────────────────────
-    // Pure view narrowing over the cached full catalog — no network.
     ui.on_filter_models(move |f| {
         apply_model_filter(&f);
     });
 
-    // ── set-cache callback ────────────────────────────────────────────────────
-    // (enabled, cache_conversation, ttl) → POST /api/cache. Takes effect next turn.
+    // ── set-cache callback (`UB-10`) ──────────────────────────────────────────
     let rt_h_cache = rt.clone();
     let client_cache = Arc::clone(&http_client);
     let base_cache = http_base.clone();
     let ui_weak_cache = ui.as_weak();
     ui.on_set_cache(move |enabled, conversation, ttl| {
         let ttl_s = ttl.to_string();
-        // Optimistic: reflect the new state immediately.
         if let Some(ui) = ui_weak_cache.upgrade() {
             ui.set_settings_cache_enabled(enabled);
             ui.set_settings_cache_conversation(conversation);
@@ -609,29 +853,27 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let client = Arc::clone(&client_cache);
         let base = base_cache.clone();
         rt_h_cache.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/cache"))
-                .json(&serde_json::json!({
+            match post_json_checked(
+                &client,
+                format!("{base}/api/cache"),
+                serde_json::json!({
                     "enabled": enabled,
                     "cache_conversation": conversation,
                     "ttl": ttl_s,
-                }))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "Cache settings updated");
-            } else {
-                notify(ToastKind::Error, "Failed to update cache settings");
+                }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "Cache settings updated"),
+                Err(e) => notify(
+                    ToastKind::Error,
+                    format!("Failed to update cache settings: {e}"),
+                ),
             }
         });
     });
 
-    // ── set-history-budget callback ───────────────────────────────────────────
-    // Settings label → POST /api/history {budget}. Effective on the next turn
-    // (the router reads the atomic per prompt); persisted to history_config.json.
+    // ── set-history-budget callback (`UB-10`) ─────────────────────────────────
     let rt_h_hist = rt.clone();
     let client_hist = Arc::clone(&http_client);
     let base_hist = http_base.clone();
@@ -640,86 +882,82 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
         let Some(budget) = history_label_tokens(label.as_str()) else {
             return;
         };
-        // Optimistic: reflect the new choice immediately.
         if let Some(ui) = ui_weak_hist.upgrade() {
             ui.set_settings_history_budget(label.clone());
         }
         let client = Arc::clone(&client_hist);
         let base = base_hist.clone();
         rt_h_hist.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/history"))
-                .json(&serde_json::json!({ "budget": budget }))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "History window budget updated");
-            } else {
-                notify(ToastKind::Error, "Failed to update history budget");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/history"),
+                serde_json::json!({ "budget": budget }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "History window budget updated"),
+                Err(e) => notify(
+                    ToastKind::Error,
+                    format!("Failed to update history budget: {e}"),
+                ),
             }
         });
     });
 
+    // ── set-sensor-profile callback (`UB-10`) ─────────────────────────────────
     let rt_h_sensor = rt.clone();
     let client_sensor = Arc::clone(&http_client);
     let base_sensor = http_base.clone();
     let ui_weak_sensor = ui.as_weak();
     ui.on_set_sensor_profile(move |profile| {
         let p = profile.to_string();
-        // Optimistic: reflect the selection immediately.
         if let Some(ui) = ui_weak_sensor.upgrade() {
             ui.set_settings_sensor_profile(p.clone().into());
         }
         let client = Arc::clone(&client_sensor);
         let base = base_sensor.clone();
         rt_h_sensor.spawn(async move {
-            let ok = client
-                .post(format!("{base}/api/sensors/config"))
-                .json(&serde_json::json!({ "profile": p }))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "Sensor profile updated");
-            } else {
-                notify(ToastKind::Error, "Failed to update sensor profile");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/sensors/config"),
+                serde_json::json!({ "profile": p }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "Sensor profile updated"),
+                Err(e) => notify(
+                    ToastKind::Error,
+                    format!("Failed to update sensor profile: {e}"),
+                ),
             }
         });
     });
 
-    // ── voice-backend callback ────────────────────────────────────────────────
+    // ── voice-backend callback (`UB-10`) ──────────────────────────────────────
     let rt_h_voice = rt.clone();
     let client_voice = Arc::clone(&http_client);
     let base_voice = http_base.clone();
     let ui_weak_voice = ui.as_weak();
     ui.on_set_voice_backend(move |backend| {
         let b = backend.to_string();
-        // Optimistic: reflect the selection immediately.
         if let Some(ui) = ui_weak_voice.upgrade() {
             ui.set_settings_voice_backend(b.clone().into());
         }
         let client = Arc::clone(&client_voice);
         let base = base_voice.clone();
         rt_h_voice.spawn(async move {
-            // One chip drives both TTS + STT backends (the common case); power users
-            // can split them via /api/voice's tts_api/stt_api fields directly.
-            let ok = client
-                .post(format!("{base}/api/voice"))
-                .json(&serde_json::json!({ "voice_backend": b, "stt_backend": b }))
-                .timeout(std::time::Duration::from_secs(8))
-                .send()
-                .await
-                .map(|r| r.status().is_success())
-                .unwrap_or(false);
-            if ok {
-                notify(ToastKind::Info, "Voice backend updated");
-            } else {
-                notify(ToastKind::Error, "Failed to update voice backend");
+            match post_json_checked(
+                &client,
+                format!("{base}/api/voice"),
+                serde_json::json!({ "voice_backend": b, "stt_backend": b }),
+            )
+            .await
+            {
+                Ok(_) => notify(ToastKind::Info, "Voice backend updated"),
+                Err(e) => notify(
+                    ToastKind::Error,
+                    format!("Failed to update voice backend: {e}"),
+                ),
             }
         });
     });
@@ -730,8 +968,6 @@ pub(crate) fn wire_settings(ui: &AppWindow, shared: &SharedCtx) {
     let base_pwr = http_base.clone();
     ui.on_power_action(move |action| {
         let action_str = action.to_string();
-        // Callback runs on the Slint thread → toast directly. The box may go
-        // down before the POST returns, so confirm optimistically on click.
         toast(
             ToastKind::Warn,
             if action_str == "reboot" {

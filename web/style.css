@@ -120,7 +120,10 @@ button { font-family:inherit; cursor:pointer; color:var(--text); background:none
 .msg code { background:#0a0c1488; padding:1px 5px; border-radius:4px; font-size:13px; }
 .msg pre code { background:none; padding:0; }
 
-.thinking { max-width:88%; margin:0 0 12px; color:var(--text-dim); font-size:13px; font-style:italic; white-space:pre-wrap; }
+.thinking { max-width:88%; margin:0 0 12px; background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:7px 11px; color:var(--text-dim); font-size:13px; }
+.thinking summary { cursor:pointer; user-select:none; font-weight:600; font-style:normal; color:var(--text-dim); outline:none; }
+.thinking[open] summary { margin-bottom:6px; color:var(--text); }
+.thinking-body { font-style:italic; white-space:pre-wrap; word-wrap:break-word; max-height:240px; overflow-y:auto; padding-top:4px; border-top:1px solid var(--border); }
 
 /* Tool / approval cards */
 .tool { max-width:92%; margin:0 auto 12px 0; background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden; }

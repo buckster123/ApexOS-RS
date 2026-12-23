@@ -42,6 +42,14 @@ struct PendingApproval {
     nonce: u64,
 }
 
+/// Read-only snapshot of an in-flight tool approval (`GET /api/approvals/pending`, `UB-03`).
+#[derive(Clone, Debug)]
+pub struct PendingApprovalSnapshot {
+    pub session: SessionId,
+    pub call: ToolCall,
+    pub nonce: u64,
+}
+
 /// Maximum safe integer mask (`2^53 - 1`) so browser `JSON.parse()` IEEE-754
 /// numbers preserve every bit of `ApprovalPending.nonce` without rounding (`C-09`).
 const JS_SAFE_NONCE_MASK: u64 = (1u64 << 53) - 1;
@@ -107,6 +115,11 @@ pub enum SupervisorCmd {
     /// Wire the self-update channel so apply_daemon_update routes to its handler.
     SetSelfUpdateTx {
         tx: mpsc::Sender<(SessionId, ActionId, serde_json::Value)>,
+    },
+    /// Snapshot pending tool approvals for UI reconnect/session-switch hydration (`UB-03`).
+    QueryApprovals {
+        session: Option<SessionId>,
+        reply: oneshot::Sender<Vec<PendingApprovalSnapshot>>,
     },
 }
 
@@ -797,6 +810,20 @@ impl Supervisor {
                         }
                         SupervisorCmd::SetSelfUpdateTx { tx } => {
                             self.self_update_tx = Some(tx);
+                        }
+                        SupervisorCmd::QueryApprovals { session, reply } => {
+                            let mut list: Vec<PendingApprovalSnapshot> = self
+                                .pending_approvals
+                                .values()
+                                .filter(|p| session.is_none_or(|s| p.session == s))
+                                .map(|p| PendingApprovalSnapshot {
+                                    session: p.session,
+                                    call: p.call.clone(),
+                                    nonce: p.nonce,
+                                })
+                                .collect();
+                            list.sort_by_key(|p| p.call.id.0);
+                            let _ = reply.send(list);
                         }
                         SupervisorCmd::DirectCall { tool, args, reply } => {
                             if let Some(pid) = self.tool_registry.get(&tool).cloned() {

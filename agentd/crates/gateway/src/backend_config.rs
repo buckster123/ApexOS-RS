@@ -20,6 +20,8 @@ pub struct BackendConfig {
     pub model: String,
     #[serde(default)]
     pub oai_base_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub thinking_level: String, // "" / "auto" | "minimal" | "low" | "medium" | "high"
 }
 
 /// The closed set POST /api/backend accepts. Anything else is a typo and is rejected
@@ -161,10 +163,18 @@ pub fn resolve_boot(
             u
         }
     };
+    let thinking_level = persisted
+        .map(|p| p.thinking_level.trim())
+        .filter(|s| !s.is_empty() && *s != "auto")
+        .and_then(apexos_agent::normalize_thinking_level)
+        .filter(|s| *s != "auto")
+        .unwrap_or("")
+        .to_string();
     BackendConfig {
         backend,
         model,
         oai_base_url,
+        thinking_level,
     }
 }
 
@@ -194,6 +204,7 @@ mod tests {
             backend: "ollama".into(),
             model: "qwen3.6:27b".into(),
             oai_base_url: "http://192.168.0.42:11434/v1".into(),
+            thinking_level: String::new(),
         };
         let c = resolve_boot("anthropic", "claude-opus-4-8", "", Some(&file));
         assert_eq!(c.backend, "ollama");
@@ -231,6 +242,7 @@ mod tests {
             backend: "openrouter".into(),
             model: "qwen/qwen3.6-27b".into(),
             oai_base_url: "https://openrouter.ai/api/v1".into(),
+            thinking_level: String::new(),
         };
         let s = serde_json::to_string(&c).unwrap();
         assert_eq!(serde_json::from_str::<BackendConfig>(&s).unwrap(), c);

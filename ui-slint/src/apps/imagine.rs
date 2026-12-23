@@ -2313,13 +2313,7 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
             push_message(MessageItem {
                 role: "user".into(),
                 text: "🎵 compose a bed for my cut…".into(),
-                streaming: false,
-                call_id: "".into(),
-                tool_name: "".into(),
-                tool_args: "".into(),
-                tool_output: "".into(),
-                tool_status: "".into(),
-                awaiting_approval: false,
+                ..Default::default()
             });
             let frame = serde_json::json!({
                 "type": "user_prompt",

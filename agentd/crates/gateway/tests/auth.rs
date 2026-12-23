@@ -86,6 +86,8 @@ fn make_state(
         sessions: Arc::new(std::sync::Mutex::new(
             apexos_gateway::SessionStore::default(),
         )),
+        supervisor_tx: Arc::new(std::sync::OnceLock::new()),
+        session_index: None,
     }
 }
 
