@@ -424,6 +424,8 @@ export component OccipitalView {
                     height: 32px;
                     border-radius: Palette.radius;
                     background: go-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                    border-width: 1px;
+                    border-color: Palette.primary;
                     animate background { duration: 150ms; }
                     go-ta := TouchArea {
                         clicked => {
@@ -432,7 +434,7 @@ export component OccipitalView {
                     }
                     Text {
                         text: "GO HERE";
-                        color: Palette.bg;
+                        color: go-ta.has-hover ? Palette.on-primary : Palette.primary;
                         font-size: 10px * Personas.font-scale;
                         font-weight: 700;
                         letter-spacing: 1px;

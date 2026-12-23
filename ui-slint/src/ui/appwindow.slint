@@ -1,65 +1,53 @@
 import { Palette, Theme } from "palette.slint";
 import { Personas } from "personas.slint";
 import { Win98 } from "components/win98.slint";
-import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, AgentBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ImageItem, ExplorerEntry, UsbCandidate, FaceGl, UserDef, AgentDef, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, BoardCard, MandalaRow } from "types.slint";
+import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, AgentBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ImageItem, ExplorerEntry, UsbCandidate, FaceGl, UserDef, AgentDef, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, BoardCard, MandalaRow } from "types.slint";
 import { PersonaPicker, FirstBootWizard } from "components/persona_picker.slint";
 import { IdentityWizard } from "components/identity_wizard.slint";
 import { ImagePicker } from "components/image_picker.slint";
-import { ChatView } from "components/chat_view.slint";
-import { InputBar } from "components/input_bar.slint";
-import { Dashboard } from "components/dashboard.slint";
-import { SensorView } from "components/sensor_view.slint";
-import { SessionView } from "components/session_view.slint";
-import { SettingsView } from "components/settings_view.slint";
 import { ToastHost, Notifications } from "components/toast.slint";
 import { Taskbar } from "components/taskbar.slint";
+import { Dock } from "components/dock.slint";
 import { StartMenu, Win98StartMenu } from "components/start_menu.slint";
 import { NotifCenter } from "components/notif_center.slint";
 import { AppWindowFrame } from "components/app_window_frame.slint";
 
-export { Palette, Theme, Personas, MessageItem, SysStats, SessionItem, ModelItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, Notifications, AgentBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, FaceGl, ReaderBlock, ReaderLink, BoardCard, MandalaRow }
+export { Palette, Theme, Personas, MessageItem, SysStats, SessionItem, ModelItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, Notifications, AgentBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, FaceGl, ReaderBlock, ReaderLink, BoardCard, MandalaRow }
 
 export component AppWindow inherits Window {
     title: "ApexOS";
     background: Palette.bg;
     preferred-width: 1280px;
     preferred-height: 720px;
+    forward-focus: shell-keys;
 
     // ── Properties bound from Rust ──────────────────────────────────────
     in-out property <[MessageItem]>  messages;
     in-out property <string>         status: "Connecting…";
     in-out property <bool>           agent-busy: false;
     in-out property <SysStats>       sys-stats;
-    in-out property <image>          thermal-image;   // MLX90640 ironbow heatmap (Rust-built)
+    in-out property <image>          thermal-image;
     in-out property <[SessionItem]>  sessions;
     in-out property <int>            sessions-selected-count: 0;
     in-out property <string>         current-session-id: "0";
-    in-out property <int>            current-view: 0;   // 0=chat 1=system 2=sensor 3=sessions 4=settings (Focus mode)
-    in-out property <ShellMode>      shell-mode: ShellMode.desktop;  // Desktop (windowed) ⇄ Focus (full-screen app)
+    in-out property <int>            current-view: 0;   // Any AppKind ordinal (Focus mode)
+    in-out property <ShellMode>      shell-mode: ShellMode.desktop;
     in-out property <bool>           recording: false;
     in-out property <bool>           tts-enabled: false;
     in-out property <string>         soul-text: "";
     in-out property <string>         settings-policy: "suggest";
     in-out property <string>         settings-model: "";
     in-out property <bool>           settings-api-key-set: false;
-    // Prompt-cache policy (Anthropic), surfaced in Settings + tuned via /api/cache.
     in-out property <bool>           settings-cache-enabled: true;
     in-out property <bool>           settings-cache-conversation: true;
     in-out property <string>         settings-cache-ttl: "5m";
-    // History window budget (stepped label) + "window in use" readout, via /api/history.
     in-out property <string>         settings-history-budget: "120k";
     in-out property <string>         settings-history-usage: "";
-    // Sensor-alert sensitivity profile, surfaced in Settings + set via /api/sensors/config.
     in-out property <string>         settings-sensor-profile: "standard";
-    // Voice backend (auto/local/api/off), surfaced in Settings + set via /api/voice.
     in-out property <string>         settings-voice-backend: "auto";
     in-out property <bool>           settings-voice-api-available: false;
-    // Login default-profile (slice 3e): the logged-in human's name + whether they're
-    // this device's auto-login default; set/cleared via the Settings LOGIN section.
     in-out property <string>         settings-login-user-name: "";
     in-out property <bool>           settings-login-is-default: false;
-    // Inference backend selection (anthropic/openrouter/xai/ollama/oai), live-swapped +
-    // persisted via /api/backend; discovered LAN endpoints via /api/compute/discover.
     in-out property <string>         settings-backend: "anthropic";
     in-out property <string>         settings-oai-url: "";
     in-out property <bool>           settings-oai-key-set: false;
@@ -67,10 +55,8 @@ export component AppWindow inherits Window {
     in-out property <bool>           settings-scan-busy: false;
     in-out property <[ModelItem]>    available-models;
     in-out property <bool>           power-modal-open: false;
-    // Terminal app (G3d) — Rust owns the /terminal-ws PTY; output streams here.
     in-out property <string>         terminal-text: "";
     in-out property <int>            terminal-scroll-tick: 0;
-    // Council app (G3d) — Rust owns the state, driven by Council* WS events.
     in-out property <[CouncilAgent]> council-agents;
     in-out property <string>         council-topic: "";
     in-out property <int>            council-round: 0;
@@ -79,10 +65,9 @@ export component AppWindow inherits Window {
     in-out property <string>         council-status: "idle";
     in-out property <string>         council-synthesis: "";
     in-out property <int>            council-scroll-tick: 0;
-    // Sub-agents currently running (SubAgentStarted − child turn_complete) → taskbar badge.
     in-out property <int>            subagent-count: 0;
 
-    // ── Work Board (🗂) — live columns from the WS event stream ──────────
+    // ── Work Board (🗂) ──────────────────────────────────────────────────
     in-out property <[BoardCard]> board-goals;
     in-out property <[BoardCard]> board-workers;
     in-out property <[BoardCard]> board-active;
@@ -90,7 +75,7 @@ export component AppWindow inherits Window {
     in-out property <[BoardCard]> board-subagents;
     in-out property <[BoardCard]> board-recent;
 
-    // ── Tier-A parity apps (Event Log / Mesh / Inference) ───────────────
+    // ── Tier-A parity apps ──────────────────────────────────────────────
     in-out property <[EventLogItem]> event-log;
     in-out property <[MeshNode]>     mesh-nodes;
     in-out property <[InboxThread]>  mesh-threads;
@@ -115,8 +100,8 @@ export component AppWindow inherits Window {
     in-out property <string>         notes-current-text: "";
     in-out property <string>         face-state: "idle";
     in-out property <int>            face-tick: 0;
-    in-out property <string>         face-gaze: "center";       // center|left|right|up|down (agent display_face)
-    in-out property <float>          face-intensity: 0.7;       // 0..1 expression strength
+    in-out property <string>         face-gaze: "center";
+    in-out property <float>          face-intensity: 0.7;
     in-out property <[SketchStroke]> sketch-strokes;
     in-out property <int>            sketch-color: 0;
     in-out property <int>            sketch-width: 0;
@@ -126,19 +111,17 @@ export component AppWindow inherits Window {
     in-out property <string>         web-custom-url: "";
     in-out property <string>         calc-display: "0";
 
-    // ── Occipital (📖) follow-along reader (Phase 9) ────────────────────
-    in-out property <string>         occipital-mode: "idle";   // idle|page|results|recall
+    // ── Occipital (📖) & Mandala (☸) ────────────────────────────────────
+    in-out property <string>         occipital-mode: "idle";
     in-out property <string>         occipital-title: "";
     in-out property <string>         occipital-url: "";
     in-out property <string>         occipital-meta: "";
-    in-out property <string>         occipital-badge: "";      // cache|live|""
+    in-out property <string>         occipital-badge: "";
     in-out property <int>            occipital-scroll-tick: 0;
     in-out property <[ReaderBlock]>  occipital-blocks;
     in-out property <[ReaderLink]>   occipital-links;
     in-out property <[ReaderLink]>   occipital-trail;
     in-out property <string>         occipital-url-input: "";
-    // Mandala (☸) — the Fabrica tree window (rows built in Rust from
-    // intercepted mandala_status output; this is a mirror, not a control).
     in-out property <[MandalaRow]>   mandala-rows;
     in-out property <string>         mandala-meta: "";
     in-out property <int>            mandala-scroll-tick: 0;
@@ -149,7 +132,7 @@ export component AppWindow inherits Window {
     in-out property <string>         explorer-selected-path: "";
     in-out property <string>         explorer-selected-name: "";
     in-out property <string>         explorer-selected-info: "";
-    in-out property <string>         explorer-preview-kind: "none";  // none|image|text|binary
+    in-out property <string>         explorer-preview-kind: "none";
     in-out property <image>          explorer-preview-image;
     in-out property <string>         explorer-preview-text: "";
     in-out property <bool>           explorer-can-attach: false;
@@ -158,19 +141,19 @@ export component AppWindow inherits Window {
     in-out property <string>         explorer-drive-result: "";
 
     // ── Imagine (🖼) Imaginarium studio ─────────────────────────────────
-    in-out property <string>           imagine-status: "idle";       // idle|ok|auth|offline
+    in-out property <string>           imagine-status: "idle";
     in-out property <string>           imagine-node-url: "";
     in-out property <bool>             imagine-busy: false;
     in-out property <string>           imagine-note: "";
-    in-out property <string>           imagine-preview-kind: "none"; // none|image|video|error
+    in-out property <string>           imagine-preview-kind: "none";
     in-out property <image>            imagine-preview;
     in-out property <[ImagineJobItem]> imagine-jobs;
     in-out property <string>           imagine-selected-job: "";
     in-out property <string>           imagine-prompt-input: "";
-    in-out property <string>           imagine-gen-mode: "image";    // image|video
-    in-out property <string>           imagine-chain-source: "";     // job id feeding I2V/extend
-    in-out property <string>           imagine-chain-kind: "";       // image|video|""
-    in-out property <string>           imagine-video-state: "idle";  // idle|ready|playing|ended
+    in-out property <string>           imagine-gen-mode: "image";
+    in-out property <string>           imagine-chain-source: "";
+    in-out property <string>           imagine-chain-kind: "";
+    in-out property <string>           imagine-video-state: "idle";
     in-out property <float>            imagine-video-progress: 0.0;
     in-out property <string>           imagine-video-time: "";
     in property <[ImageItem]>          imagine-prompt-files;
@@ -185,47 +168,35 @@ export component AppWindow inherits Window {
     in-out property <[ImageItem]>      imagine-edit-sources;
     in-out property <int>              imagine-edit-count: 0;
 
-    // ── Window manager (G2) ─────────────────────────────────────────────
-    // Rust owns the set; model order = z-order (last on top). focused-id is
-    // Rust-maintained for chrome highlight + dock state.
+    // ── Window manager & shell chrome ───────────────────────────────────
     in-out property <[WindowDesc]>   windows;
     in-out property <int>            focused-id: 0;
-    // Taskbar (G3) — bottom-bar state. start-menu / notif-center popups land in
-    // G3b / G3c; the toggles already drive the Start/tray button highlight.
     in-out property <bool>           start-menu-open: false;
     in-out property <bool>           notif-center-open: false;
     in-out property <int>            notif-unread: 0;
-
-    // ── Persona system (G4/G5) ──────────────────────────────────────────
-    // The catalogue + switch callback live on the Personas global (Rust wires
-    // Personas.pick → apply_persona, which sets current + theme + shell-mode +
-    // persists). Only the transient UI state stays here. The first-boot wizard
-    // shows when no persona is persisted yet.
     in-out property <bool>           persona-picker-open: false;
     in-out property <bool>           first-boot: false;
 
-    // ── Identity boot wizard (agent-identity.md slice 3d) ──────────────────
-    // Rust opens this when there's a real choice (multiple profiles/agents or a
-    // PIN); the trivial single-owner+APEX case skips it entirely. Rust drives
-    // step/models/pin and binds the chosen agent (WS hello) on completion.
+    // ── Identity boot wizard (`3d`/`3e` + `U1` `UB-11`) ─────────────────
     in-out property <bool>           identity-wizard-open: false;
+    in-out property <bool>           identity-can-dismiss: false;
     in property <[UserDef]>          identity-users;
-    in property <[AgentDef]>         identity-agents;     // pre-filtered to the picked user
-    in-out property <int>            identity-step: 0;    // 0 user · 1 pin · 2 agent
+    in property <[AgentDef]>         identity-agents;
+    in-out property <int>            identity-step: 0;
     in-out property <string>         identity-selected-name;
     in-out property <int>            identity-pin-filled: 0;
     in-out property <bool>           identity-pin-error: false;
-    in-out property <string>         identity-pin-message: "";   // wrong-PIN / lockout / network
+    in-out property <string>         identity-pin-message: "";
     callback identity-pick-user(string);
     callback identity-key(string);
     callback identity-pick-agent(string);
     callback identity-back();
 
-    // ── Image attach (🖼) — workspace picker → staged image → user_prompt ──
+    // ── Image attach (🖼) ───────────────────────────────────────────────
     in property <[ImageItem]>        workspace-images;
     in-out property <bool>           image-picker-open: false;
-    in-out property <string>         staged-image-path: "";   // workspace-relative; read by Rust on send
-    in-out property <string>         staged-image-name: "";   // shown as the composer chip
+    in-out property <string>         staged-image-path: "";
+    in-out property <string>         staged-image-name: "";
 
     // ── Callbacks sent to Rust ──────────────────────────────────────────
     callback send-message(string);
@@ -253,91 +224,86 @@ export component AppWindow inherits Window {
     callback set-sensor-profile(string);
     callback set-default-login(bool);
     callback set-backend(string);
-    callback apply-endpoint(string, string);   // url, backend-kind
+    callback apply-endpoint(string, string);
     callback save-oai-key(string);
     callback scan-compute();
     callback filter-models(string);
     callback power-action(string);
-    callback terminal-send(string);          // a submitted terminal command line
-    // Tier-A parity apps
+    callback terminal-send(string);
     callback refresh-events(string, int);
     callback refresh-mesh();
-    callback add-peer(string, string, string);   // node_id, ws_url, token
-    callback remove-peer(string);            // node_id
+    callback add-peer(string, string, string);
+    callback remove-peer(string);
     callback start-pairing();
-    callback redeem-pairing(string, string);     // peer ws_url, code
-    callback open-mesh-thread(string);           // peer thread SessionId → restore
+    callback redeem-pairing(string, string);
+    callback open-mesh-thread(string);
     callback refresh-inference();
     callback refresh-audio();
-    callback select-audio(string, string);   // path, name
-    callback process-audio(string, string);  // path, op
+    callback select-audio(string, string);
+    callback process-audio(string, string);
     callback refresh-sonus();
-    callback play-sonus(string);              // name
+    callback play-sonus(string);
     callback stop-sonus();
     callback refresh-notes();
-    callback open-note(string);               // name
-    callback save-note(string, string);       // name, text
-    callback create-note(string);             // new note name
-    // Explorer (📁 Files)
+    callback open-note(string);
+    callback save-note(string, string);
+    callback create-note(string);
     callback refresh-explorer();
-    callback explorer-navigate(string);       // dir rel path
+    callback explorer-navigate(string);
     callback explorer-up();
-    callback explorer-select(string, string, string);  // path, abs, ext
+    callback explorer-select(string, string, string);
     callback explorer-attach();
-    callback explorer-eject(string);          // safe-eject an exo-workspace stick
-    callback explorer-mkdir(string);          // create folder (name) in current dir
-    callback explorer-rename(string, string); // path, new-name
-    callback explorer-delete(string);         // path
-    callback explorer-paste(string, string);  // src-path, mode → into current dir
-    callback explorer-drive-scan(string);      // mode → list adoptable USB sticks
-    callback explorer-drive-prep(string, string, string); // dev, name, mode → adopt
+    callback explorer-eject(string);
+    callback explorer-mkdir(string);
+    callback explorer-rename(string, string);
+    callback explorer-delete(string);
+    callback explorer-paste(string, string);
+    callback explorer-drive-scan(string);
+    callback explorer-drive-prep(string, string, string);
     callback sketch-down(float, float);
     callback sketch-move(float, float);
     callback sketch-up();
     callback sketch-clear();
-    callback sketch-send(float, float);       // canvas px w, h
-    callback sketch-report-canvas(float, float); // canvas px w, h → Rust
+    callback sketch-send(float, float);
+    callback sketch-report-canvas(float, float);
     callback sketch-set-color(int);
     callback sketch-set-width(int);
     callback sketch-set-tool(int);
     callback open-url(string);
     callback calc-key(string);
-    callback occipital-steer(string);   // a clicked link / URL-bar "go here" nudge (9c)
-    callback imagine-generate(string, string, string, int);  // prompt, model|"auto", aspect, n
-    // prompt, model|"auto", duration s, res|"default", aspect|"default", source id|"", source kind|""
+    callback occipital-steer(string);
+    callback imagine-generate(string, string, string, int);
     callback imagine-generate-video(string, string, int, string, string, string, string);
-    callback imagine-pick-job(string);                       // job id → preview
+    callback imagine-pick-job(string);
     callback refresh-imagine();
-    callback imagine-video-play(int, int);                   // stage px w, h
+    callback imagine-video-play(int, int);
     callback imagine-video-stop();
     callback imagine-prompt-files-refresh();
-    callback imagine-prompt-load(string);                    // workspace-relative path
-    callback imagine-cut-add(string);                        // done job id → segment/music
+    callback imagine-prompt-load(string);
+    callback imagine-cut-add(string);
     callback imagine-cut-remove(int);
     callback imagine-cut-move(int, int);
     callback imagine-cut-add-card();
-    callback imagine-cut-set(string, string);                // editor verb on the selection
+    callback imagine-cut-set(string, string);
     callback imagine-cut-music-clear();
     callback imagine-cut-render();
-    callback imagine-cut-score(string);                      // sonus track → music bed
-    callback imagine-cut-score-compose();                    // queued user_prompt to APEX
-    callback imagine-edit-add(string);                       // arm image as edit source
+    callback imagine-cut-score(string);
+    callback imagine-cut-score-compose();
+    callback imagine-edit-add(string);
     callback imagine-edit-remove(string);
-    // Window management (Desktop mode)
-    callback launch-app(int);                 // AppKind ordinal: 0=chat 1=system 2=sensor 3=sessions 4=settings
-    callback focus-window(int);               // id
-    callback close-window(int);               // id
-    callback minimize-window(int);            // id
-    callback maximize-window(int);            // id
-    callback task-activate(int);              // id — taskbar click: restore/focus/minimize-toggle
-    callback move-window(int, length, length);     // id, x, y
-    callback resize-window(int, length, length);   // id, w, h
+    // Window management
+    callback launch-app(int);
+    callback focus-window(int);
+    callback close-window(int);
+    callback minimize-window(int);
+    callback maximize-window(int);
+    callback task-activate(int);
+    callback move-window(int, length, length);
+    callback resize-window(int, length, length);
 
-    // Switch app + run any per-app refresh (Focus-mode tab strip).
     function open-view(v: int) {
-        root.current-view = v;
-        if (v == 3) { root.refresh-sessions(); }
-        if (v == 4) { root.refresh-settings(); }
+        root.launch-app(v);
+        root.start-menu-open = false;
     }
 
     // ── Jarvis pulse animation ──────────────────────────────────────────
@@ -348,8 +314,6 @@ export component AppWindow inherits Window {
 
     Timer {
         interval: 1000ms;
-        // Gate on `agent-busy` (`H-22`) so an idle kiosk sleeps at 0 FPS instead
-        // of repainting 60 FPS 24/7 on Pi V3D.
         running: Palette.scanlines && root.agent-busy;
         triggered => {
             root.jarvis-phase = !root.jarvis-phase;
@@ -358,752 +322,939 @@ export component AppWindow inherits Window {
     }
 
     // ── Shell chrome metrics ────────────────────────────────────────────
-    // Declared at root (not in the desktop container) so the adaptive-UI
-    // layout fn in Rust reads the SAME numbers the window layer clamps to —
-    // desktop-area-w/h is the surface `ui_arrange` tiles into. The desktop
-    // container + taskbar/start-menu children resolve these lexically.
-    property <length> title-bar-h: 42px;
-    property <bool> win98: Personas.chrome == ChromeKind.win;
-    property <length> tb-h: win98 ? 34px : 56px;
-    property <length> tb-margin: win98 ? 0px : 16px;
+    property <length> title-bar-h: Palette.touch-mode ? 46px : 42px;
+    property <bool>   win98: Personas.chrome == ChromeKind.win;
+    property <bool>   mac-chrome: Personas.chrome == ChromeKind.mac;
+    property <length> tb-h: win98 ? (Palette.touch-mode ? 38px : 34px) : (mac-chrome ? 58px : 56px);
+    property <length> tb-margin: win98 ? 0px : 14px;
     property <length> tb-zone: tb-h + tb-margin * 2;
+    property <length> top-btn-sz: Palette.touch-mode ? 34px : 28px;
     out property <length> desktop-area-w: self.width;
     out property <length> desktop-area-h: self.height - title-bar-h - tb-zone;
 
-    // ── Root layout ────────────────────────────────────────────────────
-    VerticalLayout {
+    // ── Global keyboard shortcuts (`U1`) ────────────────────────────────
+    shell-keys := FocusScope {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        enabled: !root.identity-wizard-open && !root.first-boot;
 
-        // ── Title bar ─────────────────────────────────────────────────
-        Rectangle {
-            height: root.title-bar-h;
-            background: Palette.surface;
-
-            Rectangle {
-                y: parent.height - 1px;
-                height: 1px;
-                background: Palette.border-hi;
+        key-pressed(ev) => {
+            if (ev.text == Key.Escape) {
+                if (root.image-picker-open)   { root.image-picker-open = false;   return EventResult.accept; }
+                if (root.persona-picker-open) { root.persona-picker-open = false; return EventResult.accept; }
+                if (root.start-menu-open)     { root.start-menu-open = false;     return EventResult.accept; }
+                if (root.notif-center-open)   { root.notif-center-open = false;   return EventResult.accept; }
+                if (root.power-modal-open)    { root.power-modal-open = false;    return EventResult.accept; }
             }
-
-            if Palette.scanlines: Rectangle {
-                y: 0px;
-                height: 2px;
-                background: rgba(0, 212, 255, root.jarvis-pulse * 0.8 + 0.2);
+            if ((ev.modifiers.alt || ev.modifiers.control) && ev.text == Key.Tab) {
+                ShellBridge.shell-shortcut("cycle-window");
+                return EventResult.accept;
             }
-
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 8px;
-
-                Rectangle {
-                    width: 8px;
-                    height: 8px;
-                    border-radius: 4px;
-                    y: (parent.height - self.height) / 2;
-                    background: root.agent-busy ? Palette.primary : Palette.text-dim;
-                    animate background { duration: 300ms; }
-                }
-
-                Text {
-                    text: "ApexOS";
-                    color: Palette.text-bright;
-                    font-size: 13px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                // Shell-mode toggle (⊞ = desktop / ▢ = focus)
-                Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    border-radius: Palette.radius;
-                    background: shell-area.has-hover ? Palette.surface-hi : transparent;
-                    y: (parent.height - self.height) / 2;
-                    animate background { duration: 150ms; }
-
-                    shell-area := TouchArea {
-                        clicked => {
-                            root.shell-mode = root.shell-mode == ShellMode.desktop
-                                ? ShellMode.focus : ShellMode.desktop;
-                        }
-                    }
-
-                    Text {
-                        text: root.shell-mode == ShellMode.desktop ? "⊞" : "▢";
-                        color: root.shell-mode == ShellMode.desktop ? Palette.primary : Palette.text-dim;
-                        font-size: 14px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        animate color { duration: 150ms; }
-                    }
-                }
-
-                // Power button (⏻ = open power modal)
-                Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    border-radius: Palette.radius;
-                    background: root.power-modal-open ? rgba(239, 68, 68, 0.15) : transparent;
-                    y: (parent.height - self.height) / 2;
-                    animate background { duration: 150ms; }
-
-                    TouchArea { clicked => { root.power-modal-open = !root.power-modal-open; } }
-
-                    Text {
-                        text: "⏻";
-                        color: root.power-modal-open ? #ef4444 : Palette.text-dim;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        animate color { duration: 150ms; }
-                    }
-                }
-
-                // TTS toggle (♪ = speak agent responses aloud)
-                Rectangle {
-                    width: 28px;
-                    height: 28px;
-                    border-radius: Palette.radius;
-                    background: root.tts-enabled ? Palette.primary-dim : transparent;
-                    y: (parent.height - self.height) / 2;
-                    animate background { duration: 150ms; }
-
-                    TouchArea { clicked => { root.toggle-tts(); } }
-
-                    Text {
-                        text: "♪";
-                        color: root.tts-enabled ? Palette.primary : Palette.text-dim;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        animate color { duration: 150ms; }
-                    }
-                }
-
-                // Persona chip — click to open the live persona picker.
-                Rectangle {
-                    height: 24px;
-                    width: persona-row.preferred-width + 20px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: Palette.radius;
-                    background: root.persona-picker-open ? Palette.primary-dim
-                              : persona-area.has-hover ? Palette.surface-hi : transparent;
-                    border-width: 1px;
-                    border-color: root.persona-picker-open ? Palette.primary : Palette.border;
-                    animate background, border-color { duration: 150ms; }
-
-                    persona-area := TouchArea {
-                        clicked => { root.persona-picker-open = !root.persona-picker-open; }
-                    }
-
-                    persona-row := HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: 6px;
-                        alignment: center;
-                        Text {
-                            text: Personas.glyph;
-                            color: Palette.primary;
-                            font-size: 11px;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: Personas.name;
-                            color: Palette.secondary;
-                            font-size: 10px;
-                            letter-spacing: 1.5px;
-                            vertical-alignment: center;
-                        }
-                    }
-                }
-
-                Text {
-                    text: root.status;
-                    color: root.agent-busy ? Palette.warning : Palette.text-dim;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                    animate color { duration: 300ms; }
-                }
+            if (ev.modifiers.control && ev.text == ",") {
+                ShellBridge.shell-shortcut("settings");
+                return EventResult.accept;
             }
+            if (ev.modifiers.control && (ev.text == "n" || ev.text == "N")) {
+                ShellBridge.shell-shortcut("new-chat");
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && (ev.text == "w" || ev.text == "W")) {
+                ShellBridge.shell-shortcut("close-window");
+                return EventResult.accept;
+            }
+            return EventResult.reject;
         }
 
-        // ── Body ────────────────────────────────────────────────────────
-        Rectangle {
-            vertical-stretch: 1;
+        // ── Root layout ─────────────────────────────────────────────────
+        VerticalLayout {
 
-            // ════ FOCUS MODE: legacy full-screen tabbed surface ══════════
-            if root.shell-mode == ShellMode.focus: Rectangle {
-                x: 0; y: 0; width: parent.width; height: parent.height;
+            // ── Title bar ───────────────────────────────────────────────
+            Rectangle {
+                height: root.title-bar-h;
+                background: Palette.surface;
 
-                VerticalLayout {
-                    // Tab strip (36 px)
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Palette.border-hi;
+                }
+
+                if Palette.scanlines: Rectangle {
+                    y: 0px;
+                    height: 2px;
+                    background: rgba(0, 212, 255, root.jarvis-pulse * 0.8 + 0.2);
+                }
+
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    spacing: 8px;
+
                     Rectangle {
-                        height: 36px;
-                        background: Palette.surface;
-                        Rectangle {
-                            y: parent.height - 1px;
-                            height: 1px;
-                            background: Palette.border;
-                        }
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            spacing: 0px;
+                        width: 8px;
+                        height: 8px;
+                        border-radius: 4px;
+                        y: (parent.height - self.height) / 2;
+                        background: root.agent-busy ? Palette.primary
+                                  : (ShellBridge.ws-online ? Palette.success : Palette.warning);
+                        animate background { duration: 300ms; }
+                    }
 
-                            Rectangle {
-                                width: 80px;
-                                if root.current-view == 0: Rectangle {
-                                    y: parent.height - 2px; height: 2px;
-                                    background: Palette.primary; border-radius: 1px;
-                                }
-                                TouchArea { clicked => { root.open-view(0); } }
-                                Text {
-                                    text: "CHAT";
-                                    y: (parent.height - self.height) / 2;
-                                    color: root.current-view == 0 ? Palette.primary : Palette.text-dim;
-                                    font-size: 10px;
-                                    font-weight: root.current-view == 0 ? 700 : 400;
-                                    horizontal-alignment: center;
-                                    letter-spacing: 1.2px;
-                                    animate color { duration: 200ms; }
-                                }
+                    Text {
+                        text: "ApexOS";
+                        color: Palette.text-bright;
+                        font-size: 13px * Personas.font-scale;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    // Shell-mode toggle (⊞ = desktop / ▢ = focus)
+                    Rectangle {
+                        width: root.top-btn-sz;
+                        height: root.top-btn-sz;
+                        border-radius: Palette.radius;
+                        background: shell-area.has-hover ? Palette.surface-hi : transparent;
+                        y: (parent.height - self.height) / 2;
+                        animate background { duration: 150ms; }
+
+                        shell-area := TouchArea {
+                            clicked => {
+                                root.start-menu-open = false;
+                                root.shell-mode = root.shell-mode == ShellMode.desktop
+                                    ? ShellMode.focus : ShellMode.desktop;
                             }
-                            Rectangle {
-                                width: 80px;
-                                if root.current-view == 1: Rectangle {
-                                    y: parent.height - 2px; height: 2px;
-                                    background: Palette.primary; border-radius: 1px;
-                                }
-                                TouchArea { clicked => { root.open-view(1); } }
-                                Text {
-                                    text: "SYSTEM";
-                                    y: (parent.height - self.height) / 2;
-                                    color: root.current-view == 1 ? Palette.primary : Palette.text-dim;
-                                    font-size: 10px;
-                                    font-weight: root.current-view == 1 ? 700 : 400;
-                                    horizontal-alignment: center;
-                                    letter-spacing: 1.2px;
-                                    animate color { duration: 200ms; }
-                                }
-                            }
-                            Rectangle {
-                                width: 80px;
-                                if root.current-view == 2: Rectangle {
-                                    y: parent.height - 2px; height: 2px;
-                                    background: Palette.primary; border-radius: 1px;
-                                }
-                                TouchArea { clicked => { root.open-view(2); } }
-                                Text {
-                                    text: "SENSOR";
-                                    y: (parent.height - self.height) / 2;
-                                    color: root.current-view == 2 ? Palette.primary : Palette.text-dim;
-                                    font-size: 10px;
-                                    font-weight: root.current-view == 2 ? 700 : 400;
-                                    horizontal-alignment: center;
-                                    letter-spacing: 1.2px;
-                                    animate color { duration: 200ms; }
-                                }
-                            }
-                            Rectangle {
-                                width: 80px;
-                                if root.current-view == 3: Rectangle {
-                                    y: parent.height - 2px; height: 2px;
-                                    background: Palette.primary; border-radius: 1px;
-                                }
-                                TouchArea { clicked => { root.open-view(3); } }
-                                Text {
-                                    text: "SESSIONS";
-                                    y: (parent.height - self.height) / 2;
-                                    color: root.current-view == 3 ? Palette.primary : Palette.text-dim;
-                                    font-size: 10px;
-                                    font-weight: root.current-view == 3 ? 700 : 400;
-                                    horizontal-alignment: center;
-                                    letter-spacing: 1.2px;
-                                    animate color { duration: 200ms; }
-                                }
-                            }
-                            Rectangle {
-                                width: 88px;
-                                if root.current-view == 4: Rectangle {
-                                    y: parent.height - 2px; height: 2px;
-                                    background: Palette.primary; border-radius: 1px;
-                                }
-                                TouchArea { clicked => { root.open-view(4); } }
-                                Text {
-                                    text: "SETTINGS";
-                                    y: (parent.height - self.height) / 2;
-                                    color: root.current-view == 4 ? Palette.primary : Palette.text-dim;
-                                    font-size: 10px;
-                                    font-weight: root.current-view == 4 ? 700 : 400;
-                                    horizontal-alignment: center;
-                                    letter-spacing: 1.2px;
-                                    animate color { duration: 200ms; }
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
+                        }
+
+                        Text {
+                            text: root.shell-mode == ShellMode.desktop ? "⊞" : "▢";
+                            color: root.shell-mode == ShellMode.desktop ? Palette.primary : Palette.text-dim;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            animate color { duration: 150ms; }
                         }
                     }
 
-                    // Chat (always) + conditional router views
-                    ChatView {
-                        vertical-stretch: root.current-view == 0 ? 1 : 0;
-                        max-height: root.current-view == 0 ? 999999px : 0px;
-                        messages: root.messages;
-                        glow-alpha: root.jarvis-pulse;
-                        scroll-tick: AgentBridge.chat-scroll-tick;
+                    // Power / Lock button (⏻)
+                    Rectangle {
+                        width: root.top-btn-sz;
+                        height: root.top-btn-sz;
+                        border-radius: Palette.radius;
+                        background: root.power-modal-open ? rgba(239, 68, 68, 0.15) : transparent;
+                        y: (parent.height - self.height) / 2;
+                        animate background { duration: 150ms; }
+
+                        TouchArea { clicked => { root.power-modal-open = !root.power-modal-open; } }
+
+                        Text {
+                            text: "⏻";
+                            color: root.power-modal-open ? Palette.error : Palette.text-dim;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            animate color { duration: 150ms; }
+                        }
                     }
 
-                    if root.current-view == 1: Dashboard {
-                        vertical-stretch: 1;
-                        stats: root.sys-stats;
-                        glow-alpha: root.jarvis-pulse;
-                    }
-                    if root.current-view == 2: SensorView {
-                        vertical-stretch: 1;
-                        stats: root.sys-stats;
-                        thermal-image: root.thermal-image;
-                    }
-                    if root.current-view == 3: SessionView {
-                        vertical-stretch: 1;
-                        sessions: root.sessions;
-                        active-session-id: root.current-session-id;
-                        selected-count: root.sessions-selected-count;
-                        restore-session(id) => { root.restore-session(id); }
-                        refresh => { root.refresh-sessions(); }
-                        toggle-select(id) => { root.sessions-toggle-select(id); }
-                        clear-selection => { root.sessions-clear-selection(); }
-                        export-selected => { root.sessions-export-selected(); }
-                        export-all => { root.sessions-export-all(); }
-                        archive-selected => { root.sessions-archive-selected(); }
-                        consolidate-selected => { root.sessions-consolidate-selected(); }
-                        delete-selected => { root.sessions-delete-selected(); }
-                        consolidate-delete-selected => { root.sessions-consolidate-delete-selected(); }
-                    }
-                    if root.current-view == 4: SettingsView {
-                        vertical-stretch: 1;
-                        soul-text <=> root.soul-text;
-                        policy-mode: root.settings-policy;
-                        current-model: root.settings-model;
-                        api-key-set: root.settings-api-key-set;
-                        models: root.available-models;
-                        cache-enabled: root.settings-cache-enabled;
-                        cache-conversation: root.settings-cache-conversation;
-                        cache-ttl: root.settings-cache-ttl;
-                        history-budget: root.settings-history-budget;
-                        history-usage: root.settings-history-usage;
-                        sensor-profile: root.settings-sensor-profile;
-                        voice-backend: root.settings-voice-backend;
-                        voice-api-available: root.settings-voice-api-available;
-                        login-user-name: root.settings-login-user-name;
-                        login-is-default: root.settings-login-is-default;
-                        backend: root.settings-backend;
-                        oai-base-url: root.settings-oai-url;
-                        oai-key-set: root.settings-oai-key-set;
-                        endpoints: root.settings-endpoints;
-                        scan-busy: root.settings-scan-busy;
-                        save-soul(text) => { root.save-soul(text); }
-                        set-policy(mode) => { root.set-policy(mode); }
-                        set-model(id) => { root.set-model(id); }
-                        set-cache(e, c, t) => { root.set-cache(e, c, t); }
-                        set-history-budget(b) => { root.set-history-budget(b); }
-                        set-sensor-profile(p) => { root.set-sensor-profile(p); }
-                        set-voice-backend(p) => { root.set-voice-backend(p); }
-                        set-default-login(b) => { root.set-default-login(b); }
-                        set-backend(b) => { root.set-backend(b); }
-                        apply-endpoint(u, k) => { root.apply-endpoint(u, k); }
-                        save-oai-key(k) => { root.save-oai-key(k); }
-                        scan-compute => { root.scan-compute(); }
-                        filter-models(f) => { root.filter-models(f); }
-                        refresh => { root.refresh-settings(); }
+                    // TTS toggle (♪)
+                    Rectangle {
+                        width: root.top-btn-sz;
+                        height: root.top-btn-sz;
+                        border-radius: Palette.radius;
+                        background: root.tts-enabled ? Palette.primary-dim : transparent;
+                        border-width: root.tts-enabled ? 1px : 0px;
+                        border-color: Palette.primary;
+                        y: (parent.height - self.height) / 2;
+                        animate background { duration: 150ms; }
+
+                        TouchArea { clicked => { root.toggle-tts(); } }
+
+                        Text {
+                            text: "♪";
+                            color: root.tts-enabled ? Palette.primary : Palette.text-dim;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            animate color { duration: 150ms; }
+                        }
                     }
 
-                    if Palette.scanlines && root.current-view == 0: Rectangle {
-                        height: 1px;
-                        background: rgba(0, 212, 255, root.jarvis-pulse * 0.5 + 0.1);
-                    }
+                    // Persona chip
+                    Rectangle {
+                        height: Palette.touch-mode ? 30px : 26px;
+                        width: persona-row.preferred-width + 20px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: Palette.radius;
+                        background: root.persona-picker-open ? Palette.primary-dim
+                                  : persona-area.has-hover ? Palette.surface-hi : transparent;
+                        border-width: 1px;
+                        border-color: root.persona-picker-open ? Palette.primary : Palette.border;
+                        animate background, border-color { duration: 150ms; }
 
-                    if root.current-view == 0: Rectangle {
-                        background: Palette.bg;
-                        HorizontalLayout {
-                            padding: 12px;
-                            InputBar {
-                                busy: root.agent-busy;
-                                glow-alpha: root.jarvis-pulse;
-                                recording: root.recording;
-                                staged-name: root.staged-image-name;
-                                toggle-recording => { root.toggle-recording(); }
-                                send(text) => { root.send-message(text); }
-                                stop => { root.stop-turn(); }
-                                attach => { root.refresh-workspace-images(); root.image-picker-open = true; }
-                                clear-attachment => { root.staged-image-path = ""; root.staged-image-name = ""; }
+                        persona-area := TouchArea {
+                            clicked => { root.persona-picker-open = !root.persona-picker-open; }
+                        }
+
+                        persona-row := HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            alignment: center;
+                            Text {
+                                text: Personas.glyph;
+                                color: Palette.primary;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: Personas.name;
+                                color: Palette.secondary;
+                                font-size: 10px;
+                                letter-spacing: 1.5px;
+                                vertical-alignment: center;
                             }
                         }
+                    }
+
+                    Text {
+                        text: root.status;
+                        color: root.agent-busy ? Palette.warning
+                             : (ShellBridge.ws-online ? Palette.text-dim : Palette.warning);
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        animate color { duration: 300ms; }
                     }
                 }
             }
 
-            // ════ DESKTOP MODE: wallpaper + window layer + dock ══════════
-            if root.shell-mode == ShellMode.desktop: Rectangle {
-                x: 0; y: 0; width: parent.width; height: parent.height;
+            // ── Body ────────────────────────────────────────────────────
+            Rectangle {
+                vertical-stretch: 1;
 
-                // Win-98 chrome flushes the taskbar to the bottom edge (no float,
-                // no rounding) and shortens it; everyone else gets the floating bar.
-                // (win98 / tb-h / tb-margin / tb-zone live on root now — shared
-                // with the desktop-area export the Rust layout fn reads.)
-
-                // Wallpaper — per-persona themed gradient (cheap; tier-safe).
-                // Style id from Personas.wallpaper drives angle + wash strength:
-                // 0 grid · 1 soft · 2 adwaita-flat · 3 bliss · 4 starfield · 5 alchemy.
-                // Win-98 overrides with the iconic flat teal desktop.
-                Rectangle {
+                // ════ FOCUS MODE: full-screen kiosk surface + All-Apps Drawer (`U1`) ════
+                if root.shell-mode == ShellMode.focus: Rectangle {
                     x: 0; y: 0; width: parent.width; height: parent.height;
-                    background: win98 ? Win98.desktop : Palette.bg;
-                    if !win98: Rectangle {
-                        x: 0; y: 0; width: parent.width; height: parent.height;
-                        background: @linear-gradient(
-                            Personas.wallpaper == 1 ? 120deg :
-                            Personas.wallpaper == 2 ? 180deg :
-                            Personas.wallpaper == 3 ? 160deg :
-                            Personas.wallpaper == 4 ? 135deg : 150deg,
-                            Palette.surface 0%, Palette.bg 55%, Palette.surface-hi 100%);
-                        opacity:
-                            Personas.wallpaper == 1 ? 0.70 :
-                            Personas.wallpaper == 2 ? 0.35 :
-                            Personas.wallpaper == 4 ? 0.50 : 0.55;
-                    }
-                    if !win98: Rectangle {
-                        x: 0; y: 0; width: parent.width; height: parent.height;
-                        background: @radial-gradient(circle, Palette.primary-dim 0%, transparent 65%);
-                        opacity:
-                            Personas.wallpaper == 2 ? 0.04 :
-                            Personas.wallpaper == 1 ? 0.06 :
-                            Personas.wallpaper == 4 ? 0.16 :
-                            Personas.wallpaper == 5 ? 0.16 : 0.10;
-                    }
-                    // Secondary accent wash (bliss / starfield / alchemy get a
-                    // second tinted glow from the bottom for extra depth).
-                    if !win98 && (Personas.wallpaper == 3 || Personas.wallpaper == 4 || Personas.wallpaper == 5): Rectangle {
-                        x: 0; y: 0; width: parent.width; height: parent.height;
-                        background: @radial-gradient(circle, Palette.secondary 0%, transparent 55%);
-                        opacity: 0.07;
-                    }
-                }
 
-                // Window layer — one frame per (non-minimised) window; paint
-                // order = model order, so the last window renders on top.
-                for w in root.windows: Rectangle {
-                    if !w.minimized: AppWindowFrame {
-                        win-id: w.id;
-                        kind: w.kind;
-                        title: w.title;
-                        base-x: w.x;
-                        base-y: w.y;
-                        base-w: w.w;
-                        base-h: w.h;
-                        maximized: w.maximized;
-                        focused: w.id == root.focused-id;
-                        area-w: parent.width;
-                        area-h: parent.height - tb-zone;
+                    VerticalLayout {
+                        // Top quick-tab strip + `⊞ APPS` drawer button
+                        Rectangle {
+                            height: Palette.touch-mode ? 42px : 36px;
+                            background: Palette.surface;
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Palette.border;
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 10px;
+                                spacing: 2px;
 
-                        messages: root.messages;
-                        agent-busy: root.agent-busy;
-                        glow-alpha: root.jarvis-pulse;
-                        recording: root.recording;
-                        scroll-tick: AgentBridge.chat-scroll-tick;
-                        stats: root.sys-stats;
-                        thermal-image: root.thermal-image;
-                        sessions: root.sessions;
-                        active-session-id: root.current-session-id;
-                        sessions-selected-count: root.sessions-selected-count;
-                        soul-text <=> root.soul-text;
-                        policy-mode: root.settings-policy;
-                        current-model: root.settings-model;
-                        api-key-set: root.settings-api-key-set;
-                        models: root.available-models;
-                        cache-enabled: root.settings-cache-enabled;
-                        cache-conversation: root.settings-cache-conversation;
-                        cache-ttl: root.settings-cache-ttl;
-                        history-budget: root.settings-history-budget;
-                        history-usage: root.settings-history-usage;
-                        sensor-profile: root.settings-sensor-profile;
-                        voice-backend: root.settings-voice-backend;
-                        voice-api-available: root.settings-voice-api-available;
-                        login-user-name: root.settings-login-user-name;
-                        login-is-default: root.settings-login-is-default;
-                        inference-backend-sel: root.settings-backend;
-                        inference-oai-url: root.settings-oai-url;
-                        inference-oai-key-set: root.settings-oai-key-set;
-                        inference-endpoints: root.settings-endpoints;
-                        inference-scan-busy: root.settings-scan-busy;
-                        terminal-text: root.terminal-text;
-                        terminal-scroll-tick: root.terminal-scroll-tick;
-                        council-agents: root.council-agents;
-                        council-topic: root.council-topic;
-                        council-round: root.council-round;
-                        council-convergence: root.council-convergence;
-                        council-active: root.council-active;
-                        council-status: root.council-status;
-                        council-synthesis: root.council-synthesis;
-                        council-scroll-tick: root.council-scroll-tick;
-                        board-goals: root.board-goals;
-                        board-workers: root.board-workers;
-                        board-active: root.board-active;
-                        board-blocked: root.board-blocked;
-                        board-subagents: root.board-subagents;
-                        board-recent: root.board-recent;
-                        event-log: root.event-log;
-                        mesh-nodes: root.mesh-nodes;
-                        mesh-threads: root.mesh-threads;
+                                for tab in [
+                                    { ord: 0, name: "CHAT" },
+                                    { ord: 1, name: "SYSTEM" },
+                                    { ord: 2, name: "SENSOR" },
+                                    { ord: 3, name: "SESSIONS" },
+                                    { ord: 4, name: "SETTINGS" },
+                                ]: Rectangle {
+                                    width: 84px;
+                                    if root.current-view == tab.ord: Rectangle {
+                                        y: parent.height - 2px; height: 2px;
+                                        background: Palette.primary; border-radius: 1px;
+                                    }
+                                    TouchArea { clicked => { root.open-view(tab.ord); } }
+                                    Text {
+                                        text: tab.name;
+                                        y: (parent.height - self.height) / 2;
+                                        color: root.current-view == tab.ord ? Palette.primary : Palette.text-dim;
+                                        font-size: 10px * Personas.font-scale;
+                                        font-weight: root.current-view == tab.ord ? 700 : 500;
+                                        horizontal-alignment: center;
+                                        letter-spacing: 1.1px;
+                                    }
+                                }
+
+                                // Active secondary app indicator when viewing ordinal >= 5
+                                if root.current-view >= 5: Rectangle {
+                                    width: focus-chip.preferred-width + 20px;
+                                    Rectangle {
+                                        y: parent.height - 2px; height: 2px;
+                                        background: Palette.primary; border-radius: 1px;
+                                    }
+                                    focus-chip := Text {
+                                        text: ShellBridge.focus-title;
+                                        y: (parent.height - self.height) / 2;
+                                        color: Palette.primary;
+                                        font-size: 11px * Personas.font-scale;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+
+                                Rectangle { horizontal-stretch: 1; }
+
+                                // All-22-Apps Switcher Drawer toggle (`U1`)
+                                Rectangle {
+                                    width: 92px;
+                                    height: parent.height - 8px;
+                                    y: 4px;
+                                    border-radius: Palette.radius;
+                                    background: root.start-menu-open ? Palette.primary : Palette.primary-dim;
+                                    border-width: 1px;
+                                    border-color: Palette.primary;
+                                    TouchArea {
+                                        clicked => {
+                                            ShellBridge.start-filter = "";
+                                            ShellBridge.filter-start-apps("");
+                                            root.start-menu-open = !root.start-menu-open;
+                                        }
+                                    }
+                                    Text {
+                                        text: "⊞ APPS";
+                                        color: root.start-menu-open ? Palette.on-primary : Palette.primary;
+                                        font-size: 10px * Personas.font-scale;
+                                        font-weight: 700;
+                                        letter-spacing: 1px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Chromeless full-screen host rendering ANY `AppKind` (`0..21+`)
+                        Rectangle {
+                            vertical-stretch: 1;
+                            AppWindowFrame {
+                                chromeless: true;
+                                focused: true;
+                                kind: ShellBridge.focus-kind;
+                                title: ShellBridge.focus-title;
+                                area-w: parent.width;
+                                area-h: parent.height;
+
+                                messages: root.messages;
+                                agent-busy: root.agent-busy;
+                                glow-alpha: root.jarvis-pulse;
+                                recording: root.recording;
+                                scroll-tick: AgentBridge.chat-scroll-tick;
+                                stats: root.sys-stats;
+                                thermal-image: root.thermal-image;
+                                sessions: root.sessions;
+                                active-session-id: root.current-session-id;
+                                sessions-selected-count: root.sessions-selected-count;
+                                soul-text <=> root.soul-text;
+                                policy-mode: root.settings-policy;
+                                current-model: root.settings-model;
+                                api-key-set: root.settings-api-key-set;
+                                models: root.available-models;
+                                cache-enabled: root.settings-cache-enabled;
+                                cache-conversation: root.settings-cache-conversation;
+                                cache-ttl: root.settings-cache-ttl;
+                                history-budget: root.settings-history-budget;
+                                history-usage: root.settings-history-usage;
+                                sensor-profile: root.settings-sensor-profile;
+                                voice-backend: root.settings-voice-backend;
+                                voice-api-available: root.settings-voice-api-available;
+                                login-user-name: root.settings-login-user-name;
+                                login-is-default: root.settings-login-is-default;
+                                inference-backend-sel: root.settings-backend;
+                                inference-oai-url: root.settings-oai-url;
+                                inference-oai-key-set: root.settings-oai-key-set;
+                                inference-endpoints: root.settings-endpoints;
+                                inference-scan-busy: root.settings-scan-busy;
+                                terminal-text: root.terminal-text;
+                                terminal-scroll-tick: root.terminal-scroll-tick;
+                                council-agents: root.council-agents;
+                                council-topic: root.council-topic;
+                                council-round: root.council-round;
+                                council-convergence: root.council-convergence;
+                                council-active: root.council-active;
+                                council-status: root.council-status;
+                                council-synthesis: root.council-synthesis;
+                                council-scroll-tick: root.council-scroll-tick;
+                                board-goals: root.board-goals;
+                                board-workers: root.board-workers;
+                                board-active: root.board-active;
+                                board-blocked: root.board-blocked;
+                                board-subagents: root.board-subagents;
+                                board-recent: root.board-recent;
+                                event-log: root.event-log;
+                                mesh-nodes: root.mesh-nodes;
+                                mesh-threads: root.mesh-threads;
+                                mesh-unread: root.mesh-unread;
+                                mesh-pair-code <=> root.mesh-pair-code;
+                                mesh-pair-remaining <=> root.mesh-pair-remaining;
+                                inference-backend: root.inference-backend;
+                                inference-base-url: root.inference-base-url;
+                                inference-models: root.inference-models;
+                                inference-usage: root.inference-usage;
+                                audio-files: root.audio-files;
+                                audio-selected-path: root.audio-selected-path;
+                                audio-selected-name: root.audio-selected-name;
+                                audio-waveform: root.audio-waveform;
+                                audio-stats: root.audio-stats;
+                                audio-duration: root.audio-duration;
+                                audio-busy: root.audio-busy;
+                                sonus-files: root.sonus-files;
+                                sonus-now-playing: root.sonus-now-playing;
+                                notes: root.notes;
+                                notes-current-name <=> root.notes-current-name;
+                                notes-current-text <=> root.notes-current-text;
+                                face-state: root.face-state;
+                                face-tick: root.face-tick;
+                                face-gaze: root.face-gaze;
+                                face-intensity: root.face-intensity;
+                                sketch-strokes: root.sketch-strokes;
+                                sketch-color: root.sketch-color;
+                                sketch-width: root.sketch-width;
+                                sketch-tool: root.sketch-tool;
+                                web-cerebro-url: root.web-cerebro-url;
+                                web-sensorhead-url: root.web-sensorhead-url;
+                                web-custom-url <=> root.web-custom-url;
+                                calc-display: root.calc-display;
+                                occipital-mode: root.occipital-mode;
+                                occipital-title: root.occipital-title;
+                                occipital-url: root.occipital-url;
+                                occipital-meta: root.occipital-meta;
+                                occipital-badge: root.occipital-badge;
+                                occipital-scroll-tick: root.occipital-scroll-tick;
+                                occipital-blocks: root.occipital-blocks;
+                                occipital-links: root.occipital-links;
+                                occipital-trail: root.occipital-trail;
+                                occipital-url-input <=> root.occipital-url-input;
+                                mandala-rows: root.mandala-rows;
+                                mandala-meta: root.mandala-meta;
+                                mandala-scroll-tick: root.mandala-scroll-tick;
+                                staged-image-name: root.staged-image-name;
+                                explorer-entries: root.explorer-entries;
+                                explorer-current-path: root.explorer-current-path;
+                                explorer-selected-path: root.explorer-selected-path;
+                                explorer-selected-name: root.explorer-selected-name;
+                                explorer-selected-info: root.explorer-selected-info;
+                                explorer-preview-kind: root.explorer-preview-kind;
+                                explorer-preview-image: root.explorer-preview-image;
+                                explorer-preview-text: root.explorer-preview-text;
+                                explorer-can-attach: root.explorer-can-attach;
+                                explorer-drive-candidates: root.explorer-drive-candidates;
+                                explorer-drive-busy: root.explorer-drive-busy;
+                                explorer-drive-result: root.explorer-drive-result;
+                                imagine-status: root.imagine-status;
+                                imagine-node-url: root.imagine-node-url;
+                                imagine-busy: root.imagine-busy;
+                                imagine-note: root.imagine-note;
+                                imagine-preview-kind: root.imagine-preview-kind;
+                                imagine-preview: root.imagine-preview;
+                                imagine-jobs: root.imagine-jobs;
+                                imagine-selected-job: root.imagine-selected-job;
+                                imagine-prompt-input <=> root.imagine-prompt-input;
+                                imagine-gen-mode <=> root.imagine-gen-mode;
+                                imagine-chain-source <=> root.imagine-chain-source;
+                                imagine-chain-kind <=> root.imagine-chain-kind;
+                                imagine-video-state: root.imagine-video-state;
+                                imagine-video-progress: root.imagine-video-progress;
+                                imagine-video-time: root.imagine-video-time;
+                                imagine-prompt-files: root.imagine-prompt-files;
+                                imagine-prompt-picker-open <=> root.imagine-prompt-picker-open;
+                                imagine-cut-segments: root.imagine-cut-segments;
+                                imagine-cut-selected <=> root.imagine-cut-selected;
+                                imagine-cut-total: root.imagine-cut-total;
+                                imagine-cut-music-label: root.imagine-cut-music-label;
+                                imagine-cut-letterbox-ix <=> root.imagine-cut-letterbox-ix;
+                                imagine-cut-fades-ix <=> root.imagine-cut-fades-ix;
+                                imagine-cut-loudnorm <=> root.imagine-cut-loudnorm;
+                                imagine-edit-sources: root.imagine-edit-sources;
+                                imagine-edit-count: root.imagine-edit-count;
+
+                                send-message(t) => { root.send-message(t); }
+                                attach-image => { root.refresh-workspace-images(); root.image-picker-open = true; }
+                                clear-attachment => { root.staged-image-path = ""; root.staged-image-name = ""; }
+                                refresh-explorer => { root.refresh-explorer(); }
+                                explorer-navigate(p) => { root.explorer-navigate(p); }
+                                explorer-up => { root.explorer-up(); }
+                                explorer-select(p, a, e) => { root.explorer-select(p, a, e); }
+                                explorer-attach => { root.explorer-attach(); }
+                                explorer-eject(l) => { root.explorer-eject(l); }
+                                explorer-mkdir(n) => { root.explorer-mkdir(n); }
+                                explorer-rename(p, n) => { root.explorer-rename(p, n); }
+                                explorer-delete(p) => { root.explorer-delete(p); }
+                                explorer-paste(p, m) => { root.explorer-paste(p, m); }
+                                explorer-drive-scan(m) => { root.explorer-drive-scan(m); }
+                                explorer-drive-prep(d, n, m) => { root.explorer-drive-prep(d, n, m); }
+                                stop-turn => { root.stop-turn(); }
+                                terminal-send(line) => { root.terminal-send(line); }
+                                toggle-recording => { root.toggle-recording(); }
+                                restore-session(id) => { root.restore-session(id); }
+                                refresh-sessions => { root.refresh-sessions(); }
+                                sessions-toggle-select(id) => { root.sessions-toggle-select(id); }
+                                sessions-clear-selection => { root.sessions-clear-selection(); }
+                                sessions-export-selected => { root.sessions-export-selected(); }
+                                sessions-export-all => { root.sessions-export-all(); }
+                                sessions-archive-selected => { root.sessions-archive-selected(); }
+                                sessions-consolidate-selected => { root.sessions-consolidate-selected(); }
+                                sessions-delete-selected => { root.sessions-delete-selected(); }
+                                sessions-consolidate-delete-selected => { root.sessions-consolidate-delete-selected(); }
+                                save-soul(t) => { root.save-soul(t); }
+                                set-policy(m) => { root.set-policy(m); }
+                                set-model(id) => { root.set-model(id); }
+                                set-cache(e, c, t) => { root.set-cache(e, c, t); }
+                                set-history-budget(b) => { root.set-history-budget(b); }
+                                set-sensor-profile(p) => { root.set-sensor-profile(p); }
+                                set-voice-backend(p) => { root.set-voice-backend(p); }
+                                set-default-login(b) => { root.set-default-login(b); }
+                                set-backend(b) => { root.set-backend(b); }
+                                apply-endpoint(u, k) => { root.apply-endpoint(u, k); }
+                                save-oai-key(k) => { root.save-oai-key(k); }
+                                scan-compute => { root.scan-compute(); }
+                                filter-models(f) => { root.filter-models(f); }
+                                refresh-settings => { root.refresh-settings(); }
+                                refresh-events(types, hours) => { root.refresh-events(types, hours); }
+                                refresh-mesh => { root.refresh-mesh(); }
+                                add-peer(id, url, token) => { root.add-peer(id, url, token); }
+                                remove-peer(id) => { root.remove-peer(id); }
+                                start-pairing => { root.start-pairing(); }
+                                redeem-pairing(url, code) => { root.redeem-pairing(url, code); }
+                                open-mesh-thread(s) => { root.open-mesh-thread(s); }
+                                refresh-inference => { root.refresh-inference(); }
+                                refresh-audio => { root.refresh-audio(); }
+                                select-audio(p, n) => { root.select-audio(p, n); }
+                                process-audio(p, op) => { root.process-audio(p, op); }
+                                refresh-sonus => { root.refresh-sonus(); }
+                                play-sonus(name) => { root.play-sonus(name); }
+                                stop-sonus => { root.stop-sonus(); }
+                                refresh-notes => { root.refresh-notes(); }
+                                open-note(name) => { root.open-note(name); }
+                                save-note(name, text) => { root.save-note(name, text); }
+                                create-note(name) => { root.create-note(name); }
+                                sketch-down(x, y) => { root.sketch-down(x, y); }
+                                sketch-move(x, y) => { root.sketch-move(x, y); }
+                                sketch-up => { root.sketch-up(); }
+                                sketch-clear => { root.sketch-clear(); }
+                                sketch-send(w, h) => { root.sketch-send(w, h); }
+                                sketch-report-canvas(w, h) => { root.sketch-report-canvas(w, h); }
+                                sketch-set-color(i) => { root.sketch-set-color(i); }
+                                sketch-set-width(i) => { root.sketch-set-width(i); }
+                                sketch-set-tool(i) => { root.sketch-set-tool(i); }
+                                open-url(u) => { root.open-url(u); }
+                                calc-key(k) => { root.calc-key(k); }
+                                occipital-steer(u) => { root.occipital-steer(u); }
+                                imagine-generate(p, m, a, n) => { root.imagine-generate(p, m, a, n); }
+                                imagine-generate-video(p, m, d, r, a, sid, sk) => { root.imagine-generate-video(p, m, d, r, a, sid, sk); }
+                                imagine-pick-job(id) => { root.imagine-pick-job(id); }
+                                imagine-cut-add(id) => { root.imagine-cut-add(id); }
+                                imagine-cut-remove(ix) => { root.imagine-cut-remove(ix); }
+                                imagine-cut-move(ix, d) => { root.imagine-cut-move(ix, d); }
+                                imagine-cut-add-card => { root.imagine-cut-add-card(); }
+                                imagine-cut-set(f, v) => { root.imagine-cut-set(f, v); }
+                                imagine-cut-music-clear => { root.imagine-cut-music-clear(); }
+                                imagine-cut-render => { root.imagine-cut-render(); }
+                                imagine-cut-score(n) => { root.imagine-cut-score(n); }
+                                imagine-cut-score-compose => { root.imagine-cut-score-compose(); }
+                                imagine-edit-add(id) => { root.imagine-edit-add(id); }
+                                imagine-edit-remove(id) => { root.imagine-edit-remove(id); }
+                                refresh-imagine => { root.refresh-imagine(); }
+                                imagine-video-play(w, h) => { root.imagine-video-play(w, h); }
+                                imagine-video-stop => { root.imagine-video-stop(); }
+                                imagine-prompt-files-refresh => { root.imagine-prompt-files-refresh(); }
+                                imagine-prompt-load(p) => { root.imagine-prompt-load(p); }
+                            }
+                        }
+                    }
+
+                    // Focus-mode All-Apps Drawer overlay (`U1`)
+                    if root.start-menu-open: TouchArea {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
+                        clicked => { root.start-menu-open = false; }
+                    }
+                    if root.start-menu-open: StartMenu {
+                        x: max(8px, parent.width - self.width - 10px);
+                        y: (Palette.touch-mode ? 46px : 40px);
+                        max-menu-h: parent.height - 52px;
                         mesh-unread: root.mesh-unread;
-                        mesh-pair-code <=> root.mesh-pair-code;
-                        mesh-pair-remaining <=> root.mesh-pair-remaining;
-                        inference-backend: root.inference-backend;
-                        inference-base-url: root.inference-base-url;
-                        inference-models: root.inference-models;
-                        inference-usage: root.inference-usage;
-                        audio-files: root.audio-files;
-                        audio-selected-path: root.audio-selected-path;
-                        audio-selected-name: root.audio-selected-name;
-                        audio-waveform: root.audio-waveform;
-                        audio-stats: root.audio-stats;
-                        audio-duration: root.audio-duration;
-                        audio-busy: root.audio-busy;
-                        sonus-files: root.sonus-files;
-                        sonus-now-playing: root.sonus-now-playing;
-                        notes: root.notes;
-                        notes-current-name <=> root.notes-current-name;
-                        notes-current-text <=> root.notes-current-text;
-                        face-state: root.face-state;
-                        face-tick: root.face-tick;
-                        face-gaze: root.face-gaze;
-                        face-intensity: root.face-intensity;
-                        sketch-strokes: root.sketch-strokes;
-                        sketch-color: root.sketch-color;
-                        sketch-width: root.sketch-width;
-                        sketch-tool: root.sketch-tool;
-                        web-cerebro-url: root.web-cerebro-url;
-                        web-sensorhead-url: root.web-sensorhead-url;
-                        web-custom-url <=> root.web-custom-url;
-                        calc-display: root.calc-display;
-                        occipital-mode: root.occipital-mode;
-                        occipital-title: root.occipital-title;
-                        occipital-url: root.occipital-url;
-                        occipital-meta: root.occipital-meta;
-                        occipital-badge: root.occipital-badge;
-                        occipital-scroll-tick: root.occipital-scroll-tick;
-                        occipital-blocks: root.occipital-blocks;
-                        occipital-links: root.occipital-links;
-                        occipital-trail: root.occipital-trail;
-                        occipital-url-input <=> root.occipital-url-input;
-                        mandala-rows: root.mandala-rows;
-                        mandala-meta: root.mandala-meta;
-                        mandala-scroll-tick: root.mandala-scroll-tick;
-                        staged-image-name: root.staged-image-name;
-                        explorer-entries: root.explorer-entries;
-                        explorer-current-path: root.explorer-current-path;
-                        explorer-selected-path: root.explorer-selected-path;
-                        explorer-selected-name: root.explorer-selected-name;
-                        explorer-selected-info: root.explorer-selected-info;
-                        explorer-preview-kind: root.explorer-preview-kind;
-                        explorer-preview-image: root.explorer-preview-image;
-                        explorer-preview-text: root.explorer-preview-text;
-                        explorer-can-attach: root.explorer-can-attach;
-                        explorer-drive-candidates: root.explorer-drive-candidates;
-                        explorer-drive-busy: root.explorer-drive-busy;
-                        explorer-drive-result: root.explorer-drive-result;
-                        imagine-status: root.imagine-status;
-                        imagine-node-url: root.imagine-node-url;
-                        imagine-busy: root.imagine-busy;
-                        imagine-note: root.imagine-note;
-                        imagine-preview-kind: root.imagine-preview-kind;
-                        imagine-preview: root.imagine-preview;
-                        imagine-jobs: root.imagine-jobs;
-                        imagine-selected-job: root.imagine-selected-job;
-                        imagine-prompt-input <=> root.imagine-prompt-input;
-                        imagine-gen-mode <=> root.imagine-gen-mode;
-                        imagine-chain-source <=> root.imagine-chain-source;
-                        imagine-chain-kind <=> root.imagine-chain-kind;
-                        imagine-video-state: root.imagine-video-state;
-                        imagine-video-progress: root.imagine-video-progress;
-                        imagine-video-time: root.imagine-video-time;
-                        imagine-prompt-files: root.imagine-prompt-files;
-                        imagine-prompt-picker-open <=> root.imagine-prompt-picker-open;
-                        imagine-cut-segments: root.imagine-cut-segments;
-                        imagine-cut-selected <=> root.imagine-cut-selected;
-                        imagine-cut-total: root.imagine-cut-total;
-                        imagine-cut-music-label: root.imagine-cut-music-label;
-                        imagine-cut-letterbox-ix <=> root.imagine-cut-letterbox-ix;
-                        imagine-cut-fades-ix <=> root.imagine-cut-fades-ix;
-                        imagine-cut-loudnorm <=> root.imagine-cut-loudnorm;
-                        imagine-edit-sources: root.imagine-edit-sources;
-                        imagine-edit-count: root.imagine-edit-count;
-
-                        send-message(t) => { root.send-message(t); }
-                        attach-image => { root.refresh-workspace-images(); root.image-picker-open = true; }
-                        clear-attachment => { root.staged-image-path = ""; root.staged-image-name = ""; }
-                        refresh-explorer => { root.refresh-explorer(); }
-                        explorer-navigate(p) => { root.explorer-navigate(p); }
-                        explorer-up => { root.explorer-up(); }
-                        explorer-select(p, a, e) => { root.explorer-select(p, a, e); }
-                        explorer-attach => { root.explorer-attach(); }
-                        explorer-eject(l) => { root.explorer-eject(l); }
-                        explorer-mkdir(n) => { root.explorer-mkdir(n); }
-                        explorer-rename(p, n) => { root.explorer-rename(p, n); }
-                        explorer-delete(p) => { root.explorer-delete(p); }
-                        explorer-paste(p, m) => { root.explorer-paste(p, m); }
-                        explorer-drive-scan(m) => { root.explorer-drive-scan(m); }
-                        explorer-drive-prep(d, n, m) => { root.explorer-drive-prep(d, n, m); }
-                        stop-turn => { root.stop-turn(); }
-                        terminal-send(line) => { root.terminal-send(line); }
-                        toggle-recording => { root.toggle-recording(); }
-                        restore-session(id) => { root.restore-session(id); }
-                        refresh-sessions => { root.refresh-sessions(); }
-                        sessions-toggle-select(id) => { root.sessions-toggle-select(id); }
-                        sessions-clear-selection => { root.sessions-clear-selection(); }
-                        sessions-export-selected => { root.sessions-export-selected(); }
-                        sessions-export-all => { root.sessions-export-all(); }
-                        sessions-archive-selected => { root.sessions-archive-selected(); }
-                        sessions-consolidate-selected => { root.sessions-consolidate-selected(); }
-                        sessions-delete-selected => { root.sessions-delete-selected(); }
-                        sessions-consolidate-delete-selected => { root.sessions-consolidate-delete-selected(); }
-                        save-soul(t) => { root.save-soul(t); }
-                        set-policy(m) => { root.set-policy(m); }
-                        set-model(id) => { root.set-model(id); }
-                        set-cache(e, c, t) => { root.set-cache(e, c, t); }
-                        set-history-budget(b) => { root.set-history-budget(b); }
-                        set-sensor-profile(p) => { root.set-sensor-profile(p); }
-                        set-voice-backend(p) => { root.set-voice-backend(p); }
-                        set-default-login(b) => { root.set-default-login(b); }
-                        set-backend(b) => { root.set-backend(b); }
-                        apply-endpoint(u, k) => { root.apply-endpoint(u, k); }
-                        save-oai-key(k) => { root.save-oai-key(k); }
-                        scan-compute => { root.scan-compute(); }
-                        filter-models(f) => { root.filter-models(f); }
-                        refresh-settings => { root.refresh-settings(); }
-                        refresh-events(types, hours) => { root.refresh-events(types, hours); }
-                        refresh-mesh => { root.refresh-mesh(); }
-                        add-peer(id, url, token) => { root.add-peer(id, url, token); }
-                        remove-peer(id) => { root.remove-peer(id); }
-                        start-pairing => { root.start-pairing(); }
-                        redeem-pairing(url, code) => { root.redeem-pairing(url, code); }
-                        open-mesh-thread(s) => { root.open-mesh-thread(s); }
-                        refresh-inference => { root.refresh-inference(); }
-                        refresh-audio => { root.refresh-audio(); }
-                        select-audio(p, n) => { root.select-audio(p, n); }
-                        process-audio(p, op) => { root.process-audio(p, op); }
-                        refresh-sonus => { root.refresh-sonus(); }
-                        play-sonus(name) => { root.play-sonus(name); }
-                        stop-sonus => { root.stop-sonus(); }
-                        refresh-notes => { root.refresh-notes(); }
-                        open-note(name) => { root.open-note(name); }
-                        save-note(name, text) => { root.save-note(name, text); }
-                        create-note(name) => { root.create-note(name); }
-                        sketch-down(x, y) => { root.sketch-down(x, y); }
-                        sketch-move(x, y) => { root.sketch-move(x, y); }
-                        sketch-up => { root.sketch-up(); }
-                        sketch-clear => { root.sketch-clear(); }
-                        sketch-send(w, h) => { root.sketch-send(w, h); }
-                        sketch-report-canvas(w, h) => { root.sketch-report-canvas(w, h); }
-                        sketch-set-color(i) => { root.sketch-set-color(i); }
-                        sketch-set-width(i) => { root.sketch-set-width(i); }
-                        sketch-set-tool(i) => { root.sketch-set-tool(i); }
-                        open-url(u) => { root.open-url(u); }
-                        calc-key(k) => { root.calc-key(k); }
-                        occipital-steer(u) => { root.occipital-steer(u); }
-                        imagine-generate(p, m, a, n) => { root.imagine-generate(p, m, a, n); }
-                        imagine-generate-video(p, m, d, r, a, sid, sk) => { root.imagine-generate-video(p, m, d, r, a, sid, sk); }
-                        imagine-pick-job(id) => { root.imagine-pick-job(id); }
-                        imagine-cut-add(id) => { root.imagine-cut-add(id); }
-                        imagine-cut-remove(ix) => { root.imagine-cut-remove(ix); }
-                        imagine-cut-move(ix, d) => { root.imagine-cut-move(ix, d); }
-                        imagine-cut-add-card => { root.imagine-cut-add-card(); }
-                        imagine-cut-set(f, v) => { root.imagine-cut-set(f, v); }
-                        imagine-cut-music-clear => { root.imagine-cut-music-clear(); }
-                        imagine-cut-render => { root.imagine-cut-render(); }
-                        imagine-cut-score(n) => { root.imagine-cut-score(n); }
-                        imagine-cut-score-compose => { root.imagine-cut-score-compose(); }
-                        imagine-edit-add(id) => { root.imagine-edit-add(id); }
-                        imagine-edit-remove(id) => { root.imagine-edit-remove(id); }
-                        refresh-imagine => { root.refresh-imagine(); }
-                        imagine-video-play(w, h) => { root.imagine-video-play(w, h); }
-                        imagine-video-stop => { root.imagine-video-stop(); }
-                        imagine-prompt-files-refresh => { root.imagine-prompt-files-refresh(); }
-                        imagine-prompt-load(p) => { root.imagine-prompt-load(p); }
-
-                        req-focus => { root.focus-window(w.id); }
-                        req-close => { root.close-window(w.id); }
-                        req-minimize => { root.minimize-window(w.id); }
-                        req-maximize => { root.maximize-window(w.id); }
-                        commit-move(nx, ny) => { root.move-window(w.id, nx, ny); }
-                        commit-resize(nw, nh) => { root.resize-window(w.id, nw, nh); }
+                        dismiss => { root.start-menu-open = false; }
+                        launch(ord) => { root.open-view(ord); }
                     }
                 }
 
-                // Taskbar (G3) — full-width bottom bar: Start · running windows · tray.
-                Taskbar {
-                    windows: root.windows;
-                    focused-id: root.focused-id;
-                    start-open: root.start-menu-open;
-                    tray-open: root.notif-center-open;
-                    notif-count: root.notif-unread;
-                    council-count: root.subagent-count;
-                    council-active: root.council-active;
-                    x: tb-margin;
-                    width: parent.width - tb-margin * 2;
-                    y: parent.height - self.height - tb-margin;
-                    start-clicked => { root.start-menu-open = !root.start-menu-open; }
-                    task-activate(id) => { root.task-activate(id); }
-                    council-clicked => { root.launch-app(6); }
-                    tray-clicked => {
-                        root.notif-center-open = !root.notif-center-open;
-                        if root.notif-center-open { root.notif-unread = 0; }
-                    }
-                }
-
-                // Start menu (G3b) — backdrop dismiss + catalog panel, anchored
-                // above the Start button. Layered after the taskbar so it paints
-                // on top.
-                if root.start-menu-open: TouchArea {
+                // ════ DESKTOP MODE: wallpaper + window layer + taskbar/dock ══
+                if root.shell-mode == ShellMode.desktop: Rectangle {
                     x: 0; y: 0; width: parent.width; height: parent.height;
-                    clicked => { root.start-menu-open = false; }
-                }
-                // y-floor on both menus: a menu taller than the space above the
-                // taskbar slides its top edge to the frame instead of rendering
-                // off-screen (short laptop displays).
-                if root.start-menu-open && !win98: StartMenu {
-                    x: tb-margin;
-                    y: max(8px, parent.height - tb-h - tb-margin - self.height - 8px);
-                    mesh-unread: root.mesh-unread;
-                    launch(ord) => {
-                        root.launch-app(ord);
-                        root.start-menu-open = false;
-                    }
-                }
-                if root.start-menu-open && win98: Win98StartMenu {
-                    x: tb-margin;
-                    y: max(0px, parent.height - tb-h - self.height);
-                    launch(ord) => {
-                        root.launch-app(ord);
-                        root.start-menu-open = false;
-                    }
-                }
 
-                // Notification center (G3c) — backdrop dismiss + history panel,
-                // anchored above the tray (bottom-right).
-                if root.notif-center-open: TouchArea {
-                    x: 0; y: 0; width: parent.width; height: parent.height;
-                    clicked => { root.notif-center-open = false; }
-                }
-                if root.notif-center-open: NotifCenter {
-                    x: parent.width - self.width - tb-margin;
-                    y: parent.height - tb-h - tb-margin - self.height - (win98 ? 0px : 8px);
+                    // Wallpaper
+                    Rectangle {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
+                        background: win98 ? Win98.desktop : Palette.bg;
+                        if !win98: Rectangle {
+                            x: 0; y: 0; width: parent.width; height: parent.height;
+                            background: @linear-gradient(
+                                Personas.wallpaper == 1 ? 120deg :
+                                Personas.wallpaper == 2 ? 180deg :
+                                Personas.wallpaper == 3 ? 160deg :
+                                Personas.wallpaper == 4 ? 135deg : 150deg,
+                                Palette.surface 0%, Palette.bg 55%, Palette.surface-hi 100%);
+                            opacity:
+                                Personas.wallpaper == 1 ? 0.70 :
+                                Personas.wallpaper == 2 ? 0.35 :
+                                Personas.wallpaper == 4 ? 0.50 : 0.55;
+                        }
+                        if !win98: Rectangle {
+                            x: 0; y: 0; width: parent.width; height: parent.height;
+                            background: @radial-gradient(circle, Palette.primary-dim 0%, transparent 65%);
+                            opacity:
+                                Personas.wallpaper == 2 ? 0.04 :
+                                Personas.wallpaper == 1 ? 0.06 :
+                                Personas.wallpaper == 4 ? 0.16 :
+                                Personas.wallpaper == 5 ? 0.22 : 0.12;
+                        }
+                        if !win98 && (Personas.wallpaper == 3 || Personas.wallpaper == 4 || Personas.wallpaper == 5): Rectangle {
+                            x: 0; y: 0; width: parent.width; height: parent.height;
+                            background: @radial-gradient(circle, Palette.secondary 0%, transparent 55%);
+                            opacity: 0.06;
+                        }
+                    }
+
+                    // Window layer
+                    for w in root.windows: Rectangle {
+                        if !w.minimized: AppWindowFrame {
+                            win-id: w.id;
+                            kind: w.kind;
+                            title: w.title;
+                            base-x: w.x;
+                            base-y: w.y;
+                            base-w: w.w;
+                            base-h: w.h;
+                            maximized: w.maximized;
+                            focused: w.id == root.focused-id;
+                            area-w: parent.width;
+                            area-h: parent.height - tb-zone;
+
+                            messages: root.messages;
+                            agent-busy: root.agent-busy;
+                            glow-alpha: root.jarvis-pulse;
+                            recording: root.recording;
+                            scroll-tick: AgentBridge.chat-scroll-tick;
+                            stats: root.sys-stats;
+                            thermal-image: root.thermal-image;
+                            sessions: root.sessions;
+                            active-session-id: root.current-session-id;
+                            sessions-selected-count: root.sessions-selected-count;
+                            soul-text <=> root.soul-text;
+                            policy-mode: root.settings-policy;
+                            current-model: root.settings-model;
+                            api-key-set: root.settings-api-key-set;
+                            models: root.available-models;
+                            cache-enabled: root.settings-cache-enabled;
+                            cache-conversation: root.settings-cache-conversation;
+                            cache-ttl: root.settings-cache-ttl;
+                            history-budget: root.settings-history-budget;
+                            history-usage: root.settings-history-usage;
+                            sensor-profile: root.settings-sensor-profile;
+                            voice-backend: root.settings-voice-backend;
+                            voice-api-available: root.settings-voice-api-available;
+                            login-user-name: root.settings-login-user-name;
+                            login-is-default: root.settings-login-is-default;
+                            inference-backend-sel: root.settings-backend;
+                            inference-oai-url: root.settings-oai-url;
+                            inference-oai-key-set: root.settings-oai-key-set;
+                            inference-endpoints: root.settings-endpoints;
+                            inference-scan-busy: root.settings-scan-busy;
+                            terminal-text: root.terminal-text;
+                            terminal-scroll-tick: root.terminal-scroll-tick;
+                            council-agents: root.council-agents;
+                            council-topic: root.council-topic;
+                            council-round: root.council-round;
+                            council-convergence: root.council-convergence;
+                            council-active: root.council-active;
+                            council-status: root.council-status;
+                            council-synthesis: root.council-synthesis;
+                            council-scroll-tick: root.council-scroll-tick;
+                            board-goals: root.board-goals;
+                            board-workers: root.board-workers;
+                            board-active: root.board-active;
+                            board-blocked: root.board-blocked;
+                            board-subagents: root.board-subagents;
+                            board-recent: root.board-recent;
+                            event-log: root.event-log;
+                            mesh-nodes: root.mesh-nodes;
+                            mesh-threads: root.mesh-threads;
+                            mesh-unread: root.mesh-unread;
+                            mesh-pair-code <=> root.mesh-pair-code;
+                            mesh-pair-remaining <=> root.mesh-pair-remaining;
+                            inference-backend: root.inference-backend;
+                            inference-base-url: root.inference-base-url;
+                            inference-models: root.inference-models;
+                            inference-usage: root.inference-usage;
+                            audio-files: root.audio-files;
+                            audio-selected-path: root.audio-selected-path;
+                            audio-selected-name: root.audio-selected-name;
+                            audio-waveform: root.audio-waveform;
+                            audio-stats: root.audio-stats;
+                            audio-duration: root.audio-duration;
+                            audio-busy: root.audio-busy;
+                            sonus-files: root.sonus-files;
+                            sonus-now-playing: root.sonus-now-playing;
+                            notes: root.notes;
+                            notes-current-name <=> root.notes-current-name;
+                            notes-current-text <=> root.notes-current-text;
+                            face-state: root.face-state;
+                            face-tick: root.face-tick;
+                            face-gaze: root.face-gaze;
+                            face-intensity: root.face-intensity;
+                            sketch-strokes: root.sketch-strokes;
+                            sketch-color: root.sketch-color;
+                            sketch-width: root.sketch-width;
+                            sketch-tool: root.sketch-tool;
+                            web-cerebro-url: root.web-cerebro-url;
+                            web-sensorhead-url: root.web-sensorhead-url;
+                            web-custom-url <=> root.web-custom-url;
+                            calc-display: root.calc-display;
+                            occipital-mode: root.occipital-mode;
+                            occipital-title: root.occipital-title;
+                            occipital-url: root.occipital-url;
+                            occipital-meta: root.occipital-meta;
+                            occipital-badge: root.occipital-badge;
+                            occipital-scroll-tick: root.occipital-scroll-tick;
+                            occipital-blocks: root.occipital-blocks;
+                            occipital-links: root.occipital-links;
+                            occipital-trail: root.occipital-trail;
+                            occipital-url-input <=> root.occipital-url-input;
+                            mandala-rows: root.mandala-rows;
+                            mandala-meta: root.mandala-meta;
+                            mandala-scroll-tick: root.mandala-scroll-tick;
+                            staged-image-name: root.staged-image-name;
+                            explorer-entries: root.explorer-entries;
+                            explorer-current-path: root.explorer-current-path;
+                            explorer-selected-path: root.explorer-selected-path;
+                            explorer-selected-name: root.explorer-selected-name;
+                            explorer-selected-info: root.explorer-selected-info;
+                            explorer-preview-kind: root.explorer-preview-kind;
+                            explorer-preview-image: root.explorer-preview-image;
+                            explorer-preview-text: root.explorer-preview-text;
+                            explorer-can-attach: root.explorer-can-attach;
+                            explorer-drive-candidates: root.explorer-drive-candidates;
+                            explorer-drive-busy: root.explorer-drive-busy;
+                            explorer-drive-result: root.explorer-drive-result;
+                            imagine-status: root.imagine-status;
+                            imagine-node-url: root.imagine-node-url;
+                            imagine-busy: root.imagine-busy;
+                            imagine-note: root.imagine-note;
+                            imagine-preview-kind: root.imagine-preview-kind;
+                            imagine-preview: root.imagine-preview;
+                            imagine-jobs: root.imagine-jobs;
+                            imagine-selected-job: root.imagine-selected-job;
+                            imagine-prompt-input <=> root.imagine-prompt-input;
+                            imagine-gen-mode <=> root.imagine-gen-mode;
+                            imagine-chain-source <=> root.imagine-chain-source;
+                            imagine-chain-kind <=> root.imagine-chain-kind;
+                            imagine-video-state: root.imagine-video-state;
+                            imagine-video-progress: root.imagine-video-progress;
+                            imagine-video-time: root.imagine-video-time;
+                            imagine-prompt-files: root.imagine-prompt-files;
+                            imagine-prompt-picker-open <=> root.imagine-prompt-picker-open;
+                            imagine-cut-segments: root.imagine-cut-segments;
+                            imagine-cut-selected <=> root.imagine-cut-selected;
+                            imagine-cut-total: root.imagine-cut-total;
+                            imagine-cut-music-label: root.imagine-cut-music-label;
+                            imagine-cut-letterbox-ix <=> root.imagine-cut-letterbox-ix;
+                            imagine-cut-fades-ix <=> root.imagine-cut-fades-ix;
+                            imagine-cut-loudnorm <=> root.imagine-cut-loudnorm;
+                            imagine-edit-sources: root.imagine-edit-sources;
+                            imagine-edit-count: root.imagine-edit-count;
+
+                            send-message(t) => { root.send-message(t); }
+                            attach-image => { root.refresh-workspace-images(); root.image-picker-open = true; }
+                            clear-attachment => { root.staged-image-path = ""; root.staged-image-name = ""; }
+                            refresh-explorer => { root.refresh-explorer(); }
+                            explorer-navigate(p) => { root.explorer-navigate(p); }
+                            explorer-up => { root.explorer-up(); }
+                            explorer-select(p, a, e) => { root.explorer-select(p, a, e); }
+                            explorer-attach => { root.explorer-attach(); }
+                            explorer-eject(l) => { root.explorer-eject(l); }
+                            explorer-mkdir(n) => { root.explorer-mkdir(n); }
+                            explorer-rename(p, n) => { root.explorer-rename(p, n); }
+                            explorer-delete(p) => { root.explorer-delete(p); }
+                            explorer-paste(p, m) => { root.explorer-paste(p, m); }
+                            explorer-drive-scan(m) => { root.explorer-drive-scan(m); }
+                            explorer-drive-prep(d, n, m) => { root.explorer-drive-prep(d, n, m); }
+                            stop-turn => { root.stop-turn(); }
+                            terminal-send(line) => { root.terminal-send(line); }
+                            toggle-recording => { root.toggle-recording(); }
+                            restore-session(id) => { root.restore-session(id); }
+                            refresh-sessions => { root.refresh-sessions(); }
+                            sessions-toggle-select(id) => { root.sessions-toggle-select(id); }
+                            sessions-clear-selection => { root.sessions-clear-selection(); }
+                            sessions-export-selected => { root.sessions-export-selected(); }
+                            sessions-export-all => { root.sessions-export-all(); }
+                            sessions-archive-selected => { root.sessions-archive-selected(); }
+                            sessions-consolidate-selected => { root.sessions-consolidate-selected(); }
+                            sessions-delete-selected => { root.sessions-delete-selected(); }
+                            sessions-consolidate-delete-selected => { root.sessions-consolidate-delete-selected(); }
+                            save-soul(t) => { root.save-soul(t); }
+                            set-policy(m) => { root.set-policy(m); }
+                            set-model(id) => { root.set-model(id); }
+                            set-cache(e, c, t) => { root.set-cache(e, c, t); }
+                            set-history-budget(b) => { root.set-history-budget(b); }
+                            set-sensor-profile(p) => { root.set-sensor-profile(p); }
+                            set-voice-backend(p) => { root.set-voice-backend(p); }
+                            set-default-login(b) => { root.set-default-login(b); }
+                            set-backend(b) => { root.set-backend(b); }
+                            apply-endpoint(u, k) => { root.apply-endpoint(u, k); }
+                            save-oai-key(k) => { root.save-oai-key(k); }
+                            scan-compute => { root.scan-compute(); }
+                            filter-models(f) => { root.filter-models(f); }
+                            refresh-settings => { root.refresh-settings(); }
+                            refresh-events(types, hours) => { root.refresh-events(types, hours); }
+                            refresh-mesh => { root.refresh-mesh(); }
+                            add-peer(id, url, token) => { root.add-peer(id, url, token); }
+                            remove-peer(id) => { root.remove-peer(id); }
+                            start-pairing => { root.start-pairing(); }
+                            redeem-pairing(url, code) => { root.redeem-pairing(url, code); }
+                            open-mesh-thread(s) => { root.open-mesh-thread(s); }
+                            refresh-inference => { root.refresh-inference(); }
+                            refresh-audio => { root.refresh-audio(); }
+                            select-audio(p, n) => { root.select-audio(p, n); }
+                            process-audio(p, op) => { root.process-audio(p, op); }
+                            refresh-sonus => { root.refresh-sonus(); }
+                            play-sonus(name) => { root.play-sonus(name); }
+                            stop-sonus => { root.stop-sonus(); }
+                            refresh-notes => { root.refresh-notes(); }
+                            open-note(name) => { root.open-note(name); }
+                            save-note(name, text) => { root.save-note(name, text); }
+                            create-note(name) => { root.create-note(name); }
+                            sketch-down(x, y) => { root.sketch-down(x, y); }
+                            sketch-move(x, y) => { root.sketch-move(x, y); }
+                            sketch-up => { root.sketch-up(); }
+                            sketch-clear => { root.sketch-clear(); }
+                            sketch-send(w, h) => { root.sketch-send(w, h); }
+                            sketch-report-canvas(w, h) => { root.sketch-report-canvas(w, h); }
+                            sketch-set-color(i) => { root.sketch-set-color(i); }
+                            sketch-set-width(i) => { root.sketch-set-width(i); }
+                            sketch-set-tool(i) => { root.sketch-set-tool(i); }
+                            open-url(u) => { root.open-url(u); }
+                            calc-key(k) => { root.calc-key(k); }
+                            occipital-steer(u) => { root.occipital-steer(u); }
+                            imagine-generate(p, m, a, n) => { root.imagine-generate(p, m, a, n); }
+                            imagine-generate-video(p, m, d, r, a, sid, sk) => { root.imagine-generate-video(p, m, d, r, a, sid, sk); }
+                            imagine-pick-job(id) => { root.imagine-pick-job(id); }
+                            imagine-cut-add(id) => { root.imagine-cut-add(id); }
+                            imagine-cut-remove(ix) => { root.imagine-cut-remove(ix); }
+                            imagine-cut-move(ix, d) => { root.imagine-cut-move(ix, d); }
+                            imagine-cut-add-card => { root.imagine-cut-add-card(); }
+                            imagine-cut-set(f, v) => { root.imagine-cut-set(f, v); }
+                            imagine-cut-music-clear => { root.imagine-cut-music-clear(); }
+                            imagine-cut-render => { root.imagine-cut-render(); }
+                            imagine-cut-score(n) => { root.imagine-cut-score(n); }
+                            imagine-cut-score-compose => { root.imagine-cut-score-compose(); }
+                            imagine-edit-add(id) => { root.imagine-edit-add(id); }
+                            imagine-edit-remove(id) => { root.imagine-edit-remove(id); }
+                            refresh-imagine => { root.refresh-imagine(); }
+                            imagine-video-play(w, h) => { root.imagine-video-play(w, h); }
+                            imagine-video-stop => { root.imagine-video-stop(); }
+                            imagine-prompt-files-refresh => { root.imagine-prompt-files-refresh(); }
+                            imagine-prompt-load(p) => { root.imagine-prompt-load(p); }
+
+                            req-focus => { root.focus-window(w.id); }
+                            req-close => { root.close-window(w.id); }
+                            req-minimize => { root.minimize-window(w.id); }
+                            req-maximize => { root.maximize-window(w.id); }
+                            commit-move(nx, ny) => { root.move-window(w.id, nx, ny); }
+                            commit-resize(nw, nh) => { root.resize-window(w.id, nw, nh); }
+                        }
+                    }
+
+                    // macOS Dock (`ChromeKind.mac`) vs Taskbar (all other chromes)
+                    if root.mac-chrome: Dock {
+                        windows: root.windows;
+                        focused-id: root.focused-id;
+                        start-open: root.start-menu-open;
+                        tray-open: root.notif-center-open;
+                        notif-count: root.notif-unread;
+                        council-count: root.subagent-count;
+                        council-active: root.council-active;
+                        max-dock-w: parent.width - tb-margin * 2;
+                        x: (parent.width - self.width) / 2;
+                        y: parent.height - self.height - tb-margin;
+                        start-clicked => {
+                            ShellBridge.start-filter = "";
+                            ShellBridge.filter-start-apps("");
+                            root.start-menu-open = !root.start-menu-open;
+                        }
+                        launch-app(ord) => { root.launch-app(ord); }
+                        task-activate(id) => { root.task-activate(id); }
+                        council-clicked => { root.launch-app(6); }
+                        tray-clicked => {
+                            root.notif-center-open = !root.notif-center-open;
+                            if root.notif-center-open { root.notif-unread = 0; }
+                        }
+                    }
+
+                    if !root.mac-chrome: Taskbar {
+                        windows: root.windows;
+                        focused-id: root.focused-id;
+                        start-open: root.start-menu-open;
+                        tray-open: root.notif-center-open;
+                        notif-count: root.notif-unread;
+                        council-count: root.subagent-count;
+                        council-active: root.council-active;
+                        x: tb-margin;
+                        width: parent.width - tb-margin * 2;
+                        y: parent.height - self.height - tb-margin;
+                        start-clicked => {
+                            ShellBridge.start-filter = "";
+                            ShellBridge.filter-start-apps("");
+                            root.start-menu-open = !root.start-menu-open;
+                        }
+                        task-activate(id) => { root.task-activate(id); }
+                        council-clicked => { root.launch-app(6); }
+                        tray-clicked => {
+                            root.notif-center-open = !root.notif-center-open;
+                            if root.notif-center-open { root.notif-unread = 0; }
+                        }
+                    }
+
+                    // Start menu overlay
+                    if root.start-menu-open: TouchArea {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
+                        clicked => { root.start-menu-open = false; }
+                    }
+                    if root.start-menu-open && !win98: StartMenu {
+                        x: root.mac-chrome ? max(8px, (parent.width - self.width) / 2) : tb-margin;
+                        max-menu-h: parent.height - tb-zone - 16px;
+                        y: max(8px, parent.height - tb-h - tb-margin - self.height - 8px);
+                        mesh-unread: root.mesh-unread;
+                        dismiss => { root.start-menu-open = false; }
+                        launch(ord) => {
+                            root.launch-app(ord);
+                            root.start-menu-open = false;
+                        }
+                    }
+                    if root.start-menu-open && win98: Win98StartMenu {
+                        x: tb-margin;
+                        max-menu-h: parent.height - tb-h - 8px;
+                        y: max(0px, parent.height - tb-h - self.height);
+                        dismiss => { root.start-menu-open = false; }
+                        launch(ord) => {
+                            root.launch-app(ord);
+                            root.start-menu-open = false;
+                        }
+                    }
+
+                    // Notification center overlay
+                    if root.notif-center-open: TouchArea {
+                        x: 0; y: 0; width: parent.width; height: parent.height;
+                        clicked => { root.notif-center-open = false; }
+                    }
+                    if root.notif-center-open: NotifCenter {
+                        x: parent.width - self.width - tb-margin;
+                        y: parent.height - tb-h - tb-margin - self.height - (win98 ? 0px : 8px);
+                    }
                 }
             }
         }
     }
 
-    // ── Jarvis: full-window ambient overlay ────────────────────────────
+    // ── Jarvis ambient overlay ─────────────────────────────────────────
     if Palette.scanlines: Rectangle {
         x: 0px; y: 0px;
         width: parent.width; height: parent.height;
@@ -1113,29 +1264,32 @@ export component AppWindow inherits Window {
             rgba(0, 128, 255, 0.018) 100%);
     }
 
-    // ── Power modal (full-screen dim + centered card) ──────────────────
+    // ── Power & Session Lock modal ─────────────────────────────────────
     if root.power-modal-open: Rectangle {
         x: 0px; y: 0px;
         width: parent.width; height: parent.height;
         background: rgba(0, 0, 0, 0.75);
 
+        TouchArea { clicked => { root.power-modal-open = false; } }
+
         Rectangle {
-            width: 268px;
-            height: 160px;
+            width: 344px;
+            height: 170px;
             x: (parent.width  - self.width)  / 2;
             y: (parent.height - self.height) / 2;
             background: Palette.surface;
-            border-radius: Palette.radius;
+            border-radius: Palette.radius-lg;
             border-width: 1px;
             border-color: Palette.border-hi;
+            TouchArea { } // absorb backdrop clicks inside card
 
             VerticalLayout {
-                padding: 24px;
-                spacing: 20px;
+                padding: 20px;
+                spacing: 16px;
                 alignment: center;
 
                 Text {
-                    text: "POWER";
+                    text: "SESSION & POWER";
                     color: Palette.text-dim;
                     font-size: 9px;
                     letter-spacing: 2px;
@@ -1147,14 +1301,35 @@ export component AppWindow inherits Window {
                     alignment: center;
 
                     Rectangle {
-                        width: 72px; height: 34px;
+                        width: 82px; height: 36px;
+                        border-radius: Palette.radius;
+                        background: lock-area.has-hover ? Palette.primary : Palette.primary-dim;
+                        border-width: 1px;
+                        border-color: Palette.primary;
+                        lock-area := TouchArea {
+                            clicked => {
+                                root.power-modal-open = false;
+                                ShellBridge.switch-profile();
+                            }
+                        }
+                        Text {
+                            text: "🔒 LOCK";
+                            color: lock-area.has-hover ? Palette.on-primary : Palette.primary;
+                            font-size: 9px;
+                            font-weight: 700;
+                            letter-spacing: 1px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 72px; height: 36px;
                         border-radius: Palette.radius;
                         background: reboot-area.has-hover
                             ? rgba(234, 179, 8, 0.2) : Palette.surface-hi;
                         border-width: 1px;
                         border-color: rgba(234, 179, 8, 0.6);
-                        animate background { duration: 150ms; }
-
                         reboot-area := TouchArea {
                             clicked => {
                                 root.power-modal-open = false;
@@ -1163,7 +1338,7 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             text: "REBOOT";
-                            color: #eab308;
+                            color: Palette.warning;
                             font-size: 9px;
                             font-weight: 700;
                             letter-spacing: 1px;
@@ -1173,14 +1348,12 @@ export component AppWindow inherits Window {
                     }
 
                     Rectangle {
-                        width: 80px; height: 34px;
+                        width: 82px; height: 36px;
                         border-radius: Palette.radius;
                         background: shutdown-area.has-hover
                             ? rgba(239, 68, 68, 0.2) : Palette.surface-hi;
                         border-width: 1px;
                         border-color: rgba(239, 68, 68, 0.6);
-                        animate background { duration: 150ms; }
-
                         shutdown-area := TouchArea {
                             clicked => {
                                 root.power-modal-open = false;
@@ -1189,7 +1362,7 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             text: "SHUTDOWN";
-                            color: #ef4444;
+                            color: Palette.error;
                             font-size: 9px;
                             font-weight: 700;
                             letter-spacing: 1px;
@@ -1199,14 +1372,11 @@ export component AppWindow inherits Window {
                     }
 
                     Rectangle {
-                        width: 60px; height: 34px;
+                        width: 60px; height: 36px;
                         border-radius: Palette.radius;
-                        background: cancel-area.has-hover
-                            ? Palette.surface-hi : Palette.surface;
+                        background: cancel-area.has-hover ? Palette.surface-hi : Palette.surface;
                         border-width: 1px;
                         border-color: Palette.border;
-                        animate background { duration: 150ms; }
-
                         cancel-area := TouchArea {
                             clicked => { root.power-modal-open = false; }
                         }
@@ -1224,9 +1394,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ── Persona picker (G4) — live theme/chrome/wallpaper/mode switch ──
-    // Available in both shell modes; anchored under the title-bar chip.
-    // Backdrop-dismiss mirrors the G3 start-menu pattern.
+    // ── Persona picker (G4) ────────────────────────────────────────────
     if root.persona-picker-open: TouchArea {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         clicked => { root.persona-picker-open = false; }
@@ -1242,7 +1410,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ── Image attach picker (🖼) — workspace images; sets the staged image ──
+    // ── Image attach picker (🖼) ────────────────────────────────────────
     if root.image-picker-open: TouchArea {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         clicked => { root.image-picker-open = false; }
@@ -1259,15 +1427,14 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ── Feedback: toast stack (top-right, above everything) ────────────
+    // ── Toast stack ────────────────────────────────────────────────────
     ToastHost {
         x: root.width - self.width - 16px;
         y: 52px;
         width: 340px;
     }
 
-    // ── First-boot persona wizard (G4) — shown once on first run ───────
-    // Top-most modal: picking a tile applies the persona + dismisses.
+    // ── First-boot persona wizard ──────────────────────────────────────
     if root.first-boot: FirstBootWizard {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         defs: Personas.defs;
@@ -1278,7 +1445,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // ── Identity boot wizard (3d) — top-most modal, before persona/desktop ──
+    // ── Identity boot / profile-switch wizard ──────────────────────────
     if root.identity-wizard-open: IdentityWizard {
         x: 0px; y: 0px; width: parent.width; height: parent.height;
         users: root.identity-users;
@@ -1288,9 +1455,11 @@ export component AppWindow inherits Window {
         pin-filled: root.identity-pin-filled;
         pin-error: root.identity-pin-error;
         pin-message: root.identity-pin-message;
+        can-dismiss: root.identity-can-dismiss;
         pick-user(id)  => { root.identity-pick-user(id); }
         key(k)         => { root.identity-key(k); }
         pick-agent(id) => { root.identity-pick-agent(id); }
         back()         => { root.identity-back(); }
+        dismiss()      => { root.identity-wizard-open = false; }
     }
 }

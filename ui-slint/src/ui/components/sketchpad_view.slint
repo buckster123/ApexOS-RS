@@ -81,6 +81,8 @@ export component SketchpadView {
                     height: 28px;
                     border-radius: Palette.radius;
                     background: send-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                    border-width: 1px;
+                    border-color: Palette.primary;
                     animate background { duration: 150ms; }
                     y: (parent.height - self.height) / 2;
                     send-ta := TouchArea {
@@ -88,7 +90,7 @@ export component SketchpadView {
                     }
                     Text {
                         text: "SEND 👁";
-                        color: Palette.bg;
+                        color: send-ta.has-hover ? Palette.on-primary : Palette.primary;
                         font-size: 10px;
                         font-weight: 700;
                         letter-spacing: 1px;

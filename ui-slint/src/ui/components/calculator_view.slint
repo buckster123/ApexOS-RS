@@ -14,19 +14,21 @@ component CalcButton inherits Rectangle {
     in property <brush>  fill: Palette.surface;
     in property <brush>  hover: Palette.surface-hi;
     in property <color>  text-color: Palette.text-bright;
+    in property <color>  hover-text-color: root.text-color;
+    in property <color>  stroke: Palette.border;
     callback pressed(string);
 
     border-radius: Palette.radius;
     background: ta.has-hover ? root.hover : root.fill;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: root.stroke;
     horizontal-stretch: 1;
     animate background { duration: 100ms; }
 
     ta := TouchArea { clicked => { root.pressed(root.key); } }
     Text {
         text: root.glyph;
-        color: root.text-color;
+        color: ta.has-hover ? root.hover-text-color : root.text-color;
         font-size: 20px;
         font-weight: 500;
         horizontal-alignment: center;
@@ -73,37 +75,37 @@ export component CalculatorView {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    CalcButton { glyph: "C"; key: "C"; text-color: #ef4444; pressed(k) => { root.key(k); } }
+                    CalcButton { glyph: "C"; key: "C"; text-color: Palette.error; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "±"; key: "±"; text-color: Palette.text-dim; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "%"; key: "%"; text-color: Palette.text-dim; pressed(k) => { root.key(k); } }
-                    CalcButton { glyph: "÷"; key: "/"; fill: Palette.primary-dim; hover: Palette.primary; text-color: Palette.bg; pressed(k) => { root.key(k); } }
+                    CalcButton { glyph: "÷"; key: "/"; fill: Palette.primary-dim; hover: Palette.primary; stroke: Palette.primary; text-color: Palette.primary; hover-text-color: Palette.on-primary; pressed(k) => { root.key(k); } }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     CalcButton { glyph: "7"; key: "7"; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "8"; key: "8"; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "9"; key: "9"; pressed(k) => { root.key(k); } }
-                    CalcButton { glyph: "×"; key: "*"; fill: Palette.primary-dim; hover: Palette.primary; text-color: Palette.bg; pressed(k) => { root.key(k); } }
+                    CalcButton { glyph: "×"; key: "*"; fill: Palette.primary-dim; hover: Palette.primary; stroke: Palette.primary; text-color: Palette.primary; hover-text-color: Palette.on-primary; pressed(k) => { root.key(k); } }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     CalcButton { glyph: "4"; key: "4"; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "5"; key: "5"; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "6"; key: "6"; pressed(k) => { root.key(k); } }
-                    CalcButton { glyph: "−"; key: "-"; fill: Palette.primary-dim; hover: Palette.primary; text-color: Palette.bg; pressed(k) => { root.key(k); } }
+                    CalcButton { glyph: "−"; key: "-"; fill: Palette.primary-dim; hover: Palette.primary; stroke: Palette.primary; text-color: Palette.primary; hover-text-color: Palette.on-primary; pressed(k) => { root.key(k); } }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     CalcButton { glyph: "1"; key: "1"; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "2"; key: "2"; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "3"; key: "3"; pressed(k) => { root.key(k); } }
-                    CalcButton { glyph: "+"; key: "+"; fill: Palette.primary-dim; hover: Palette.primary; text-color: Palette.bg; pressed(k) => { root.key(k); } }
+                    CalcButton { glyph: "+"; key: "+"; fill: Palette.primary-dim; hover: Palette.primary; stroke: Palette.primary; text-color: Palette.primary; hover-text-color: Palette.on-primary; pressed(k) => { root.key(k); } }
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     CalcButton { glyph: "0"; key: "0"; horizontal-stretch: 2; pressed(k) => { root.key(k); } }
                     CalcButton { glyph: "."; key: "."; pressed(k) => { root.key(k); } }
-                    CalcButton { glyph: "="; key: "="; fill: Palette.primary; hover: Palette.primary; text-color: Palette.bg; pressed(k) => { root.key(k); } }
+                    CalcButton { glyph: "="; key: "="; fill: Palette.primary; hover: Palette.primary; stroke: Palette.primary; text-color: Palette.on-primary; hover-text-color: Palette.on-primary; pressed(k) => { root.key(k); } }
                 }
             }
         }

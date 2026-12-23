@@ -1,5 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
+import { Personas } from "../personas.slint";
 import { SessionItem } from "../types.slint";
 
 // ── SessionView ────────────────────────────────────────────────────────────────
@@ -227,7 +228,7 @@ export component SessionView {
                                     color: item.session-id == root.active-session-id
                                         ? Palette.text-bright
                                         : Palette.text;
-                                    font-size: 12px;
+                                    font-size: 12px * Personas.font-scale;
                                     font-weight: item.session-id == root.active-session-id
                                         ? 700 : 400;
                                 }
@@ -251,7 +252,7 @@ export component SessionView {
                             Text {
                                 text: item.preview;
                                 color: Palette.text-dim;
-                                font-size: 11px;
+                                font-size: 11px * Personas.font-scale;
                                 overflow: elide;
                             }
                         }

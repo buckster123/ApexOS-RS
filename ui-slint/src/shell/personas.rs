@@ -107,6 +107,32 @@ pub(crate) fn effects_high_active() -> bool {
         std::env::var("SLINT_BACKEND").ok().as_deref(),
     )
 }
+
+/// Pure resolver for `Palette.touch_mode` (`U1` enlarged hit-targets on touch kiosks / `Simple`).
+pub(crate) fn touch_mode_from_env(
+    touch_env: Option<&str>,
+    slint_backend: Option<&str>,
+    persona: Persona,
+) -> bool {
+    if let Some(raw) = touch_env.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw == "1" || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("on") {
+            return true;
+        }
+        if raw == "0" || raw.eq_ignore_ascii_case("false") || raw.eq_ignore_ascii_case("off") {
+            return false;
+        }
+    }
+    let backend = slint_backend.unwrap_or("").to_ascii_lowercase();
+    backend.contains("linuxkms") || persona == Persona::Mom
+}
+
+pub(crate) fn touch_mode_active(persona: Persona) -> bool {
+    touch_mode_from_env(
+        std::env::var("APEXOS_UI_TOUCH").ok().as_deref(),
+        std::env::var("SLINT_BACKEND").ok().as_deref(),
+        persona,
+    )
+}
 pub(crate) static CURRENT_PERSONA: std::sync::OnceLock<std::sync::Mutex<String>> =
     std::sync::OnceLock::new();
 
@@ -138,6 +164,9 @@ pub(crate) fn apply_persona(ui: &AppWindow, p: Persona, persist: bool) {
     ui.global::<Palette>().set_theme(persona_theme(p));
     ui.global::<Palette>()
         .set_effects_high(effects_high_active());
+    ui.global::<Palette>().set_touch_mode(touch_mode_active(p));
+    let filter = ui.global::<ShellBridge>().get_start_filter().to_string();
+    refresh_start_apps(ui, &filter);
     let mode = if is_femtovg() {
         ShellMode::Focus
     } else {
@@ -211,11 +240,11 @@ pub(crate) fn build_persona_defs() -> Vec<PersonaDef> {
         row(
             0,
             "Apex",
-            "DEVELOPER",
-            "Terse and technical — every surface exposed.",
+            "CYBER-AURUM",
+            "Obsidian & alchemical gold — every surface exposed.",
             "⬢",
-            0x39ff14,
-            0x0d0f18,
+            0xe2a921,
+            0x0a0c12,
         ),
         row(
             1,

@@ -1,61 +1,192 @@
-// Desktop-mode dock (glowup G1) — a floating bottom-centre launcher bar.
-// One button per app; the active app is highlighted. Emits `select(view)`;
-// the parent owns the view-switch + any per-app refresh. Persona-specific
-// chrome (mac dock vs win98 start bar) lands in later phases — this is the
-// neutral G1 baseline that every theme can read its tokens into.
+// macOS-style floating pill Dock (`ChromeKind.mac`, revived in `U1`)
+//
+// Active when the `Simple` (`Persona.mom` / `ChromeKind.mac`) persona is chosen:
+// renders a centered rounded glass dock with Launchpad (`⊞`), pinned favorite
+// launchers, running window pills with active indicator dots, notifications,
+// WS status dot, and `Clock.time` + `Clock.date`.
 
 import { Palette } from "../palette.slint";
+import { Personas } from "../personas.slint";
+import { WindowDesc, Clock, ShellBridge } from "../types.slint";
 
-component DockButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> active;
+component DockIcon inherits Rectangle {
+    in property <string> glyph;
+    in property <string> tip;
+    in property <bool>   active: false;
+    in property <int>    badge: 0;
     callback clicked;
 
-    width: 84px;
-    height: 40px;
-    border-radius: Palette.radius;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
     background: active ? Palette.primary-dim
-                       : (touch.has-hover ? Palette.surface-hi : transparent);
+              : touch.has-hover ? Palette.surface-hi
+              : Palette.bg;
     border-width: 1px;
-    border-color: active ? Palette.primary : transparent;
-    animate background, border-color { duration: 150ms; }
+    border-color: active ? Palette.primary : Palette.border;
+    animate background, border-color { duration: 140ms; }
 
     touch := TouchArea { clicked => { root.clicked(); } }
 
     Text {
-        text: root.label;
-        color: active ? Palette.primary : Palette.text-dim;
-        font-size: 10px;
-        font-weight: active ? 700 : 400;
-        letter-spacing: 1.2px;
+        text: root.glyph;
+        font-size: 20px;
         horizontal-alignment: center;
         vertical-alignment: center;
-        animate color { duration: 150ms; }
+    }
+
+    if root.active: Rectangle {
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 6px;
+        background: Palette.primary;
+    }
+
+    if root.badge > 0: Rectangle {
+        x: parent.width - 16px;
+        y: 2px;
+        width: 15px;
+        height: 15px;
+        border-radius: 7.5px;
+        background: Palette.primary;
+        Text {
+            text: root.badge > 9 ? "9+" : root.badge;
+            color: Palette.on-primary;
+            font-size: 8px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }
 
 export component Dock inherits Rectangle {
-    in property <int> current-view;       // 0=chat 1=system 2=sensor 3=sessions 4=settings
-    callback select(int);
+    in property <[WindowDesc]> windows;
+    in property <int>          focused-id;
+    in property <bool>         start-open;
+    in property <bool>         tray-open;
+    in property <int>          notif-count;
+    in property <int>          council-count;
+    in property <bool>         council-active;
+    in property <length>       max-dock-w: 1024px;
 
-    height: 56px;
-    width: row.preferred-width;
+    callback start-clicked();
+    callback launch-app(int);
+    callback task-activate(int);
+    callback tray-clicked();
+    callback council-clicked();
+
+    height: 58px;
+    width: min(root.max-dock-w, row.preferred-width);
     background: Palette.surface;
-    border-radius: Palette.radius-lg;
+    border-radius: 18px;
     border-width: 1px;
     border-color: Palette.border-hi;
-    drop-shadow-blur: 24px;
-    drop-shadow-color: #00000066;
+    drop-shadow-blur: Palette.effects-high ? 28px : 0px;
+    drop-shadow-color: Palette.shadow;
     drop-shadow-offset-y: 6px;
+    clip: true;
 
     row := HorizontalLayout {
-        padding: 8px;
-        spacing: 4px;
+        padding-left: 10px;
+        padding-right: 12px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 6px;
 
-        DockButton { label: "CHAT";     active: root.current-view == 0; clicked => { root.select(0); } }
-        DockButton { label: "SYSTEM";   active: root.current-view == 1; clicked => { root.select(1); } }
-        DockButton { label: "SENSOR";   active: root.current-view == 2; clicked => { root.select(2); } }
-        DockButton { label: "SESSIONS"; active: root.current-view == 3; clicked => { root.select(3); } }
-        DockButton { label: "SETTINGS"; active: root.current-view == 4; clicked => { root.select(4); } }
+        DockIcon { glyph: "⊞"; tip: "Apps"; active: root.start-open; clicked => { root.start-clicked(); } }
+
+        Rectangle { width: 1px; background: Palette.border-hi; }
+
+        // Pinned quick-launch icons
+        DockIcon { glyph: "💬"; tip: "Chat";     clicked => { root.launch-app(0); } }
+        DockIcon { glyph: "🎵"; tip: "Sonus";    clicked => { root.launch-app(11); } }
+        DockIcon { glyph: "📝"; tip: "Notes";    clicked => { root.launch-app(12); } }
+        DockIcon { glyph: "📁"; tip: "Files";    clicked => { root.launch-app(17); } }
+        DockIcon { glyph: "🖼"; tip: "Imagine";  clicked => { root.launch-app(20); } }
+        DockIcon { glyph: "⚙"; tip: "Settings"; clicked => { root.launch-app(4); } }
+
+        if root.windows.length > 0: Rectangle { width: 1px; background: Palette.border-hi; }
+
+        // Running windows strip
+        for w in root.windows: Rectangle {
+            height: 44px;
+            width: min(116px, wtxt.preferred-width + 22px);
+            border-radius: 12px;
+            background: (w.id == root.focused-id && !w.minimized)
+                ? Palette.primary-dim
+                : (wta.has-hover ? Palette.surface-hi : transparent);
+            border-width: 1px;
+            border-color: (w.id == root.focused-id && !w.minimized) ? Palette.primary : Palette.border;
+            opacity: w.minimized ? 0.55 : 1.0;
+
+            wta := TouchArea { clicked => { root.task-activate(w.id); } }
+
+            wtxt := Text {
+                x: 10px;
+                width: parent.width - 20px;
+                height: parent.height;
+                text: w.title;
+                color: (w.id == root.focused-id && !w.minimized) ? Palette.primary : Palette.text;
+                font-size: 11px * Personas.font-scale;
+                font-weight: (w.id == root.focused-id && !w.minimized) ? 700 : 500;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Rectangle { width: 1px; background: Palette.border-hi; }
+
+        if root.council-active || root.council-count > 0: DockIcon {
+            glyph: "⚖";
+            tip: "Council";
+            active: root.council-active;
+            badge: root.council-count;
+            clicked => { root.council-clicked(); }
+        }
+
+        DockIcon {
+            glyph: "🔔";
+            tip: "Alerts";
+            active: root.tray-open;
+            badge: root.notif-count;
+            clicked => { root.tray-clicked(); }
+        }
+
+        // Status + Clock
+        HorizontalLayout {
+            padding-left: 4px;
+            spacing: 6px;
+            alignment: center;
+
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 3.5px;
+                y: (parent.height - self.height) / 2;
+                background: ShellBridge.ws-online ? Palette.success : Palette.warning;
+            }
+
+            VerticalLayout {
+                alignment: center;
+                spacing: 0px;
+                if Clock.time != "": Text {
+                    text: Clock.time;
+                    color: Palette.text;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: right;
+                }
+                if Clock.date != "": Text {
+                    text: Clock.date;
+                    color: Palette.text-dim;
+                    font-size: 9px;
+                    horizontal-alignment: right;
+                }
+            }
+        }
     }
 }

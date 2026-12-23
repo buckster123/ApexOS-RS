@@ -1156,3 +1156,109 @@ mod u0_guards_tests {
         assert!(!effects_high_from_env(Some("0"), None));
     }
 }
+
+#[cfg(test)]
+mod u1_shell_wm_auth_tests {
+    use crate::auth::validate_pin_digits;
+    use crate::shell::personas::touch_mode_from_env;
+    use crate::shell::wm::{
+        clamp_window_move, clamp_window_rect, filter_app_catalog, is_double_click,
+        snap_window_rect, START_CATALOG,
+    };
+    use crate::{Persona, APP_TABLE};
+
+    #[test]
+    fn start_catalog_covers_every_app_table_entry() {
+        assert_eq!(START_CATALOG.len(), APP_TABLE.len());
+        for (ord, _) in (0..APP_TABLE.len() as i32).zip(APP_TABLE.iter()) {
+            assert!(
+                START_CATALOG.iter().any(|&(o, _, _, _)| o == ord),
+                "missing AppKind ordinal {ord} from START_CATALOG"
+            );
+        }
+        let simple = filter_app_catalog("", false);
+        assert!(simple.iter().all(|&(_, _, _, tech)| !tech));
+        let full = filter_app_catalog("", true);
+        assert_eq!(full.len(), APP_TABLE.len());
+        let search = filter_app_catalog("mand", true);
+        assert_eq!(search.len(), 1);
+        assert_eq!(search[0].0, 21);
+    }
+
+    #[test]
+    fn clamp_window_move_and_rect_prevent_offscreen_stranding() {
+        // Dragged way off top-left and bottom-right -> always clamped on stage.
+        let (x, y) = clamp_window_move(-900.0, -40.0, 600.0, 1280.0, 620.0);
+        assert_eq!(x, 96.0 - 600.0);
+        assert_eq!(y, 0.0);
+
+        let (x2, y2) = clamp_window_move(2500.0, 900.0, 600.0, 1280.0, 620.0);
+        assert_eq!(x2, 1280.0 - 96.0);
+        assert_eq!(y2, 620.0 - 32.0);
+
+        let (rx, ry, rw, rh) = clamp_window_rect(-50.0, -20.0, 80.0, 40.0, 800.0, 400.0);
+        assert!(rw >= 220.0 && rh >= 140.0);
+        assert!(ry >= 0.0 && rx >= 96.0 - rw);
+    }
+
+    #[test]
+    fn snap_zones_and_double_click_behave_deterministically() {
+        let (lx, ly, lw, lh, lmax) = snap_window_rect("left", 1200.0, 600.0).unwrap();
+        assert_eq!((lx, ly, lw, lh, lmax), (0.0, 0.0, 600.0, 600.0, false));
+        let (rx, ry, rw, rh, rmax) = snap_window_rect("right", 1200.0, 600.0).unwrap();
+        assert_eq!((rx, ry, rw, rh, rmax), (600.0, 0.0, 600.0, 600.0, false));
+        let (_, _, _, _, mmax) = snap_window_rect("max", 1200.0, 600.0).unwrap();
+        assert!(mmax);
+        assert!(snap_window_rect("bogus", 1200.0, 600.0).is_none());
+
+        assert!(is_double_click(
+            Some((3, 1_000, 120.0, 18.0)),
+            3,
+            1_240,
+            124.0,
+            20.0
+        ));
+        // Too slow (> 380ms) or different window or moved far -> not a double click.
+        assert!(!is_double_click(
+            Some((3, 1_000, 120.0, 18.0)),
+            3,
+            1_500,
+            120.0,
+            18.0
+        ));
+        assert!(!is_double_click(
+            Some((2, 1_000, 120.0, 18.0)),
+            3,
+            1_150,
+            120.0,
+            18.0
+        ));
+        assert!(!is_double_click(
+            Some((3, 1_000, 120.0, 18.0)),
+            3,
+            1_150,
+            160.0,
+            18.0
+        ));
+    }
+
+    #[test]
+    fn pin_validator_accepts_4_to_8_digits_and_touch_mode_detects_kms() {
+        assert!(validate_pin_digits("123").is_err());
+        assert!(validate_pin_digits("1234").is_ok());
+        assert!(validate_pin_digits("123456").is_ok());
+        assert!(validate_pin_digits("12345678").is_ok());
+        assert!(validate_pin_digits("123456789").is_err());
+        assert!(validate_pin_digits("12a4").is_err());
+
+        assert!(touch_mode_from_env(None, Some("linuxkms"), Persona::Apex));
+        assert!(touch_mode_from_env(None, Some("winit"), Persona::Mom));
+        assert!(!touch_mode_from_env(None, Some("winit"), Persona::Apex));
+        assert!(touch_mode_from_env(Some("1"), Some("winit"), Persona::Apex));
+        assert!(!touch_mode_from_env(
+            Some("0"),
+            Some("linuxkms"),
+            Persona::Mom
+        ));
+    }
+}

@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Instant;
 
 use slint::Model;
 
@@ -104,9 +106,98 @@ pub(crate) struct GeomRec {
 thread_local! {
     pub(crate) static WINDOWS: UiCell<Option<Rc<slint::VecModel<WindowDesc>>>> =
         const { UiCell::new(None) };
+    pub(crate) static START_APPS: UiCell<Option<Rc<slint::VecModel<AppCatalogItem>>>> =
+        const { UiCell::new(None) };
     pub(crate) static WIN_NEXT_ID: UiScalar<i32> = const { UiScalar::new(1) };
     pub(crate) static GEOM_STORE: UiCell<HashMap<String, GeomRec>> = UiCell::new(HashMap::new());
     pub(crate) static GEOM_DIRTY: UiScalar<bool> = const { UiScalar::new(false) };
+    pub(crate) static PRE_SNAP_GEOM: UiCell<HashMap<i32, (f32, f32, f32, f32)>> =
+        UiCell::new(HashMap::new());
+    pub(crate) static LAST_CAPTION_TAP: UiScalar<Option<(i32, u128, f32, f32)>> =
+        const { UiScalar::new(None) };
+}
+
+static CAPTION_TAP_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+fn monotonic_ms() -> u128 {
+    CAPTION_TAP_EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis()
+}
+
+/// Complete Start Menu / Focus Drawer catalogue (`(ordinal, glyph, label, is_tech)`).
+pub(crate) const START_CATALOG: &[(i32, &str, &str, bool)] = &[
+    (0, "💬", "Chat", false),
+    (1, "🖥", "System", false),
+    (11, "🎵", "Sonus", false),
+    (12, "📝", "Notes", false),
+    (13, "😊", "APEX", false),
+    (14, "🎨", "Sketchpad", false),
+    (3, "🕘", "Sessions", false),
+    (4, "⚙", "Settings", false),
+    (16, "🧮", "Calculator", false),
+    (17, "📁", "Files", false),
+    (20, "🖼", "Imagine", false),
+    (2, "🌡", "Sensors", true),
+    (5, "⌨", "Terminal", true),
+    (6, "⚖", "Council", true),
+    (7, "📜", "Event Log", true),
+    (8, "🕸", "Mesh", true),
+    (9, "⚡", "Inference", true),
+    (10, "🎛", "Audio Editor", true),
+    (15, "🌐", "Web", true),
+    (18, "📖", "Occipital", true),
+    (19, "🗂", "Work Board", true),
+    (21, "☸", "Mandalas", true),
+];
+
+/// Pure search/surface filter for `StartMenu`, `Win98StartMenu`, and Focus App Drawer (`U1`).
+pub(crate) fn filter_app_catalog(
+    query: &str,
+    show_tech: bool,
+) -> Vec<(i32, &'static str, &'static str, bool)> {
+    let q = query.trim().to_ascii_lowercase();
+    START_CATALOG
+        .iter()
+        .copied()
+        .filter(|&(ord, _, label, is_tech)| {
+            if is_tech && !show_tech {
+                return false;
+            }
+            if q.is_empty() {
+                return true;
+            }
+            let slug = kind_slug(kind_from_ordinal(ord));
+            label.to_ascii_lowercase().contains(&q) || slug.contains(&q)
+        })
+        .collect()
+}
+
+pub(crate) fn refresh_start_apps(ui: &AppWindow, query: &str) {
+    let show_tech = ui.global::<Personas>().get_show_tech_apps();
+    let rows: Vec<AppCatalogItem> = filter_app_catalog(query, show_tech)
+        .into_iter()
+        .map(|(ordinal, glyph, label, is_tech)| AppCatalogItem {
+            ordinal,
+            glyph: glyph.into(),
+            label: label.into(),
+            category: if is_tech { "DEEP TECH" } else { "CORE" }.into(),
+            is_tech,
+            badge: 0,
+        })
+        .collect();
+    let ut = UiThread::current();
+    START_APPS.with(|cell| {
+        if let Some(model) = cell.borrow(ut).as_ref() {
+            model.set_vec(rows);
+        } else {
+            let model = Rc::new(slint::VecModel::from(rows));
+            ui.global::<ShellBridge>()
+                .set_start_apps(slint::ModelRc::from(model.clone()));
+            *cell.borrow_mut(ut) = Some(model);
+        }
+    });
 }
 
 pub(crate) fn geometry_config_path() -> std::path::PathBuf {
@@ -217,6 +308,111 @@ pub(crate) fn seed_windows_when_area_live(
 /// Clamp a restored shape into the live desktop area — displays change between
 /// sessions (kiosk 1080p ⇄ laptop hidpi), and a remembered rect must never
 /// strand a window off-stage. Pure; unit-tested.
+/// Clamp a live window drag `(x, y)` so at least `MIN_WINDOW_VISIBLE_X_PX` of its
+/// caption bar stays horizontally reachable and its titlebar never leaves `[0, area_h - 32]` (`UB-09`).
+pub(crate) fn clamp_window_move(x: f32, y: f32, w: f32, area_w: f32, area_h: f32) -> (f32, f32) {
+    if area_w < GEOM_AREA_LIVE_W || area_h < GEOM_AREA_LIVE_H {
+        return (x.max(0.0), y.max(0.0));
+    }
+    let vis_x = MIN_WINDOW_VISIBLE_X_PX.min(w.max(GEOM_MIN_W)).min(area_w);
+    let min_x = vis_x - w.max(GEOM_MIN_W);
+    let max_x = (area_w - vis_x).max(min_x);
+    let max_y = (area_h - MIN_WINDOW_BOTTOM_MARGIN_PX).max(0.0);
+    (x.clamp(min_x, max_x), y.clamp(0.0, max_y))
+}
+
+/// Clamp an 8-way resize rect `(x, y, w, h)` to minimum window dimensions and desktop bounds (`U1`).
+pub(crate) fn clamp_window_rect(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    area_w: f32,
+    area_h: f32,
+) -> (f32, f32, f32, f32) {
+    let mut nw = w.max(GEOM_MIN_W);
+    let mut nh = h.max(GEOM_MIN_H);
+    if area_w >= GEOM_AREA_LIVE_W && area_h >= GEOM_AREA_LIVE_H {
+        nw = nw.min(area_w);
+        nh = nh.min(area_h);
+    }
+    let (nx, ny) = clamp_window_move(x, y, nw, area_w, area_h);
+    (nx, ny, nw, nh)
+}
+
+/// Pure snap-zone geometry calculator (`"left"` | `"right"` | `"max"` -> `(x, y, w, h, maximized)`).
+pub(crate) fn snap_window_rect(
+    zone: &str,
+    area_w: f32,
+    area_h: f32,
+) -> Option<(f32, f32, f32, f32, bool)> {
+    let aw = area_w.max(GEOM_AREA_LIVE_W);
+    let ah = area_h.max(GEOM_AREA_LIVE_H);
+    match zone {
+        "left" => {
+            let half = (aw * 0.5).max(GEOM_MIN_W).min(aw);
+            Some((0.0, 0.0, half, ah, false))
+        }
+        "right" => {
+            let half = (aw * 0.5).max(GEOM_MIN_W).min(aw);
+            Some(((aw - half).max(0.0), 0.0, half, ah, false))
+        }
+        "max" => Some((0.0, 0.0, aw, ah, true)),
+        _ => None,
+    }
+}
+
+/// Backend-agnostic double-click detector (`linuxkms` raw touch & `winit` desktop, `U1`).
+pub(crate) fn is_double_click(
+    prev: Option<(i32, u128, f32, f32)>,
+    win_id: i32,
+    now_ms: u128,
+    x: f32,
+    y: f32,
+) -> bool {
+    let Some((pid, pms, px, py)) = prev else {
+        return false;
+    };
+    pid == win_id
+        && now_ms.saturating_sub(pms) <= DOUBLE_CLICK_MAX_MS
+        && (x - px).abs() <= DOUBLE_CLICK_MAX_DIST_PX
+        && (y - py).abs() <= DOUBLE_CLICK_MAX_DIST_PX
+}
+
+/// Cycle focus across open windows (`Alt+Tab` / `Ctrl+Tab`, `U1`):
+/// sends the currently focused topmost window to the back of the z-order and
+/// focuses the new topmost non-minimized window (or restores one if all are minimized).
+pub(crate) fn wm_cycle_focus(ui: &AppWindow, model: &Rc<slint::VecModel<WindowDesc>>) {
+    let n = model.row_count();
+    if n == 0 {
+        return;
+    }
+    let any_visible = (0..n).any(|i| model.row_data(i).is_some_and(|d| !d.minimized));
+    if !any_visible {
+        if let Some(id) = model.row_data(n - 1).map(|d| d.id) {
+            wm_update_row(model, id, |d| d.minimized = false);
+            wm_focus(ui, model, id);
+        }
+        return;
+    }
+    let visible_count = (0..n)
+        .filter(|&i| model.row_data(i).is_some_and(|d| !d.minimized))
+        .count();
+    if visible_count <= 1 {
+        wm_refocus_top(ui, model);
+        return;
+    }
+    // Rotate the topmost visible window to index 0 so the next window below rises to the top.
+    if let Some(top_ix) = (0..n)
+        .rev()
+        .find(|&i| model.row_data(i).is_some_and(|d| !d.minimized))
+    {
+        let top = model.remove(top_ix);
+        model.insert(0, top);
+        wm_refocus_top(ui, model);
+    }
+}
+
 pub(crate) fn restore_geom(rec: GeomRec, area_w: f32, area_h: f32) -> (f32, f32, f32, f32) {
     let mut w = rec.w.max(GEOM_MIN_W);
     let mut h = rec.h.max(GEOM_MIN_H);
@@ -430,6 +626,15 @@ pub(crate) fn wire_window_manager(
     rt: &tokio::runtime::Handle,
     term_url: String,
 ) {
+    refresh_start_apps(ui, "");
+    {
+        let uw = ui.as_weak();
+        ui.global::<ShellBridge>().on_filter_start_apps(move |q| {
+            if let Some(ui) = uw.upgrade() {
+                refresh_start_apps(&ui, &q);
+            }
+        });
+    }
     {
         let w = windows.clone();
         let uw = ui.as_weak();
@@ -438,6 +643,11 @@ pub(crate) fn wire_window_manager(
         ui.on_launch_app(move |ord| {
             if let Some(ui) = uw.upgrade() {
                 let kind = kind_from_ordinal(ord);
+                // Keep Focus-mode state in sync so 7" Focus kiosks can open all 22+ apps (`U1`).
+                ui.set_current_view(kind_ordinal(kind));
+                ui.global::<ShellBridge>().set_focus_kind(kind);
+                ui.global::<ShellBridge>()
+                    .set_focus_title(kind_title(kind).into());
                 // Adaptive UI: a menu launch is the user's own act — clear any
                 // ui_open latch for this app (re-invitation) and release the
                 // agent-opened mark (the user owns the window now). The agent
@@ -505,6 +715,7 @@ pub(crate) fn wire_window_manager(
                                 m.set(UiThread::current(), m.get(UiThread::current()) | bit)
                             });
                         }
+                        PRE_SNAP_GEOM.with(|g| g.borrow_mut(UiThread::current()).remove(&id));
                         // Phase B: the row is about to vanish — capture its
                         // final shape so the next open wears it.
                         geom_note(d.kind, d.x, d.y, d.w, d.h, d.maximized);
@@ -530,7 +741,33 @@ pub(crate) fn wire_window_manager(
         let uw = ui.as_weak();
         ui.on_maximize_window(move |id| {
             if let Some(ui) = uw.upgrade() {
-                wm_update_row(&w, id, |d| d.maximized = !d.maximized);
+                let ut = UiThread::current();
+                wm_update_row(&w, id, |d| {
+                    if d.maximized {
+                        d.maximized = false;
+                        if let Some((px, py, pw, ph)) =
+                            PRE_SNAP_GEOM.with(|g| g.borrow_mut(ut).remove(&id))
+                        {
+                            let (cx, cy, cw, ch) = clamp_window_rect(
+                                px,
+                                py,
+                                pw,
+                                ph,
+                                ui.get_desktop_area_w(),
+                                ui.get_desktop_area_h(),
+                            );
+                            d.x = cx;
+                            d.y = cy;
+                            d.w = cw;
+                            d.h = ch;
+                        }
+                    } else {
+                        PRE_SNAP_GEOM.with(|g| {
+                            g.borrow_mut(ut).entry(id).or_insert((d.x, d.y, d.w, d.h));
+                        });
+                        d.maximized = true;
+                    }
+                });
                 geom_note_id(&w, id);
                 wm_focus(&ui, &w, id);
             }
@@ -561,22 +798,138 @@ pub(crate) fn wire_window_manager(
     }
     {
         let w = windows.clone();
+        let uw = ui.as_weak();
         ui.on_move_window(move |id, x, y| {
+            let (area_w, area_h) = uw
+                .upgrade()
+                .map(|ui| (ui.get_desktop_area_w(), ui.get_desktop_area_h()))
+                .unwrap_or((0.0, 0.0));
+            let ut = UiThread::current();
+            PRE_SNAP_GEOM.with(|g| g.borrow_mut(ut).remove(&id));
             wm_update_row(&w, id, |d| {
-                d.x = x;
-                d.y = y;
+                let (cx, cy) = clamp_window_move(x, y, d.w, area_w, area_h);
+                d.x = cx;
+                d.y = cy;
             });
             geom_note_id(&w, id); // fires per pointer-move; the flush is debounced
         });
     }
     {
         let w = windows.clone();
+        let uw = ui.as_weak();
         ui.on_resize_window(move |id, ww, hh| {
+            let (area_w, area_h) = uw
+                .upgrade()
+                .map(|ui| (ui.get_desktop_area_w(), ui.get_desktop_area_h()))
+                .unwrap_or((0.0, 0.0));
+            PRE_SNAP_GEOM.with(|g| g.borrow_mut(UiThread::current()).remove(&id));
             wm_update_row(&w, id, |d| {
-                d.w = ww;
-                d.h = hh;
+                let (cx, cy, cw, ch) = clamp_window_rect(d.x, d.y, ww, hh, area_w, area_h);
+                d.x = cx;
+                d.y = cy;
+                d.w = cw;
+                d.h = ch;
             });
             geom_note_id(&w, id);
+        });
+    }
+    {
+        let w = windows.clone();
+        let uw = ui.as_weak();
+        ui.global::<ShellBridge>()
+            .on_commit_rect(move |id, x, y, ww, hh| {
+                let (area_w, area_h) = uw
+                    .upgrade()
+                    .map(|ui| (ui.get_desktop_area_w(), ui.get_desktop_area_h()))
+                    .unwrap_or((0.0, 0.0));
+                PRE_SNAP_GEOM.with(|g| g.borrow_mut(UiThread::current()).remove(&id));
+                wm_update_row(&w, id, |d| {
+                    let (cx, cy, cw, ch) = clamp_window_rect(x, y, ww, hh, area_w, area_h);
+                    d.x = cx;
+                    d.y = cy;
+                    d.w = cw;
+                    d.h = ch;
+                });
+                geom_note_id(&w, id);
+            });
+    }
+    {
+        let w = windows.clone();
+        let uw = ui.as_weak();
+        ui.global::<ShellBridge>().on_snap_window(move |id, zone| {
+            let Some(ui) = uw.upgrade() else { return };
+            let Some((sx, sy, sw, sh, smax)) = snap_window_rect(
+                zone.as_str(),
+                ui.get_desktop_area_w(),
+                ui.get_desktop_area_h(),
+            ) else {
+                return;
+            };
+            let ut = UiThread::current();
+            wm_update_row(&w, id, |d| {
+                PRE_SNAP_GEOM.with(|g| {
+                    g.borrow_mut(ut).entry(id).or_insert((d.x, d.y, d.w, d.h));
+                });
+                if smax {
+                    d.maximized = true;
+                } else {
+                    d.maximized = false;
+                    d.x = sx;
+                    d.y = sy;
+                    d.w = sw;
+                    d.h = sh;
+                }
+            });
+            geom_note_id(&w, id);
+            wm_focus(&ui, &w, id);
+        });
+    }
+    {
+        let uw = ui.as_weak();
+        ui.global::<ShellBridge>()
+            .on_caption_clicked(move |id, ax, ay| {
+                let Some(ui) = uw.upgrade() else { return };
+                let ut = UiThread::current();
+                let now = monotonic_ms();
+                let prev = LAST_CAPTION_TAP.with(|t| t.get(ut));
+                if is_double_click(prev, id, now, ax, ay) {
+                    LAST_CAPTION_TAP.with(|t| t.set(ut, None));
+                    ui.invoke_maximize_window(id);
+                } else {
+                    LAST_CAPTION_TAP.with(|t| t.set(ut, Some((id, now, ax, ay))));
+                }
+            });
+    }
+    {
+        let w = windows.clone();
+        let uw = ui.as_weak();
+        ui.global::<ShellBridge>().on_shell_shortcut(move |action| {
+            let Some(ui) = uw.upgrade() else { return };
+            match action.as_str() {
+                "cycle-window" => {
+                    if ui.get_shell_mode() == ShellMode::Desktop {
+                        wm_cycle_focus(&ui, &w);
+                    }
+                }
+                "settings" => ui.invoke_launch_app(kind_ordinal(AppKind::Settings)),
+                "new-chat" => {
+                    ui.invoke_launch_app(kind_ordinal(AppKind::Chat));
+                    ui.global::<AgentBridge>().invoke_new_chat();
+                }
+                "close-window" => {
+                    if ui.get_shell_mode() == ShellMode::Focus {
+                        if ui.get_current_view() != 0 {
+                            ui.invoke_launch_app(0);
+                        }
+                    } else {
+                        let fid = ui.get_focused_id();
+                        if fid > 0 {
+                            ui.invoke_close_window(fid);
+                        }
+                    }
+                }
+                _ => {}
+            }
         });
     }
 }

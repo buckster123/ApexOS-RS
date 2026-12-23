@@ -1,21 +1,19 @@
-// Desktop-mode start menu (glowup G3b) — the app catalog that opens from the
-// taskbar's Start button. An in-canvas overlay panel (not a native
-// PopupWindow): linuxkms gives us a single fullscreen surface, so every
-// "popup" is just a layered element, dismissed by a backdrop click. Launching
-// an entry emits `launch(ordinal)` (AppKind) and the parent closes the menu.
-// Council / Terminal entries slot in here when those apps land (G3d+).
+// StartMenu & Win98StartMenu (`G3b` + `U1` live search, `ScrollView` `800×480` clamp, & Switch/Lock footer)
 
+import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
+import { ShellBridge } from "../types.slint";
 import { Win98, BevelEdges } from "win98.slint";
 
 component MenuRow inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
+    in property <string> tag: "";
     in property <int>    badge: 0;   // unread count pill (0 = hidden)
     callback clicked;
 
-    height: 44px;
+    height: Palette.touch-mode ? 46px : 40px;
     border-radius: Palette.radius;
     background: touch.has-hover ? Palette.surface-hi : transparent;
     animate background { duration: 120ms; }
@@ -23,13 +21,13 @@ component MenuRow inherits Rectangle {
     touch := TouchArea { clicked => { root.clicked(); } }
 
     HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 16px;
-        spacing: 12px;
+        padding-left: 10px;
+        padding-right: 12px;
+        spacing: 10px;
 
         Text {
             text: root.glyph;
-            font-size: 18px;
+            font-size: 17px * Personas.font-scale;
             width: 24px;
             color: touch.has-hover ? Palette.primary : Palette.text;
             vertical-alignment: center;
@@ -37,12 +35,20 @@ component MenuRow inherits Rectangle {
         }
         Text {
             text: root.label;
-            font-size: 13px;
+            font-size: 13px * Personas.font-scale;
             font-weight: 600;
-            letter-spacing: 0.4px;
+            letter-spacing: 0.3px;
             color: touch.has-hover ? Palette.primary : Palette.text;
             vertical-alignment: center;
             horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.tag != "" && root.badge == 0: Text {
+            text: root.tag;
+            font-size: 8px;
+            letter-spacing: 1px;
+            color: Palette.text-dim;
+            vertical-alignment: center;
         }
         // Unread badge (e.g. mesh inbox count on the Mesh row).
         if root.badge > 0: Rectangle {
@@ -53,7 +59,7 @@ component MenuRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             bdg := Text {
                 text: root.badge > 9 ? "9+" : "\{root.badge}";
-                color: Palette.text-bright;
+                color: Palette.on-primary;
                 font-size: 9px;
                 font-weight: 700;
                 horizontal-alignment: center;
@@ -64,109 +70,194 @@ component MenuRow inherits Rectangle {
 }
 
 export component StartMenu inherits Rectangle {
-    callback launch(int);     // AppKind ordinal: 0=chat 1=system 2=sensor 3=sessions 4=settings 5=terminal 6=council
-    in property <int> mesh-unread: 0;   // mesh inbox unread → badge on the Mesh row
+    callback launch(int);     // AppKind ordinal
+    callback dismiss();
+    in property <int> mesh-unread: 0;
+    in property <length> max-menu-h: 460px;
 
-    // Two columns (APPS | DEEP TECH) when the tech surface is on — a single
-    // 20-row column outgrew shorter laptop displays (content-height with no
-    // clamp shot past the top of the frame). Column width 224px keeps rows the
-    // exact size the old 240px single-column menu gave them.
-    width: Personas.show-tech-apps ? 472px : 240px;
-    height: layout.preferred-height;
+    width: Personas.show-tech-apps ? 360px : 280px;
+    property <length> list-max-h: max(140px, root.max-menu-h - 108px);
+    property <length> list-h: min(max(list-col.preferred-height, 56px), root.list-max-h);
+    height: root.list-h + 104px;
     background: Palette.surface;
     border-radius: Palette.radius-lg;
     border-width: 1px;
     border-color: Palette.border-hi;
     drop-shadow-blur: Palette.effects-high ? 32px : 0px;
-    drop-shadow-color: #000000aa;
+    drop-shadow-color: Palette.shadow;
     drop-shadow-offset-y: 8px;
+    clip: true;
 
-    layout := HorizontalLayout {
-        padding: 8px;
+    VerticalLayout {
+        padding: 10px;
         spacing: 8px;
 
-        // Core apps — always shown.
-        VerticalLayout {
-            width: 224px;
-            spacing: 2px;
-            alignment: start;
+        // ── Search / Filter bar ──────────────────────────────────────────
+        Rectangle {
+            height: 36px;
+            border-radius: Palette.radius;
+            background: Palette.bg;
+            border-width: 1px;
+            border-color: search-field.has-focus ? Palette.primary : Palette.border;
 
-            Text {
-                text: "APPS";
-                font-size: 10px;
-                font-weight: 700;
-                letter-spacing: 1.6px;
-                color: Palette.text-dim;
-                height: 28px;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-                // align label with the rows below it
-                x: 12px;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                spacing: 8px;
+
+                Text {
+                    text: "⌕";
+                    color: Palette.primary;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+                    search-field := TextInput {
+                        width: parent.width;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        single-line: true;
+                        font-size: 12px * Personas.font-scale;
+                        color: Palette.text;
+                        selection-background-color: Palette.primary-dim;
+                        text <=> ShellBridge.start-filter;
+                        init => { self.focus(); }
+                        edited => { ShellBridge.filter-start-apps(self.text); }
+                        accepted => {
+                            if (ShellBridge.start-apps.length > 0) {
+                                root.launch(ShellBridge.start-apps[0].ordinal);
+                            }
+                        }
+                    }
+                    if ShellBridge.start-filter == "": Text {
+                        text: "Search apps…";
+                        color: Palette.text-dim;
+                        font-size: 12px * Personas.font-scale;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if ShellBridge.start-filter != "": Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 11px;
+                    background: clr-ta.has-hover ? Palette.surface-hi : transparent;
+                    clr-ta := TouchArea {
+                        clicked => {
+                            ShellBridge.start-filter = "";
+                            ShellBridge.filter-start-apps("");
+                        }
+                    }
+                    Text {
+                        text: "✕";
+                        color: Palette.text-dim;
+                        font-size: 10px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
             }
-
-            MenuRow { glyph: "💬"; label: "Chat";     clicked => { root.launch(0); } }
-            MenuRow { glyph: "🖥"; label: "System";   clicked => { root.launch(1); } }
-            MenuRow { glyph: "🎵"; label: "Sonus";    clicked => { root.launch(11); } }
-            MenuRow { glyph: "📝"; label: "Notes";    clicked => { root.launch(12); } }
-            MenuRow { glyph: "😊"; label: "APEX";     clicked => { root.launch(13); } }
-            MenuRow { glyph: "🎨"; label: "Sketchpad"; clicked => { root.launch(14); } }
-            MenuRow { glyph: "🕘"; label: "Sessions"; clicked => { root.launch(3); } }
-            MenuRow { glyph: "⚙"; label: "Settings"; clicked => { root.launch(4); } }
-            MenuRow { glyph: "🧮"; label: "Calculator"; clicked => { root.launch(16); } }
-            MenuRow { glyph: "📁"; label: "Files";     clicked => { root.launch(17); } }
-            MenuRow { glyph: "🖼"; label: "Imagine";   clicked => { root.launch(20); } }
         }
 
-        // Deep-tech apps — hidden by the simple/warm persona (G5 surface gating).
-        if Personas.show-tech-apps: VerticalLayout {
-            width: 224px;
-            spacing: 2px;
-            alignment: start;
+        // ── Scrollable app catalog (`800×480`-safe `ScrollView`) ─────────
+        ScrollView {
+            height: root.list-h;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            viewport-width: self.visible-width;
+            viewport-height: list-col.preferred-height;
 
-            Text {
-                text: "DEEP TECH";
-                font-size: 10px;
-                font-weight: 700;
-                letter-spacing: 1.6px;
-                color: Palette.text-dim;
-                height: 28px;
-                horizontal-alignment: left;
-                vertical-alignment: center;
-                x: 12px;
+            list-col := VerticalLayout {
+                spacing: 2px;
+                alignment: start;
+
+                if ShellBridge.start-apps.length == 0: Rectangle {
+                    height: 52px;
+                    Text {
+                        text: "No matching apps";
+                        color: Palette.text-dim;
+                        font-size: 12px * Personas.font-scale;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for item in ShellBridge.start-apps: MenuRow {
+                    glyph: item.glyph;
+                    label: item.label;
+                    tag: item.is-tech ? "TECH" : "";
+                    badge: item.ordinal == 8 ? root.mesh-unread : item.badge;
+                    clicked => { root.launch(item.ordinal); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.border; }
+
+        // ── Footer: Switch Profile / Lock + Settings ─────────────────────
+        HorizontalLayout {
+            height: 34px;
+            spacing: 8px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Palette.radius;
+                background: lock-ta.has-hover ? Palette.surface-hi : Palette.bg;
+                border-width: 1px;
+                border-color: lock-ta.has-hover ? Palette.primary : Palette.border;
+                lock-ta := TouchArea {
+                    clicked => {
+                        root.dismiss();
+                        ShellBridge.switch-profile();
+                    }
+                }
+                Text {
+                    text: "🔒 Switch / Lock";
+                    color: lock-ta.has-hover ? Palette.primary : Palette.text;
+                    font-size: 11px * Personas.font-scale;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
             }
 
-            MenuRow { glyph: "🌡"; label: "Sensors";  clicked => { root.launch(2); } }
-            MenuRow { glyph: "⌨"; label: "Terminal"; clicked => { root.launch(5); } }
-            MenuRow { glyph: "⚖"; label: "Council";  clicked => { root.launch(6); } }
-            MenuRow { glyph: "📜"; label: "Event Log"; clicked => { root.launch(7); } }
-            MenuRow { glyph: "🕸"; label: "Mesh";      badge: root.mesh-unread; clicked => { root.launch(8); } }
-            MenuRow { glyph: "⚡"; label: "Inference"; clicked => { root.launch(9); } }
-            MenuRow { glyph: "🎛"; label: "Audio Editor"; clicked => { root.launch(10); } }
-            MenuRow { glyph: "🌐"; label: "Web";          clicked => { root.launch(15); } }
-            MenuRow { glyph: "📖"; label: "Occipital";    clicked => { root.launch(18); } }
-            MenuRow { glyph: "🗂"; label: "Work Board";   clicked => { root.launch(19); } }
-            MenuRow { glyph: "☸"; label: "Mandalas";     clicked => { root.launch(21); } }
+            Rectangle {
+                width: 108px;
+                border-radius: Palette.radius;
+                background: set-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                border-width: 1px;
+                border-color: Palette.primary;
+                set-ta := TouchArea { clicked => { root.launch(4); } }
+                Text {
+                    text: "⚙ Settings";
+                    color: set-ta.has-hover ? Palette.on-primary : Palette.primary;
+                    font-size: 11px * Personas.font-scale;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
         }
     }
 }
 
-// ── Win-98 start menu (glowup G6) ────────────────────────────────────────
-// The iconic look: a grey beveled panel with a dark vertical banner running up
-// the left (rotated "ApexOS" wordmark) and classic menu rows that highlight
-// navy-on-white on hover. Same launch(ordinal) contract as StartMenu.
+// ── Win-98 start menu (`G6` + `U1` `800×480` ScrollView & Log Off row) ──
 component WinMenuRow inherits Rectangle {
     in property <string> glyph;
     in property <string> label;
     callback clicked;
 
-    height: 26px;
+    height: Palette.touch-mode ? 32px : 26px;
     background: touch.has-hover ? Win98.sel-bg : transparent;
 
     touch := TouchArea { clicked => { root.clicked(); } }
 
     HorizontalLayout {
         padding-left: 8px;
-        padding-right: 16px;
+        padding-right: 14px;
         spacing: 10px;
         alignment: start;
 
@@ -184,16 +275,20 @@ component WinMenuRow inherits Rectangle {
             font-weight: 400;
             color: touch.has-hover ? Win98.sel-text : Win98.text;
             vertical-alignment: center;
+            overflow: elide;
         }
     }
 }
 
 export component Win98StartMenu inherits Rectangle {
-    callback launch(int);     // AppKind ordinal — same contract as StartMenu
+    callback launch(int);
+    callback dismiss();
+    in property <length> max-menu-h: 440px;
 
-    width: 200px;
-    // 11 core rows + (optional separator + 11 tech rows), all 26px; + pads (`L-11`).
-    height: (Personas.show-tech-apps ? 11 * 26px + 9px + 11 * 26px : 11 * 26px) + 8px;
+    width: 236px;
+    property <length> list-max-h: max(120px, root.max-menu-h - 76px);
+    property <length> list-h: min(max(wlist.preferred-height, 44px), root.list-max-h);
+    height: root.list-h + 76px;
     background: Win98.face;
     drop-shadow-blur: Palette.effects-high ? 6px : 0px;
     drop-shadow-color: #00000088;
@@ -225,38 +320,69 @@ export component Win98StartMenu inherits Rectangle {
         }
 
         VerticalLayout {
-            padding: 0px;
-            spacing: 0px;
+            padding: 2px;
+            spacing: 2px;
 
-            WinMenuRow { glyph: "💬"; label: "Chat";     clicked => { root.launch(0); } }
-            WinMenuRow { glyph: "🖥"; label: "System";   clicked => { root.launch(1); } }
-            WinMenuRow { glyph: "🎵"; label: "Sonus";    clicked => { root.launch(11); } }
-            WinMenuRow { glyph: "📝"; label: "Notes";    clicked => { root.launch(12); } }
-            WinMenuRow { glyph: "😊"; label: "APEX";     clicked => { root.launch(13); } }
-            WinMenuRow { glyph: "🎨"; label: "Sketchpad"; clicked => { root.launch(14); } }
-            WinMenuRow { glyph: "🕘"; label: "Sessions"; clicked => { root.launch(3); } }
-            WinMenuRow { glyph: "⚙"; label: "Settings"; clicked => { root.launch(4); } }
-            WinMenuRow { glyph: "🧮"; label: "Calculator"; clicked => { root.launch(16); } }
-            WinMenuRow { glyph: "📁"; label: "Files";     clicked => { root.launch(17); } }
-            WinMenuRow { glyph: "🖼"; label: "Imagine";   clicked => { root.launch(20); } }
-
-            // Etched separator before the deep-tech group.
-            if Personas.show-tech-apps: Rectangle {
-                height: 9px;
-                Rectangle { x: 4px; y: 4px; width: parent.width - 8px; height: 1px; background: Win98.shadow; }
-                Rectangle { x: 4px; y: 5px; width: parent.width - 8px; height: 1px; background: Win98.hilite; }
+            // Classic sunken search box
+            Rectangle {
+                height: 26px;
+                background: #ffffff;
+                BevelEdges { sunken: true; }
+                wsearch := TextInput {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    single-line: true;
+                    font-size: 11px;
+                    color: #000000;
+                    text <=> ShellBridge.start-filter;
+                    edited => { ShellBridge.filter-start-apps(self.text); }
+                    accepted => {
+                        if (ShellBridge.start-apps.length > 0) {
+                            root.launch(ShellBridge.start-apps[0].ordinal);
+                        }
+                    }
+                }
+                if ShellBridge.start-filter == "": Text {
+                    x: 6px;
+                    text: "Find program…";
+                    color: #606060;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
             }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "🌡"; label: "Sensors";  clicked => { root.launch(2); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "⌨"; label: "Terminal"; clicked => { root.launch(5); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "⚖"; label: "Council";  clicked => { root.launch(6); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "📜"; label: "Event Log"; clicked => { root.launch(7); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "🕸"; label: "Mesh";      clicked => { root.launch(8); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "⚡"; label: "Inference"; clicked => { root.launch(9); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "🎛"; label: "Audio Editor"; clicked => { root.launch(10); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "🌐"; label: "Web";          clicked => { root.launch(15); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "📖"; label: "Occipital";    clicked => { root.launch(18); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "🗂"; label: "Work Board";   clicked => { root.launch(19); } }
-            if Personas.show-tech-apps: WinMenuRow { glyph: "☸"; label: "Mandalas";     clicked => { root.launch(21); } }
+
+            ScrollView {
+                height: root.list-h;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                viewport-width: self.visible-width;
+                viewport-height: wlist.preferred-height;
+
+                wlist := VerticalLayout {
+                    spacing: 0px;
+                    for item in ShellBridge.start-apps: WinMenuRow {
+                        glyph: item.glyph;
+                        label: item.label;
+                        clicked => { root.launch(item.ordinal); }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 7px;
+                Rectangle { x: 2px; y: 3px; width: parent.width - 4px; height: 1px; background: Win98.shadow; }
+                Rectangle { x: 2px; y: 4px; width: parent.width - 4px; height: 1px; background: Win98.hilite; }
+            }
+
+            WinMenuRow {
+                glyph: "🔒";
+                label: "Log Off / Switch…";
+                clicked => {
+                    root.dismiss();
+                    ShellBridge.switch-profile();
+                }
+            }
         }
     }
 

@@ -90,12 +90,38 @@ export struct MandalaRow {
     kind:  string,   // mandala|gate|cell|note
 }
 
-// ── WmState global (adaptive UI A3) ─────────────────────────────────────
+// ── WmState & ShellBridge globals (adaptive UI A3 + U1 shell/WM upgrade) ──
 // dragging-id = the window currently under pointer interaction (title-bar
 // drag or resize grip), 0 when none. Rust's ui_arrange / ui_close skip that
 // window — the agent never fights the hand.
 export global WmState {
     in-out property <int> dragging-id: 0;
+}
+
+// One searchable app row in StartMenu / Win98StartMenu / Focus App Drawer (`U1`).
+export struct AppCatalogItem {
+    ordinal:  int,
+    glyph:    string,
+    label:    string,
+    category: string,   // "CORE" | "DEEP TECH"
+    is-tech:  bool,
+    badge:    int,
+}
+
+// Shell-wide chrome, launcher, WM snap/resize, and profile-switch bridge (`U1`).
+export global ShellBridge {
+    in-out property <[AppCatalogItem]> start-apps;
+    in-out property <string>           start-filter: "";
+    in-out property <bool>             ws-online: false;
+    in-out property <string>           focus-title: "Chat";
+    in-out property <AppKind>          focus-kind: AppKind.chat;
+
+    callback filter-start-apps(string);
+    callback switch-profile();
+    callback caption-clicked(int, length, length);            // win-id, abs-x, abs-y (double-click maximize)
+    callback snap-window(int, string);                        // win-id, "left" | "right" | "max"
+    callback commit-rect(int, length, length, length, length);// win-id, x, y, w, h (8-way resize)
+    callback shell-shortcut(string);                          // "cycle-window" | "settings" | "new-chat" | "close-window"
 }
 
 // ── AgentBridge global ──────────────────────────────────────────────────

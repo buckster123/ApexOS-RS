@@ -31,7 +31,11 @@ component ExpBtn inherits Rectangle {
     ta := TouchArea { clicked => { root.clicked(); } }
     Text {
         text: root.label;
-        color: (root.danger && ta.has-hover) || root.strong ? Palette.bg : Palette.text;
+        color: root.danger
+            ? (ta.has-hover ? #ffffff : Palette.error)
+            : (root.strong
+                ? (ta.has-hover ? Palette.on-primary : Palette.primary)
+                : Palette.text);
         font-size: 10px;
         font-weight: root.strong ? 700 : 400;
         horizontal-alignment: center;
@@ -412,11 +416,13 @@ export component ExplorerView {
                             height: 30px;
                             border-radius: Palette.radius;
                             background: at-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                            border-width: 1px;
+                            border-color: Palette.primary;
                             animate background { duration: 150ms; }
                             y: (parent.height - self.height) / 2;
                             Text {
                                 text: "🖼 Attach";
-                                color: Palette.bg;
+                                color: at-ta.has-hover ? Palette.on-primary : Palette.primary;
                                 font-size: 11px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
