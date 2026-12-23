@@ -3066,6 +3066,15 @@ fn compose_dream_journal(report: &serde_json::Value, started_at: &str) -> String
             ("jepa_steps", "Micro-JEPA training steps"),
             ("offline_rem_bridges", "offline REM latent bridges minted"),
             ("spines_pruned", "untouched nascent REM spines pruned"),
+            ("cavity_schemas_formed", "topological cavity schemas formed"),
+            (
+                "cavity_chords_minted",
+                "opposite-pole REM cavity chords minted",
+            ),
+            (
+                "maximal_1simplices_pruned",
+                "stale maximal 1-simplex weed links pruned",
+            ),
         ];
         for (key, label) in phase_counts {
             let total: u64 = phases.iter().filter_map(|p| p[key].as_u64()).sum();
@@ -5697,6 +5706,28 @@ tmpfs /var/lib/agentd/workspace/media tmpfs rw 0 0
             "recognized shape renders as lines, not raw JSON"
         );
         assert!(j.contains("your record of it"));
+
+        // Topological cavity & 1-simplex counters (CerebroCortex-RS Phase E / D17)
+        let topo_report = serde_json::json!({
+            "agent_id": "APEX",
+            "episodes_consolidated": 0,
+            "success": true,
+            "phases": [
+                {
+                    "phase": "schema_abstraction",
+                    "cavity_schemas_formed": 2
+                },
+                {
+                    "phase": "rem_recombination",
+                    "cavity_chords_minted": 3,
+                    "maximal_1simplices_pruned": 5
+                }
+            ]
+        });
+        let jt = compose_dream_journal(&topo_report, "2026-12-23T03:00:00Z");
+        assert!(jt.contains("- 2 topological cavity schemas formed"));
+        assert!(jt.contains("- 3 opposite-pole REM cavity chords minted"));
+        assert!(jt.contains("- 5 stale maximal 1-simplex weed links pruned"));
     }
 
     #[test]

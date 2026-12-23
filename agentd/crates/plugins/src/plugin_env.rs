@@ -75,6 +75,9 @@ fn extra_inherit(plugin_id: &str) -> &'static [&'static str] {
     match plugin_id {
         "cerebro" => &[
             "CEREBRO_EMBED_MODEL",
+            "CEREBRO_MODEL_DIR",
+            "FASTEMBED_CACHE_DIR",
+            "HF_HOME",
             "ANTHROPIC_API_KEY",
             "GEMINI_API_KEY",
             "GOOGLE_API_KEY",
@@ -94,6 +97,13 @@ fn extra_inherit(plugin_id: &str) -> &'static [&'static str] {
             "CEREBRO_VISION_BACKEND",
             "CEREBRO_VISION_URL",
             "CEREBRO_VISION_MODEL",
+            "CEREBRO_VISION_EMBED",
+            "CEREBRO_VISION_OPENAI_URL",
+            "CEREBRO_VISION_OPENAI_MODEL",
+            "CEREBRO_INFER_PRECISION",
+            "CEREBRO_INFER_SIMD",
+            "CEREBRO_INFER_DEVICE",
+            "CEREBRO_VL_JEPA_PATH",
             "CEREBRO_JEPA_ENABLED",
             "CEREBRO_JEPA_MIN_STEPS",
             "CEREBRO_JEPA_RECALL_SEEDS",
@@ -106,6 +116,11 @@ fn extra_inherit(plugin_id: &str) -> &'static [&'static str] {
             "CEREBRO_L5_SPINE_LTP_DELTA",
             "CEREBRO_L5_BTSP_SURPRISE_Z",
             "CEREBRO_L5_BTSP_AROUSAL",
+            "CEREBRO_TOPO_ENABLED",
+            "CEREBRO_TOPO_GAIN",
+            "CEREBRO_TOPO_MAX_CAVITY_SCHEMAS",
+            "CEREBRO_TOPO_MAX_1SIMPLEX_TTL_DAYS",
+            "CEREBRO_TOPO_MAX_1SIMPLEX_MAX_WEIGHT",
             "CEREBRO_RETAIN_VERSIONS",
             "CEREBRO_RETAIN_DREAM_REPORTS",
             "CEREBRO_RETAIN_AUDIT_ROWS",
@@ -323,15 +338,40 @@ mod tests {
             parent(&[
                 ("GEMINI_API_KEY", "g-key"),
                 ("CEREBRO_EMBED_MODEL", ""),
+                ("CEREBRO_MODEL_DIR", "/var/lib/agentd/cerebro/models"),
+                ("CEREBRO_INFER_DEVICE", "vulkan"),
+                ("CEREBRO_INFER_PRECISION", "q8_0"),
+                (
+                    "CEREBRO_VL_JEPA_PATH",
+                    "/var/lib/agentd/cerebro/models/vl.safetensors",
+                ),
                 ("CEREBRO_JEPA_ENABLED", "1"),
                 ("CEREBRO_L5_APICAL_GAIN", "0.30"),
+                ("CEREBRO_TOPO_GAIN", "0.15"),
                 ("CEREBRO_VISION_BACKEND", "gemini"),
+                ("CEREBRO_VISION_EMBED", "auto"),
                 ("CEREBRO_API_TOKEN", "parent-dashboard-token"),
                 ("AGENTD_TOKEN", "node-secret"),
             ]),
         );
         assert_eq!(env.get("GEMINI_API_KEY").map(String::as_str), Some("g-key"));
         assert_eq!(env.get("CEREBRO_EMBED_MODEL").map(String::as_str), Some(""));
+        assert_eq!(
+            env.get("CEREBRO_MODEL_DIR").map(String::as_str),
+            Some("/var/lib/agentd/cerebro/models")
+        );
+        assert_eq!(
+            env.get("CEREBRO_INFER_DEVICE").map(String::as_str),
+            Some("vulkan")
+        );
+        assert_eq!(
+            env.get("CEREBRO_INFER_PRECISION").map(String::as_str),
+            Some("q8_0")
+        );
+        assert_eq!(
+            env.get("CEREBRO_VL_JEPA_PATH").map(String::as_str),
+            Some("/var/lib/agentd/cerebro/models/vl.safetensors")
+        );
         assert_eq!(
             env.get("CEREBRO_JEPA_ENABLED").map(String::as_str),
             Some("1")
@@ -341,19 +381,34 @@ mod tests {
             Some("0.30")
         );
         assert_eq!(
+            env.get("CEREBRO_TOPO_GAIN").map(String::as_str),
+            Some("0.15")
+        );
+        assert_eq!(
             env.get("CEREBRO_VISION_BACKEND").map(String::as_str),
             Some("gemini")
+        );
+        assert_eq!(
+            env.get("CEREBRO_VISION_EMBED").map(String::as_str),
+            Some("auto")
         );
         assert!(!env.contains_key("CEREBRO_API_TOKEN"));
         assert!(!env.contains_key("AGENTD_TOKEN"));
 
-        // Verify apexos-tools never receives GEMINI_API_KEY or CEREBRO_JEPA_*
+        // Verify apexos-tools never receives GEMINI_API_KEY or CEREBRO_* knobs
         let tools_env = plugin_child_env(
             "apexos-tools",
             None,
-            parent(&[("GEMINI_API_KEY", "g-key"), ("CEREBRO_JEPA_ENABLED", "1")]),
+            parent(&[
+                ("GEMINI_API_KEY", "g-key"),
+                ("CEREBRO_JEPA_ENABLED", "1"),
+                ("CEREBRO_INFER_DEVICE", "vulkan"),
+                ("CEREBRO_TOPO_GAIN", "0.15"),
+            ]),
         );
         assert!(!tools_env.contains_key("GEMINI_API_KEY"));
         assert!(!tools_env.contains_key("CEREBRO_JEPA_ENABLED"));
+        assert!(!tools_env.contains_key("CEREBRO_INFER_DEVICE"));
+        assert!(!tools_env.contains_key("CEREBRO_TOPO_GAIN"));
     }
 }

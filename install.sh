@@ -35,6 +35,7 @@
 #   APEXOS_MODE=kiosk|headless|desktop      APEXOS_TIER=nano|micro|standard|pro
 #   APEXOS_NO_UI=1   APEXOS_NO_SENSOR=0   APEXOS_NO_CEREBRO_API=0   APEXOS_VOICE=1
 #   APEXOS_IMAGINARIUM=1   APEXOS_SONUS=1   APEXOS_ADITUS=1   APEXOS_ASTRO=1
+#   APEXOS_CEREBRO_VULKAN=1
 #
 # Idempotency: the resolved choices are saved to /etc/agentd/install.conf and
 # restored on every re-run, so `apexos-update` (a flag-forwarding, no-USB re-run) keeps the
@@ -53,6 +54,7 @@
 #   --sonus                 Install Sonus-RS music generation (Suno via sunoapi.org, BYOK — opt-in)
 #   --aditus                Install Aditus-RS third-party MCP/OpenAPI/skill airlock (opt-in)
 #   --astro                 Install ApexAstro-RS astronomical discovery workbench (opt-in)
+#   --cerebro-vulkan        Build CerebroCortex-RS with opt-in CubeCL Vulkan UMA GPU acceleration (Micro+)
 #   --no-voice              Skip whisper + piper wake-word
 #   --api-key=KEY           Set ANTHROPIC_API_KEY non-interactively
 #   --gemini-key=KEY        Set GEMINI_API_KEY non-interactively
@@ -236,7 +238,8 @@ _parse_key_file() {
   FOUND_SONUS=$(_envval "$f" APEXOS_SONUS)
   FOUND_ADITUS=$(_envval "$f" APEXOS_ADITUS)
   FOUND_ASTRO=$(_envval "$f" APEXOS_ASTRO)
-  [[ -n "${FOUND_ANTHROPIC}${FOUND_GEMINI}${FOUND_OPENROUTER}${FOUND_XAI}${FOUND_OAI}${FOUND_BACKEND}${FOUND_MODEL}${FOUND_OAI_URL}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}${FOUND_ASTRO}" ]]
+  FOUND_CEREBRO_VULKAN=$(_envval "$f" APEXOS_CEREBRO_VULKAN)
+  [[ -n "${FOUND_ANTHROPIC}${FOUND_GEMINI}${FOUND_OPENROUTER}${FOUND_XAI}${FOUND_OAI}${FOUND_BACKEND}${FOUND_MODEL}${FOUND_OAI_URL}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}${FOUND_ASTRO}${FOUND_CEREBRO_VULKAN}" ]]
 }
 
 # Scan mounted media + the SD boot partition, then probe UNmounted removable
@@ -310,6 +313,7 @@ load_boot_provisioning() {
   [[ -n "$FOUND_SONUS"          ]] && ! $SONUS_CLI          && { _truthy "$FOUND_SONUS"          && NO_SONUS=false      || NO_SONUS=true; }
   [[ -n "$FOUND_ADITUS"         ]] && ! $ADITUS_CLI         && { _truthy "$FOUND_ADITUS"         && NO_ADITUS=false     || NO_ADITUS=true; }
   [[ -n "$FOUND_ASTRO"          ]] && ! $ASTRO_CLI          && { _truthy "$FOUND_ASTRO"          && NO_ASTRO=false      || NO_ASTRO=true; }
+  [[ -n "$FOUND_CEREBRO_VULKAN" ]] && ! $CEREBRO_VULKAN_CLI && { _truthy "$FOUND_CEREBRO_VULKAN" && CEREBRO_VULKAN=true || CEREBRO_VULKAN=false; }
   local what="settings"; [[ -n "$FOUND_ANTHROPIC" ]] && what="key + settings"
   ok "Provisioned from ${FOUND_KEY_SRC} ($what)"
 }
@@ -335,7 +339,7 @@ load_persisted_config() {
     fi
     return 0
   fi
-  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_astro c_ui_root c_repo_dir
+  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_astro c_cerebro_vulkan c_ui_root c_repo_dir
   c_mode=$(_envval "$CONF_FILE" APEXOS_MODE)
   c_tier=$(_envval "$CONF_FILE" APEXOS_TIER)
   c_no_ui=$(_envval "$CONF_FILE" APEXOS_NO_UI)
@@ -347,6 +351,7 @@ load_persisted_config() {
   c_sonus=$(_envval "$CONF_FILE" APEXOS_SONUS)
   c_aditus=$(_envval "$CONF_FILE" APEXOS_ADITUS)
   c_astro=$(_envval "$CONF_FILE" APEXOS_ASTRO)
+  c_cerebro_vulkan=$(_envval "$CONF_FILE" APEXOS_CEREBRO_VULKAN)
   c_ui_root=$(_envval "$CONF_FILE" APEXOS_UI_AS_ROOT)
   c_repo_dir=$(_envval "$CONF_FILE" APEXOS_REPO_DIR)
   [[ -n "$c_mode" ]] && ! $MODE_CLI && MODE="$c_mode"
@@ -366,6 +371,7 @@ load_persisted_config() {
   [[ -n "$c_sonus" ]] && ! $SONUS_CLI && { _truthy "$c_sonus" && NO_SONUS=false || NO_SONUS=true; }
   [[ -n "$c_aditus" ]] && ! $ADITUS_CLI && { _truthy "$c_aditus" && NO_ADITUS=false || NO_ADITUS=true; }
   [[ -n "$c_astro"  ]] && ! $ASTRO_CLI  && { _truthy "$c_astro"  && NO_ASTRO=false  || NO_ASTRO=true; }
+  [[ -n "$c_cerebro_vulkan" ]] && ! $CEREBRO_VULKAN_CLI && { _truthy "$c_cerebro_vulkan" && CEREBRO_VULKAN=true || CEREBRO_VULKAN=false; }
   [[ -n "$c_ui_root" ]] && ! $UI_AS_ROOT_CLI && { _truthy "$c_ui_root" && UI_AS_ROOT=true || UI_AS_ROOT=false; }
   ok "Restored install choices from $CONF_FILE (mode=$MODE tier=$TIER)"
 }
@@ -403,6 +409,8 @@ ADITUS_ENV=/etc/aditus/env
 # ApexAstro-RS (astronomical discovery workbench, sibling repo) defaults OFF —
 # opt-in: --astro / --apex-astro / TUI add-on / APEXOS_ASTRO=1.
 NO_ASTRO=true; ASTRO_INSTALLED=false
+# CerebroCortex-RS opt-in CubeCL Vulkan UMA GPU acceleration (Micro+ only, D5/D18).
+CEREBRO_VULKAN=false
 API_KEY=""; GEMINI_KEY=""; OPENROUTER_KEY=""; XAI_KEY=""; OPENAI_KEY=""
 SEED_BACKEND=""; SEED_MODEL=""; OLLAMA_HOST_URL=""; API_KEY_SRC=""
 TIER="auto"; MODE="auto"; REPO_DIR=""
@@ -414,6 +422,7 @@ IS_DESKTOP=false   # MODE==desktop → build the UI but launch a winit window, n
 MODE_CLI=false; TIER_CLI=false; REPO_DIR_CLI=false
 NO_UI_CLI=false; NO_CEREBRO_API_CLI=false; NO_SENSOR_CLI=false; NO_VOICE_CLI=false
 NO_OCCIPITAL_CLI=false; IMAGINARIUM_CLI=false; SONUS_CLI=false; ADITUS_CLI=false; ASTRO_CLI=false
+CEREBRO_VULKAN_CLI=false
 # Kiosk DRM fallback (SA-13). Default is User=apexos-ui; persist via install.conf.
 UI_AS_ROOT=false; UI_AS_ROOT_CLI=false
 
@@ -436,6 +445,8 @@ for arg in "$@"; do
     --no-aditus)           NO_ADITUS=true;  ADITUS_CLI=true ;;
     --astro|--apex-astro)  NO_ASTRO=false;  ASTRO_CLI=true ;;
     --no-astro|--no-apex-astro) NO_ASTRO=true; ASTRO_CLI=true ;;
+    --cerebro-vulkan)      CEREBRO_VULKAN=true;  CEREBRO_VULKAN_CLI=true ;;
+    --no-cerebro-vulkan)   CEREBRO_VULKAN=false; CEREBRO_VULKAN_CLI=true ;;
     --no-voice)            NO_VOICE=true;  NO_VOICE_CLI=true ;;
     --voice)               NO_VOICE=false; NO_VOICE_CLI=true ;;
     --api-key=*|--anthropic-key=*) API_KEY="${arg#*=}"; API_KEY_SRC="--api-key flag" ;;
@@ -1049,6 +1060,9 @@ if ! $NO_UI; then
   for grp in render input; do
     getent group "$grp" &>/dev/null && usermod -aG "$grp" agentd || true
   done
+elif $CEREBRO_VULKAN; then
+  # Headless CubeCL Vulkan UMA node: grant /dev/dri/renderD* access without input.
+  getent group render &>/dev/null && usermod -aG render agentd || true
 fi
 
 # Kiosk UI account (SA-13) — dedicated, nologin. Desktop/headless skip the unit.
@@ -1275,14 +1289,17 @@ fi
 
 # ── CerebroCortex-RS (mandatory cognitive memory substrate — D4, D5) ─────────
 # Unbundled into its standalone sibling repo (github.com/buckster123/CerebroCortex-RS).
-# Nano (512 MB) builds `--no-default-features` (lean ~23 MB FTS5-only, zero ONNX/ort);
-# Micro+ builds default `embeddings` (`bge-small-en-v1.5` cosine ANN + Micro-JEPA + Layer-5).
+# Nano (512 MB) builds `--no-default-features` (lean ~23 MB FTS5 + flag-complex topology);
+# Micro+ builds pure-Rust `cerebro-infer` (`embeddings`: Separated Q8_0 mmap SIMD +
+# Micro-JEPA + Layer-5 + topology, plus optional `--features vulkan` CubeCL UMA).
 # Mandatory core component: any clone/build/install failure aborts loudly via `die`.
 hdr "CerebroCortex-RS (cognitive memory substrate)"
 CEREBRO_DIR="$(dirname "$REPO_DIR")/CerebroCortex-RS"
 CEREBRO_FEATURES=()
 if [[ "$TIER" == "nano" ]]; then
   CEREBRO_FEATURES=(--no-default-features)
+elif $CEREBRO_VULKAN; then
+  CEREBRO_FEATURES=(--features vulkan)
 fi
 CEREBRO_PKGS=(-p cerebro-mcp -p cerebro-cli)
 ! $NO_CEREBRO_API && CEREBRO_PKGS+=(-p cerebro-api)
@@ -1692,6 +1709,14 @@ if ! $NO_IMAGINARIUM; then
     for _ig in video render; do
       getent group "$_ig" &>/dev/null && usermod -aG "$_ig" imaginarium 2>/dev/null || true
     done
+    # ProtectHome=yes hides ~/.../blender from User=imaginarium: expose system-wide
+    # /opt/blender in /usr/local/bin automatically when present on workstation/GPU nodes.
+    if [[ -x /opt/blender/blender && ! -x /usr/local/bin/blender ]]; then
+      ln -sfn /opt/blender/blender /usr/local/bin/blender
+      [[ -x /opt/blender/blender-thumbnailer && ! -x /usr/local/bin/blender-thumbnailer ]] \
+        && ln -sfn /opt/blender/blender-thumbnailer /usr/local/bin/blender-thumbnailer || true
+      ok "Blender exposed for imaginarium.service (/usr/local/bin/blender → /opt/blender/blender)"
+    fi
     # ACTIVE when any upstream provider key is configured OR imaginarium.service
     # was already enabled/running on this node (Audio/Visual Forge, Blender & SVG
     # craft run 100% locally without cloud keys, and an active :8791 daemon must
@@ -1945,28 +1970,53 @@ for block in parts:
     if not re.search(r'^id\s*=\s*"cerebro"\s*$', block, re.M):
         out.append(block)
         continue
-    if re.search(r"^CEREBRO_EMBED_MODEL\s*=", block, re.M):
-        out.append(block)
-        continue
-    if re.search(r"^FASTEMBED_CACHE_DIR\s*=.*$", block, re.M):
-        new = re.sub(
-            r"^(FASTEMBED_CACHE_DIR\s*=.*\n)",
-            r"\1" + f'CEREBRO_EMBED_MODEL = "{embed_model}"\n',
-            block,
-            count=1,
-            flags=re.M,
-        )
-    elif re.search(r"^\[plugin\.env\]\s*$", block, re.M):
-        new = re.sub(
-            r"^(\[plugin\.env\]\s*\n)",
-            r"\1" + f'CEREBRO_EMBED_MODEL = "{embed_model}"\n',
-            block,
-            count=1,
-            flags=re.M,
-        )
-    else:
-        new = block.rstrip() + f'\n[plugin.env]\nCEREBRO_EMBED_MODEL = "{embed_model}"\n'
-    changed = True
+    new = block
+    if not re.search(r"^CEREBRO_MODEL_DIR\s*=", new, re.M):
+        if re.search(r"^CEREBRO_DATA_DIR\s*=.*$", new, re.M):
+            new = re.sub(
+                r"^(CEREBRO_DATA_DIR\s*=.*\n)",
+                r"\1" + 'CEREBRO_MODEL_DIR   = "/var/lib/agentd/cerebro/models"\n',
+                new,
+                count=1,
+                flags=re.M,
+            )
+        elif re.search(r"^\[plugin\.env\]\s*$", new, re.M):
+            new = re.sub(
+                r"^(\[plugin\.env\]\s*\n)",
+                r"\1" + 'CEREBRO_MODEL_DIR   = "/var/lib/agentd/cerebro/models"\n',
+                new,
+                count=1,
+                flags=re.M,
+            )
+        changed = True
+    if not re.search(r"^CEREBRO_EMBED_MODEL\s*=", new, re.M):
+        if re.search(r"^FASTEMBED_CACHE_DIR\s*=.*$", new, re.M):
+            new = re.sub(
+                r"^(FASTEMBED_CACHE_DIR\s*=.*\n)",
+                r"\1" + f'CEREBRO_EMBED_MODEL = "{embed_model}"\n',
+                new,
+                count=1,
+                flags=re.M,
+            )
+        elif re.search(r"^CEREBRO_MODEL_DIR\s*=.*$", new, re.M):
+            new = re.sub(
+                r"^(CEREBRO_MODEL_DIR\s*=.*\n)",
+                r"\1" + f'CEREBRO_EMBED_MODEL = "{embed_model}"\n',
+                new,
+                count=1,
+                flags=re.M,
+            )
+        elif re.search(r"^\[plugin\.env\]\s*$", new, re.M):
+            new = re.sub(
+                r"^(\[plugin\.env\]\s*\n)",
+                r"\1" + f'CEREBRO_EMBED_MODEL = "{embed_model}"\n',
+                new,
+                count=1,
+                flags=re.M,
+            )
+        else:
+            new = new.rstrip() + f'\n[plugin.env]\nCEREBRO_MODEL_DIR   = "/var/lib/agentd/cerebro/models"\nCEREBRO_EMBED_MODEL = "{embed_model}"\n'
+        changed = True
     out.append(new)
 if changed:
     path.write_text("".join(out))
@@ -2411,6 +2461,7 @@ write_install_conf() {
     echo "APEXOS_SONUS=$( $NO_SONUS && echo false || echo true )"
     echo "APEXOS_ADITUS=$( $NO_ADITUS && echo false || echo true )"
     echo "APEXOS_ASTRO=$( $NO_ASTRO && echo false || echo true )"
+    echo "APEXOS_CEREBRO_VULKAN=$CEREBRO_VULKAN"
     echo "APEXOS_UI_AS_ROOT=$UI_AS_ROOT"
     [[ -n "$REPO_DIR" && "$REPO_DIR" != "/opt/ApexOS-RS" ]] && echo "APEXOS_REPO_DIR=$REPO_DIR"
   } > "$tmp"
@@ -2796,13 +2847,14 @@ UPD
 chmod 755 /usr/local/bin/apexos-update
 ok "apexos-update installed — run 'apexos-update' anytime to pull + rebuild"
 
-# ── fastembed pre-warm ─────────────────────────────────────────────────────────
+# ── cerebro-infer embedding pre-warm ──────────────────────────────────────────
 if [[ "$TIER" != "nano" && -n "$EMBED_MODEL" ]]; then
-  hdr "Embedding model pre-warm"
-  info "Downloading $EMBED_MODEL (~128 MB first run) …"
+  hdr "Embedding model pre-warm (cerebro-infer)"
+  info "Pre-warming $EMBED_MODEL (~33 MB Separated Q8_0 weights on first run) …"
 
   CEREBRO_ENV=(
     CEREBRO_DATA_DIR=/var/lib/agentd/cerebro
+    CEREBRO_MODEL_DIR=/var/lib/agentd/cerebro/models
     FASTEMBED_CACHE_DIR=/var/lib/agentd/cerebro/models
     CEREBRO_EMBED_MODEL="$EMBED_MODEL"
     RUST_LOG=warn
@@ -2816,10 +2868,10 @@ if [[ "$TIER" != "nano" && -n "$EMBED_MODEL" ]]; then
   )
   if echo "$PREWARM_OUT" | grep -q '"result"' \
      && ! echo "$PREWARM_OUT" | grep -q '"isError":true' \
-     && find /var/lib/agentd/cerebro/models -name '*.onnx' -print -quit 2>/dev/null | grep -q .; then
-    ok "Embedding model cached (.onnx verified in /var/lib/agentd/cerebro/models)"
+     && find /var/lib/agentd/cerebro/models \( -name '*.safetensors' -o -name '*.onnx' \) -print -quit 2>/dev/null | grep -q .; then
+    ok "Embedding model cached (cerebro-infer Q8_0/safetensors verified in /var/lib/agentd/cerebro/models)"
   else
-    warn "Pre-warm incomplete or fell back to FTS5 (no .onnx in /var/lib/agentd/cerebro/models) — model will retry download on next start"
+    warn "Pre-warm incomplete or fell back to FTS5 (no model weights in /var/lib/agentd/cerebro/models) — model will retry download on next start"
   fi
 fi
 

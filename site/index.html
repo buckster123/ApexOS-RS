@@ -434,18 +434,19 @@ POST /api/backend
           (67 MCP tools + embedded Lucida 5-lens web observatory on <code>:8765</code>):
         </p>
         <ul>
-          <li><strong>ACT-R + FSRS + 2-Hop Spread:</strong> Base-level frequency/recency math paired with spaced-repetition stability decay and associative graph spreading.</li>
-          <li><strong>Micro-JEPA &amp; Layer-5 Pyramidal Routing:</strong> Pure-Rust latent predictors calibrate episodic surprise <code>(μ_e, σ_e²)</code> while Layer-5 apical goal coincidence amplifies task-aligned memories via one-shot BTSP plasticity.</li>
-          <li><strong>8-Phase Nightly Dream Engine:</strong> Replays episodes, extracts procedures with a <code>&ge;0.86</code> semantic rediscovery gate, crowns 95% Wilson-LB <code>skill_champion</code>s, prunes untouched nascent spines, and shares nightly dream digests across the colony.</li>
+          <li><strong>100% Pure-Rust <code>cerebro-infer</code> (Zero ONNX/C++):</strong> <code>Separated Q8_0</code> mmap SIMD (<code>AVX512</code>/<code>AVX2</code>/<code>NEON</code>) + opt-in <strong>CubeCL Vulkan UMA</strong>, <code>BgeSmallEncoder</code>, <code>ClipVitB32Encoder</code>, and <code>384d</code> <code>VlJepaPredictor</code> + Epps-Pulley <code>SIGReg</code> (~13 MB binary).</li>
+          <li><strong>Micro-JEPA, Layer-5 &amp; Simplicial Topology:</strong> Latent predictors calibrate surprise <code>(μ_e, σ_e²)</code>, Layer-5 apical goal coincidence drives one-shot BTSP plasticity, and directed flag-complex topology tracks 4-simplices &amp; unconed cavities.</li>
+          <li><strong>8-Phase Nightly Dream Engine:</strong> Synthesizes cavity-guided schema cones &amp; opposite-pole REM chords, extracts procedures (<code>&ge;0.86</code> rediscovery gate), crowns Wilson-LB <code>skill_champion</code>s, prunes simplex weeds, and exchanges colony dream digests.</li>
         </ul>
       </div>
       <pre><code># Tier-adaptive provisioning in install.sh (D4 / D5):
-# Nano (512 MB Pi Zero 2W) — ~23 MB RSS, zero ONNX:
+# Nano (512 MB Pi Zero 2W) — ~23 MB RSS, FTS5 + directed topology:
 cargo build --release -p cerebro-mcp -p cerebro-cli \
   --no-default-features --locked
 CEREBRO_EMBED_MODEL=""
 
-# Micro / Standard / Pro — bge-small + Micro-JEPA + Layer-5:
+# Micro / Standard / Pro — pure-Rust cerebro-infer Q8_0 + JEPA/L5/Topology
+# (pass --cerebro-vulkan / --features vulkan on UMA/GPU nodes):
 cargo build --release -p cerebro-mcp -p cerebro-api \
   -p cerebro-cli --locked
 CEREBRO_EMBED_MODEL="BAAI/bge-small-en-v1.5"</code></pre>

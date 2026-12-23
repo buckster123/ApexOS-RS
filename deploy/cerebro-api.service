@@ -11,6 +11,7 @@ ExecStart=/usr/local/bin/cerebro-api
 Restart=always
 RestartSec=10
 Environment=CEREBRO_DATA_DIR=/var/lib/agentd/cerebro
+Environment=CEREBRO_MODEL_DIR=/var/lib/agentd/cerebro/models
 Environment=FASTEMBED_CACHE_DIR=/var/lib/agentd/cerebro/models
 EnvironmentFile=-/etc/agentd/env
 

@@ -10,6 +10,7 @@ args    = []
 restart = "always"
 [plugin.env]
 CEREBRO_DATA_DIR    = "/var/lib/agentd/cerebro"
+CEREBRO_MODEL_DIR   = "/var/lib/agentd/cerebro/models"
 FASTEMBED_CACHE_DIR = "/var/lib/agentd/cerebro/models"
 RUST_LOG            = "warn"
 
