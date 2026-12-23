@@ -52,7 +52,18 @@ pub async fn run_log_writer(log_dir: PathBuf, mut rx: broadcast::Receiver<Event>
 
                 if let Some(ref mut w) = writer {
                     let logged = redact_event_for_log(event);
-                    match serde_json::to_string(&logged) {
+                    let serialized = serde_json::to_value(&logged).map(|mut v| {
+                        if let Some(obj) = v.as_object_mut() {
+                            let now_local = chrono::Local::now();
+                            obj.insert("_ts".into(), serde_json::json!(now_local.timestamp()));
+                            obj.insert(
+                                "_time".into(),
+                                serde_json::json!(now_local.format("%H:%M:%S").to_string()),
+                            );
+                        }
+                        v.to_string()
+                    });
+                    match serialized {
                         Ok(mut line) => {
                             line.push('\n');
                             let _ = w.write_all(line.as_bytes()).await;

@@ -165,6 +165,8 @@ pub(crate) fn board_worker(id: u64, title: String, subtitle: String, badge: &str
 thread_local! {
     pub(crate) static COUNCIL: UiCell<Option<Rc<slint::VecModel<CouncilAgent>>>> =
         const { UiCell::new(None) };
+    pub(crate) static COUNCIL_ROUNDS: UiCell<Vec<CouncilRoundItem>> =
+        const { UiCell::new(Vec::new()) };
     pub(crate) static BOARD: UiCell<Option<BoardModels>> = const { UiCell::new(None) };
     pub(crate) static WORKER_APPR: UiCell<HashMap<u64, std::collections::HashSet<u64>>> =
         UiCell::new(HashMap::new());
@@ -271,4 +273,359 @@ pub(crate) fn council_update(id: &str, f: impl FnOnce(&mut CouncilAgent)) {
             }
         }
     });
+}
+
+// ── U6: Multi-Round Council History, Hydration & Human `butt-in` Steering ───
+
+pub(crate) fn format_council_agent_meta(backend: Option<&str>, model: Option<&str>) -> String {
+    match (
+        backend.filter(|s| !s.is_empty()),
+        model.filter(|s| !s.is_empty()),
+    ) {
+        (Some(b), Some(m)) => {
+            let short_m = m.rsplit('/').next().unwrap_or(m);
+            format!("{b} · {short_m}")
+        }
+        (Some(b), None) => b.to_string(),
+        (None, Some(m)) => m.rsplit('/').next().unwrap_or(m).to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+/// Snapshot the just-finished round (`prev_round`) from `COUNCIL` into `COUNCIL_ROUNDS`
+/// before `Event::CouncilRoundStart` clears `COUNCIL` for the next round (`U6`).
+pub(crate) fn snapshot_completed_council_round(ui: &AppWindow, prev_round: i32) {
+    let ut = UiThread::current();
+    let transcript = COUNCIL.with(|c| {
+        c.borrow(ut)
+            .as_ref()
+            .map(|model| {
+                (0..model.row_count())
+                    .filter_map(|i| model.row_data(i))
+                    .filter(|a| !a.text.is_empty())
+                    .map(|a| format!("[{}]: {}", a.persona, a.text))
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+            .unwrap_or_default()
+    });
+    if transcript.is_empty() {
+        return;
+    }
+    let conv_pct = (ui.get_council_convergence().clamp(0.0, 1.0) * 100.0).round() as i32;
+    let agr = ui
+        .global::<CouncilBridge>()
+        .get_current_agreements()
+        .to_string();
+    COUNCIL_ROUNDS.with(|r| {
+        let mut rounds = r.borrow_mut(ut);
+        rounds.push(CouncilRoundItem {
+            round: prev_round,
+            convergence_pct: conv_pct,
+            agreements: agr.into(),
+            transcript: transcript.into(),
+            expanded: false,
+        });
+        ui.global::<CouncilBridge>()
+            .set_rounds(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                rounds.clone(),
+            ))));
+    });
+}
+
+pub(crate) type CouncilRoundPlan = (i32, i32, String, String);
+
+/// Pure parser turning `GET /api/council/{id}` `"events"` JSONL array into:
+/// `(Vec<CouncilRoundPlan>, latest_conv, latest_agreements, latest_agent_texts)`.
+pub(crate) fn parse_council_detail_rounds(
+    events: &[serde_json::Value],
+) -> (Vec<CouncilRoundPlan>, f32, String, HashMap<String, String>) {
+    let mut max_round: i32 = 0;
+    let mut by_round_texts: std::collections::BTreeMap<i32, Vec<(String, String)>> =
+        std::collections::BTreeMap::new();
+    let mut by_round_conv: HashMap<i32, (f32, String)> = HashMap::new();
+
+    for ev in events {
+        match ev["type"].as_str().unwrap_or("") {
+            "round_start" => {
+                if let Some(r) = ev["round"].as_i64() {
+                    max_round = max_round.max(r as i32);
+                }
+            }
+            "agent_done" => {
+                let r = ev["round"].as_i64().unwrap_or(1) as i32;
+                max_round = max_round.max(r);
+                let ag = ev["agent"].as_str().unwrap_or("?").to_string();
+                let txt = ev["text"].as_str().unwrap_or("").to_string();
+                if !txt.is_empty() {
+                    by_round_texts.entry(r).or_default().push((ag, txt));
+                }
+            }
+            "round_done" => {
+                let r = ev["round"].as_i64().unwrap_or(1) as i32;
+                max_round = max_round.max(r);
+                let conv = ev["convergence"].as_f64().unwrap_or(0.0) as f32;
+                let agr = ev["agreements"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    })
+                    .unwrap_or_default();
+                by_round_conv.insert(r, (conv, agr));
+            }
+            _ => {}
+        }
+    }
+
+    let mut prior_rounds = Vec::new();
+    let mut latest_agent_texts = HashMap::new();
+    for (r, entries) in &by_round_texts {
+        if *r == max_round {
+            for (ag, txt) in entries {
+                latest_agent_texts.insert(ag.clone(), txt.clone());
+            }
+        } else {
+            let (conv, agr) = by_round_conv
+                .get(r)
+                .cloned()
+                .unwrap_or((0.0, String::new()));
+            let pct = (conv.clamp(0.0, 1.0) * 100.0).round() as i32;
+            let transcript = entries
+                .iter()
+                .map(|(ag, txt)| format!("[{ag}]: {txt}"))
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            prior_rounds.push((*r, pct, agr, transcript));
+        }
+    }
+    let (latest_conv, latest_agr) = by_round_conv
+        .get(&max_round)
+        .cloned()
+        .unwrap_or((0.0, String::new()));
+    (prior_rounds, latest_conv, latest_agr, latest_agent_texts)
+}
+
+pub(crate) fn wire_council(ui: &AppWindow, shared: &SharedCtx) {
+    let rt = &shared.rt;
+    let http = &shared.http;
+    let base_url = &shared.http_base;
+
+    // 1. Refresh `GET /api/council` history strip (auto-hydrating latest session if idle)
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<CouncilBridge>().on_refresh(move || {
+            let client = Arc::clone(&client);
+            let base = base.clone();
+            let uw2 = uw.clone();
+            rt_h.spawn(async move {
+                let doc = json_get(&client, format!("{base}/api/council")).await;
+                let mut choices: Vec<(String, String, String)> = Vec::new();
+                if let Some(arr) = doc.as_array() {
+                    for r in arr.iter().rev().take(8) {
+                        let id = r["id"].as_str().unwrap_or("").to_string();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let st = r["status"].as_str().unwrap_or("complete").to_string();
+                        let topic_head = trunc_chars(r["topic"].as_str().unwrap_or(""), 18);
+                        let label = if topic_head.is_empty() {
+                            id.clone()
+                        } else {
+                            format!("{id} · {topic_head}")
+                        };
+                        choices.push((id, label, st));
+                    }
+                }
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw2.upgrade() {
+                        let cb = ui.global::<CouncilBridge>();
+                        let first_id = choices.first().map(|c| c.0.clone()).unwrap_or_default();
+                        let items: Vec<CouncilSessionChoice> = choices
+                            .into_iter()
+                            .map(|(id, label, status)| CouncilSessionChoice {
+                                id: id.into(),
+                                label: label.into(),
+                                status: status.into(),
+                            })
+                            .collect();
+                        cb.set_history(slint::ModelRc::from(Rc::new(slint::VecModel::from(items))));
+                        if cb.get_active_id().is_empty() && !first_id.is_empty() {
+                            cb.invoke_select_council(first_id.into());
+                        }
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // 2. Select & hydrate `GET /api/council/{id}`
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<CouncilBridge>()
+            .on_select_council(move |council_id| {
+                let cid = council_id.trim().to_string();
+                if cid.is_empty() {
+                    return;
+                }
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let doc = json_get(&client, format!("{base}/api/council/{cid}")).await;
+                    if doc.get("error").is_some() || doc.is_null() {
+                        return;
+                    }
+                    let topic = doc["topic"].as_str().unwrap_or("").to_string();
+                    let status = doc["status"].as_str().unwrap_or("complete").to_string();
+                    let rounds_n = doc["rounds"].as_u64().unwrap_or(0) as i32;
+                    let synthesis = doc["synthesis"].as_str().unwrap_or("").to_string();
+                    let empty_evs = Vec::new();
+                    let evs = doc["events"].as_array().unwrap_or(&empty_evs);
+                    let (prior_rounds, conv, agr, latest_texts) = parse_council_detail_rounds(evs);
+
+                    let mut agent_rows: Vec<(
+                        String,
+                        String,
+                        Option<String>,
+                        String,
+                        String,
+                        bool,
+                    )> = Vec::new();
+                    if let Some(ags) = doc["agents"].as_array() {
+                        for a in ags {
+                            let id = a["id"].as_str().unwrap_or("").to_string();
+                            let persona = a["persona"].as_str().unwrap_or("");
+                            let disp = if persona.is_empty() {
+                                id.clone()
+                            } else {
+                                persona.to_string()
+                            };
+                            let meta = format_council_agent_meta(
+                                a["backend"].as_str(),
+                                a["model"].as_str(),
+                            );
+                            let col = a["color"].as_str().map(str::to_string);
+                            let txt = latest_texts.get(&id).cloned().unwrap_or_default();
+                            let done = status != "running" || !txt.is_empty();
+                            agent_rows.push((id, disp, col, meta, txt, done));
+                        }
+                    }
+
+                    slint::invoke_from_event_loop(move || {
+                        let ut = UiThread::current();
+                        if let Some(ui) = uw2.upgrade() {
+                            let agents: Vec<CouncilAgent> = agent_rows
+                                .into_iter()
+                                .enumerate()
+                                .map(|(i, (id, persona, col, meta, text, done))| CouncilAgent {
+                                    id: id.into(),
+                                    persona: persona.into(),
+                                    accent: council_accent(col.as_deref(), i),
+                                    text: text.into(),
+                                    done,
+                                    meta: meta.into(),
+                                })
+                                .collect();
+                            COUNCIL.with(|c| {
+                                if let Some(m) = c.borrow(ut).as_ref() {
+                                    m.set_vec(agents);
+                                }
+                            });
+                            let r_items: Vec<CouncilRoundItem> = prior_rounds
+                                .into_iter()
+                                .map(|(round, pct, agreements, transcript)| CouncilRoundItem {
+                                    round,
+                                    convergence_pct: pct,
+                                    agreements: agreements.into(),
+                                    transcript: transcript.into(),
+                                    expanded: false,
+                                })
+                                .collect();
+                            COUNCIL_ROUNDS.with(|r| *r.borrow_mut(ut) = r_items.clone());
+
+                            let cb = ui.global::<CouncilBridge>();
+                            cb.set_active_id(cid.into());
+                            cb.set_current_agreements(agr.into());
+                            cb.set_rounds(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                                r_items,
+                            ))));
+
+                            let running = status == "running";
+                            ui.set_council_topic(topic.into());
+                            ui.set_council_active(running);
+                            ui.set_council_status(status.into());
+                            ui.set_council_round(rounds_n);
+                            ui.set_council_convergence(conv);
+                            ui.set_council_synthesis(synthesis.into());
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // 3. Toggle prior-round accordion
+    {
+        let uw = ui.as_weak();
+        ui.global::<CouncilBridge>().on_toggle_round(move |idx| {
+            let i = idx.max(0) as usize;
+            let ut = UiThread::current();
+            COUNCIL_ROUNDS.with(|r| {
+                let mut rounds = r.borrow_mut(ut);
+                if let Some(item) = rounds.get_mut(i) {
+                    item.expanded = !item.expanded;
+                }
+                if let Some(ui) = uw.upgrade() {
+                    ui.global::<CouncilBridge>()
+                        .set_rounds(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                            rounds.clone(),
+                        ))));
+                }
+            });
+        });
+    }
+
+    // 4. Human `butt-in` steering (`POST /api/council/{id}/butt-in`)
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<CouncilBridge>()
+            .on_send_butt_in(move |message| {
+                let msg = message.trim().to_string();
+                let Some(ui) = uw.upgrade() else { return };
+                let cid = ui.global::<CouncilBridge>().get_active_id().to_string();
+                if cid.is_empty() || msg.is_empty() {
+                    return;
+                }
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                rt_h.spawn(async move {
+                    let res = post_json_checked(
+                        &client,
+                        format!("{base}/api/council/{cid}/butt-in"),
+                        serde_json::json!({ "message": msg }),
+                    )
+                    .await;
+                    slint::invoke_from_event_loop(move || match res {
+                        Ok(_) => {
+                            notify(ToastKind::Success, "⚡ Injected steering into live Council")
+                        }
+                        Err(e) => notify(ToastKind::Error, format!("Council steer failed: {e}")),
+                    })
+                    .ok();
+                });
+            });
+    }
 }

@@ -121,6 +121,15 @@ pub enum SupervisorCmd {
         session: Option<SessionId>,
         reply: oneshot::Sender<Vec<PendingApprovalSnapshot>>,
     },
+    /// Operator control-plane call from `admin_gated` REST (`/api/fabrica`, `/api/schedules`, `UB-17`)
+    /// into the live worker, goal, or scheduler virtual-tool driver.
+    OperatorDriverCall {
+        session: SessionId,
+        call_id: ActionId,
+        tool: String,
+        args: serde_json::Value,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// Thin handle for calling plugin tools directly from non-agent code (e.g. the
@@ -824,6 +833,45 @@ impl Supervisor {
                                 .collect();
                             list.sort_by_key(|p| p.call.id.0);
                             let _ = reply.send(list);
+                        }
+                        SupervisorCmd::OperatorDriverCall {
+                            session,
+                            call_id,
+                            tool,
+                            args,
+                            reply,
+                        } => {
+                            let target = match tool.as_str() {
+                                "list_workers" | "mandala_status" | "worker_cancel"
+                                | "mandala_close" => self.worker_tx.as_ref(),
+                                "list_goals" | "goal_cancel" | "goal_resume" => {
+                                    self.goal_tx.as_ref()
+                                }
+                                "list_schedules" | "list_wakeups" | "cancel_schedule"
+                                | "cancel_wakeup" => self.schedule_tx.as_ref(),
+                                _ => {
+                                    let _ = reply.send(Err(format!(
+                                        "unsupported operator driver tool '{tool}'"
+                                    )));
+                                    continue;
+                                }
+                            };
+                            match target.cloned() {
+                                Some(tx) => {
+                                    tokio::spawn(async move {
+                                        let res = tx
+                                            .send((session, call_id, tool, args))
+                                            .await
+                                            .map_err(|_| "driver channel closed".to_string());
+                                        let _ = reply.send(res);
+                                    });
+                                }
+                                None => {
+                                    let _ = reply.send(Err(format!(
+                                        "driver for '{tool}' is not initialized"
+                                    )));
+                                }
+                            }
                         }
                         SupervisorCmd::DirectCall { tool, args, reply } => {
                             if let Some(pid) = self.tool_registry.get(&tool).cloned() {

@@ -1,99 +1,398 @@
-// ── MandalaView (☸) — the Fabrica tree window ────────────────────────────────
-// Renders the mandala trees as data: every cell's address, form, state, body
-// (local worker or mesh peer), measures and barriers — the same reading
-// `mandala_status` hands a conductor, mirrored to the human. Rows arrive
-// PRE-BUILT from Rust (main.rs intercepts successful mandala_status tool
-// results — the occipital follow-along idiom: shape-sniffed payload, never a
-// tool name); this component only renders the flat depth-indented list (the
-// house tree idiom — occipital reader blocks; kiosk scroll = ScrollView, no
-// wheel on linuxkms).
+// ── MandalaView (`☸`, `U6`, `UB-17`) — Interactive Fabrica & Mandala Tree Cockpit ──
+// Hydrated directly from `GET /api/fabrica` (even from root Session 0!) AND
+// live-updated on intercepted `mandala_status` tool results + `WorkerStateChanged`:
+// - Structured ring/address tree with barrier countdowns, `measure` lap trails & red `K-STALL` alerts
+// - Clickable `⚖ COUNCIL` deep-link on orbit deliberations
+// - Per-cell **📄 EVIDENCE** (`agents/<id>.json` drawer), **⚡ NUDGE / REVIVE**, **💬 SESSION**, and **✕ CANCEL** controls.
 
+import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
-import { MandalaRow } from "../types.slint";
-import { ScrollView } from "std-widgets.slint";
+import { MandalaRow, FabricaBridge } from "../types.slint";
+
+component MiniBtn inherits Rectangle {
+    in property <string> label;
+    in property <color>  tone: Palette.primary;
+    in property <bool>   danger: false;
+    callback clicked;
+
+    height: 22px;
+    width: txt.preferred-width + 14px;
+    border-radius: Palette.radius-sm;
+    background: root.danger
+        ? (ta.has-hover ? Palette.error.with-alpha(0.26) : Palette.error.with-alpha(0.14))
+        : (ta.has-hover ? root.tone.with-alpha(0.24) : Palette.surface-hi);
+    border-width: 1px;
+    border-color: root.danger ? Palette.error.with-alpha(0.6) : root.tone.with-alpha(0.55);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    txt := Text {
+        text: root.label;
+        color: root.danger ? Palette.error : Palette.text-bright;
+        font-size: 9px * Personas.font-scale;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
 
 export component MandalaView {
     preferred-height: 0px;
     min-height: 0px;
 
     in property <[MandalaRow]> rows;
-    in property <string>       meta: "";        // "2 mandalas · 3 open cells" (or "")
-    in property <int>          scroll-tick: 0;  // bump → scroll to top (fresh reading)
+    in property <string>       meta: "";
+    in property <int>          scroll-tick: 0;
 
     changed scroll-tick => { sv.viewport-y = 0px; }
 
     function state-color(state: string) -> color {
-        state == "open"      ? Palette.primary :
-        state == "done"      ? Palette.text-dim :
-        state == "failed"    ? Palette.error :
-        state == "cancelled" ? Palette.text-dim :
-        state == "closed"    ? Palette.text-dim :
-        state == "orbit"     ? Palette.warning :
+        state == "open" || state == "running" ? Palette.primary :
+        state == "done"                       ? Palette.success :
+        state == "failed"                     ? Palette.error :
+        state == "orbit"                      ? Palette.warning :
         state == "parked" || state == "blocked" ? Palette.warning :
-        Palette.text;
+        Palette.text-dim;
     }
 
     VerticalLayout {
         // ── Header ──────────────────────────────────────────────────────
         Rectangle {
-            height: 44px;
+            height: 46px;
             background: Palette.surface;
             HorizontalLayout {
                 padding-left: 16px;
-                padding-right: 14px;
+                padding-right: 12px;
                 spacing: 8px;
+
                 Text {
-                    text: "FABRICA · MANDALA TREES";
-                    color: Palette.text-dim;
-                    font-size: 9px * Personas.font-scale;
-                    letter-spacing: 2px;
+                    text: "☸ FABRICA · MANDALA TREES";
+                    color: Palette.primary;
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    letter-spacing: 1.8px;
                     vertical-alignment: center;
-                    horizontal-stretch: 1;
                 }
+
+                if FabricaBridge.slots-label != "": Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 20px;
+                    width: sl-txt.preferred-width + 14px;
+                    border-radius: 10px;
+                    background: Palette.surface-hi;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    sl-txt := Text {
+                        text: FabricaBridge.slots-label;
+                        color: Palette.info;
+                        font-family: "monospace";
+                        font-size: 9px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
                 Text {
-                    text: root.meta;
+                    text: FabricaBridge.summary != "" ? FabricaBridge.summary : root.meta;
                     color: Palette.text-dim;
                     font-size: 10px * Personas.font-scale;
                     vertical-alignment: center;
+                }
+
+                MiniBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "⟳ REFRESH";
+                    clicked => { FabricaBridge.refresh(); }
                 }
             }
         }
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── The trees, flattened (depth = indent) ───────────────────────
-        sv := ScrollView {
-            vertical-stretch: 1;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            viewport-width: self.visible-width;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 2px;
-                alignment: start;
+        // ── Inline Operator Nudge / Revive Composer ──────────────────────
+        if FabricaBridge.nudge-session != "": Rectangle {
+            height: 40px;
+            background: Palette.surface-hi;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 8px;
 
-                if root.rows.length == 0: Text {
-                    text: "No mandala reading yet — this window mirrors the agent's mandala_status.\nAsk for one (\"show me the mandalas\") and the trees appear here.";
-                    color: Palette.text-dim;
-                    font-size: 11px * Personas.font-scale;
-                    wrap: word-wrap;
+                Text {
+                    text: "⚡ Steer " + FabricaBridge.nudge-target-label + ":";
+                    color: Palette.primary;
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
                 }
 
-                for row in root.rows: Rectangle {
-                    height: row.kind == "mandala" ? 30px : 22px;
-                    background: row.kind == "mandala" ? Palette.surface : transparent;
-                    border-radius: row.kind == "mandala" ? 6px : 0px;
-                    HorizontalLayout {
-                        padding-left: 10px + row.depth * 18px;
-                        padding-right: 10px;
-                        spacing: 6px;
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Palette.radius-sm;
+                    background: Palette.bg;
+                    border-width: 1px;
+                    border-color: nudge-in.has-focus ? Palette.primary : Palette.border;
+                    nudge-in := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: Palette.text-bright;
+                        font-size: 11px * Personas.font-scale;
+                        accepted => {
+                            if (self.text != "") {
+                                FabricaBridge.send-nudge(FabricaBridge.nudge-session, self.text);
+                                self.text = "";
+                            }
+                        }
+                    }
+                }
+
+                MiniBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "SEND";
+                    clicked => {
+                        if (nudge-in.text != "") {
+                            FabricaBridge.send-nudge(FabricaBridge.nudge-session, nudge-in.text);
+                            nudge-in.text = "";
+                        }
+                    }
+                }
+                MiniBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "✕";
+                    clicked => { FabricaBridge.open-nudge("", ""); }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+        }
+
+        // ── Structured Mandala Ring / Cell Tree ─────────────────────────
+        sv := ScrollView {
+            vertical-stretch: 3;
+            min-height: 120px;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            viewport-width: self.visible-width;
+            viewport-height: tree-col.preferred-height;
+
+            tree-col := VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                alignment: start;
+
+                if FabricaBridge.cells.length == 0 && root.rows.length == 0: Rectangle {
+                    height: 92px;
+                    border-radius: Palette.radius;
+                    background: Palette.surface;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 4px;
+                        alignment: center;
                         Text {
-                            text: row.text;
-                            color: row.kind == "note" ? Palette.text-dim : state-color(row.state);
-                            font-size: (row.kind == "mandala" ? 12px : 11px) * Personas.font-scale;
-                            font-weight: row.kind == "mandala" || row.kind == "gate" ? 700 : 400;
-                            vertical-alignment: center;
+                            text: "No active Mandalas or Fabrica worker batches on this node.";
+                            color: Palette.text;
+                            font-size: 12px * Personas.font-scale;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: "When a conductor creates a Mandala or fans out workers, every cell's ring address, barrier timer, measure ledger, evidence, and emergency controls hydrate here automatically.";
+                            color: Palette.text-dim;
+                            font-size: 10px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                for cell in FabricaBridge.cells: Rectangle {
+                    height: cell-lay.preferred-height;
+                    border-radius: Palette.radius-sm;
+                    background: cell.kind == "mandala" ? Palette.surface-hi
+                              : cell.kind == "note" ? transparent
+                              : Palette.surface;
+                    border-width: cell.kind == "note" ? 0px : 1px;
+                    border-color: cell.k-stall ? Palette.error
+                                : cell.kind == "mandala" ? Palette.primary.with-alpha(0.45)
+                                : Palette.border;
+
+                    cell-lay := VerticalLayout {
+                        padding-top: cell.kind == "note" ? 2px : 7px;
+                        padding-bottom: cell.kind == "note" ? 2px : 7px;
+                        padding-left: 10px + cell.depth * 16px;
+                        padding-right: 10px;
+                        spacing: 3px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            if cell.kind != "note": Rectangle {
+                                y: 4px;
+                                width: 7px;
+                                height: 7px;
+                                border-radius: 3.5px;
+                                background: state-color(cell.state);
+                            }
+
+                            Text {
+                                text: cell.headline;
+                                color: cell.kind == "note" ? Palette.text-dim
+                                     : cell.kind == "mandala" ? Palette.text-bright
+                                     : state-color(cell.state);
+                                font-size: (cell.kind == "mandala" ? 12px : 11px) * Personas.font-scale;
+                                font-weight: cell.kind == "mandala" || cell.kind == "gate" ? 700 : 600;
+                                font-family: cell.kind == "cell" || cell.kind == "gate" ? "monospace" : "";
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            if cell.k-stall: Rectangle {
+                                height: 18px;
+                                width: ks.preferred-width + 12px;
+                                border-radius: Palette.radius-sm;
+                                background: Palette.error.with-alpha(0.22);
+                                border-width: 1px;
+                                border-color: Palette.error;
+                                ks := Text {
+                                    text: "⚠ K-STALL";
+                                    color: Palette.error;
+                                    font-size: 8px * Personas.font-scale;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if cell.orbit-council != "": MiniBtn {
+                                label: "⚖ COUNCIL " + cell.orbit-council;
+                                tone: Palette.warning;
+                                clicked => { FabricaBridge.open-orbit-council(cell.orbit-council); }
+                            }
+
+                            if cell.worker-id > 0: MiniBtn {
+                                label: "📄 EVIDENCE";
+                                tone: Palette.info;
+                                clicked => { FabricaBridge.inspect-evidence(cell.worker-id, cell.addr); }
+                            }
+
+                            if cell.session-id != "": MiniBtn {
+                                label: cell.state == "parked" || cell.state == "blocked" ? "⚡ REVIVE" : "⚡ NUDGE";
+                                clicked => { FabricaBridge.open-nudge(cell.session-id, cell.addr); }
+                            }
+
+                            if cell.session-id != "": MiniBtn {
+                                label: "💬 THREAD";
+                                clicked => { FabricaBridge.open-worker-session(cell.session-id); }
+                            }
+
+                            if cell.can-cancel && cell.worker-id > 0: MiniBtn {
+                                label: "✕ STOP";
+                                danger: true;
+                                clicked => { FabricaBridge.cancel-worker(cell.worker-id); }
+                            }
+
+                            if cell.can-close-mandala && cell.mandala-id > 0: MiniBtn {
+                                label: "✓ CLOSE";
+                                tone: Palette.success;
+                                clicked => { FabricaBridge.close-mandala(cell.mandala-id); }
+                            }
+                        }
+
+                        if cell.task != "": Text {
+                            text: cell.task;
+                            color: Palette.text;
+                            font-size: 10px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+
+                        if cell.badges != "": Text {
+                            text: cell.badges;
+                            color: Palette.text-dim;
+                            font-family: "monospace";
+                            font-size: 9px * Personas.font-scale;
                             overflow: elide;
+                        }
+                    }
+                }
+
+                // Fallback flat rows when only intercepted `mandala_status` rows exist without `/api/fabrica`.
+                if FabricaBridge.cells.length == 0: VerticalLayout {
+                    spacing: 2px;
+                    for row in root.rows: Rectangle {
+                        height: row.kind == "mandala" ? 30px : 22px;
+                        background: row.kind == "mandala" ? Palette.surface : transparent;
+                        border-radius: row.kind == "mandala" ? 6px : 0px;
+                        HorizontalLayout {
+                            padding-left: 10px + row.depth * 18px;
+                            padding-right: 10px;
+                            Text {
+                                text: row.text;
+                                color: row.kind == "note" ? Palette.text-dim : state-color(row.state);
+                                font-size: (row.kind == "mandala" ? 12px : 11px) * Personas.font-scale;
+                                font-weight: row.kind == "mandala" || row.kind == "gate" ? 700 : 400;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Expandable `agents/<id>.json` Evidence & Artifacts Drawer ────
+        if FabricaBridge.evidence-open: Rectangle {
+            vertical-stretch: 2;
+            min-height: 110px;
+            background: Palette.surface;
+            Rectangle { y: 0px; height: 1px; background: Palette.primary.with-alpha(0.5); }
+
+            VerticalLayout {
+                Rectangle {
+                    height: 32px;
+                    background: Palette.surface-hi;
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        Text {
+                            text: "📄 EVIDENCE · " + FabricaBridge.evidence-title;
+                            color: Palette.primary;
+                            font-family: "monospace";
+                            font-size: 10px * Personas.font-scale;
+                            font-weight: 700;
+                            vertical-alignment: center;
                             horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                        MiniBtn {
+                            y: 5px;
+                            label: "✕ CLOSE";
+                            clicked => { FabricaBridge.close-evidence(); }
+                        }
+                    }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    viewport-width: self.visible-width;
+                    viewport-height: ev-txt.preferred-height + 20px;
+                    VerticalLayout {
+                        padding: 12px;
+                        ev-txt := Text {
+                            text: FabricaBridge.evidence-body;
+                            color: Palette.text;
+                            font-family: "monospace";
+                            font-size: 10px * Personas.font-scale;
+                            wrap: word-wrap;
                         }
                     }
                 }

@@ -1482,7 +1482,7 @@ pub fn spawn_worker_driver(
                             create_mandala(&mut mandalas, &mut trees, &bus, &worktrees_dir, &workspace, &mut next_mandala_id, session, call_id, args).await;
                             mandala::save_mandalas(&mandalas, &mandalas_path);
                         }
-                        "mandala_status" => handle_mandala_status(&mandalas, &trees, &remotes, &censuses, &bus, session, call_id).await,
+                        "mandala_status" => handle_mandala_status(&mandalas, &trees, &workers, &remotes, &censuses, &bus, session, call_id).await,
                         "worker_report" => record_report(&mut workers, &bus, &workspace, session, call_id, args).await,
                         "worker_cancel" => {
                             if cancel_request(&mut workers, &mut remotes, &bus, &proxy, &agents_dir, &yolo_set, &models, &mesh, session, call_id, args).await {
@@ -5487,13 +5487,22 @@ async fn create_mandala(
     );
 }
 
+/// True when an R-cell's lap ledger has failed strict decrease on two
+/// consecutive laps (`mandala.rs`: "two consecutive non-decreasing laps = K-stall").
+pub(crate) fn is_k_stalled(history: &[u64]) -> bool {
+    let n = history.len();
+    n >= 3 && history[n - 1] >= history[n - 2] && history[n - 2] >= history[n - 3]
+}
+
 /// mandala_status: the tree as data — addresses, forms, states, workers,
-/// evidence, barriers, and (M1b) the review census: the run's live reading.
+/// tasks, sessions, batches, evidence, barriers, and (M1b) the review census (`UB-17`).
 /// M2: remote-bodied cells additionally show their hosting `node` and the
 /// body's live wire state (truth-as-last-observed — polls keep it honest).
+#[allow(clippy::too_many_arguments)]
 async fn handle_mandala_status(
     mandalas: &HashMap<u64, MandalaRecord>,
     trees: &HashMap<u64, HashMap<String, CellRecord>>,
+    workers: &HashMap<u64, Worker>,
     remotes: &HashMap<u64, RemoteWorker>,
     censuses: &HashMap<u64, HashMap<String, u64>>,
     bus: &BusHandle,
@@ -5510,6 +5519,9 @@ async fn handle_mandala_status(
             "state": m.state,
             "invariant_hash": m.invariant.hash,
             "objective": m.invariant.objective,
+            "done_when": m.invariant.done_when,
+            "verify": m.invariant.verify,
+            "created_epoch": m.created_epoch,
             "open_cells": mandala::open_cells(&tree),
             "cells_budget": m.budget.cells,
             "cells": addrs.iter().map(|a| {
@@ -5517,10 +5529,29 @@ async fn handle_mandala_status(
                 let mut cell = serde_json::json!({
                     "addr": c.addr.0, "form": c.form.name(),
                     "state": c.state, "worker": c.worker,
+                    "task": c.task,
+                    "created_epoch": c.created_epoch,
                     "depth_left": c.budget.depth, "steps_left": c.budget.steps,
                     "evidence": c.evidence,
                     "reparented_to": c.reparented_to.as_ref().map(|r| r.0.clone()),
                 });
+                if let Some(wid) = c.worker {
+                    if let Some(wk) = workers.get(&wid) {
+                        cell["session"] = serde_json::json!(wk.session.to_string());
+                        cell["batch"] = serde_json::json!(wk.batch);
+                        cell["worker_state"] = serde_json::json!(wk.state);
+                        cell["step"] = serde_json::json!(wk.step);
+                        cell["barrier_held"] = serde_json::json!(wk.barrier_held);
+                        if let Some(sum) = &wk.summary {
+                            cell["summary"] = serde_json::json!(sum);
+                        }
+                        if !wk.artifacts.is_empty() {
+                            cell["artifacts"] = serde_json::json!(wk.artifacts);
+                        }
+                    } else if let Some(rw) = remotes.get(&wid) {
+                        cell["batch"] = serde_json::json!(rw.batch);
+                    }
+                }
                 if let Some(t) = c.barrier_timeout_s {
                     cell["barrier_timeout_s"] = serde_json::json!(t);
                     cell["barrier_opened"] = serde_json::json!(c.barrier_opened);
@@ -5529,6 +5560,7 @@ async fn handle_mandala_status(
                     cell["measure"] = serde_json::json!(m);
                     let tail: Vec<u64> = c.measure_history.iter().rev().take(6).rev().copied().collect();
                     cell["measure_history"] = serde_json::json!(tail);
+                    cell["k_stall"] = serde_json::json!(is_k_stalled(&c.measure_history));
                 }
                 if c.voucher { cell["voucher"] = serde_json::json!(true); }
                 if let Some(n) = &c.node {

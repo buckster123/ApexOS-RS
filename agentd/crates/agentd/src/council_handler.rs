@@ -340,7 +340,15 @@ fn council_log_line(cid: &str, ev: &Event) -> Option<String> {
             agents,
         } if council_id == cid => serde_json::json!({
             "type": "start", "id": council_id, "topic": topic,
-            "agents": agents.iter().map(|a| &a.id).collect::<Vec<_>>(), "ts": ts
+            "agents": agents.iter().map(|a| &a.id).collect::<Vec<_>>(),
+            "agent_defs": agents,
+            "ts": ts
+        }),
+        Event::CouncilButtIn {
+            council_id,
+            message,
+        } if council_id == cid => serde_json::json!({
+            "type": "butt_in", "message": message, "ts": ts
         }),
         Event::CouncilRoundStart { council_id, round } if council_id == cid => {
             serde_json::json!({ "type": "round_start", "round": round, "ts": ts })

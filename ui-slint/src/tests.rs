@@ -1754,3 +1754,153 @@ mod u5_vt_grid_and_telemetry_tests {
         assert!(topo.contains("6 4-simplices") && topo.contains("1 cavities"));
     }
 }
+
+#[cfg(test)]
+mod u6_fabrica_council_and_apexnet_tests {
+    use crate::{
+        build_fabrica_inspector_cells, format_apexnet_connectivity, format_council_agent_meta,
+        format_courier_telemetry, format_evidence_drawer, parse_council_detail_rounds,
+    };
+
+    #[test]
+    fn fabrica_inspector_surfaces_k_stall_barrier_timer_orbit_council_and_64bit_sessions_ub17() {
+        let worker_sid: u64 = (1u64 << 62) + 42;
+        let doc = serde_json::json!({
+            "slots_used": 2,
+            "slots_cap": 4,
+            "workers": [
+                {
+                    "worker_id": 11,
+                    "batch": 3,
+                    "session": worker_sid.to_string(),
+                    "state": "parked",
+                    "task": "audit mesh replay",
+                    "step": 2
+                },
+                {
+                    "worker_id": 99,
+                    "batch": 8,
+                    "session": ((1u64 << 62) + 99).to_string(),
+                    "state": "running",
+                    "task": "standalone fanout row",
+                    "step": 1
+                }
+            ],
+            "mandalas": [{
+                "mandala": 7,
+                "lattice": "quad",
+                "state": "open",
+                "objective": "harden ApexNET",
+                "verify": "cargo test --locked",
+                "open_cells": 1,
+                "cells_budget": 16,
+                "epoch": 2,
+                "orbits": 1,
+                "orbit_council": "mnd7e2",
+                "orbit_synthesis": "revive 0.1 and narrow scope",
+                "cells": [
+                    {
+                        "addr": "0.1",
+                        "form": "forge",
+                        "state": "open",
+                        "worker": 11,
+                        "created_epoch": 1000,
+                        "barrier_timeout_s": 600,
+                        "barrier_opened": false,
+                        "measure": "cargo test 2>&1 | grep -c FAILED",
+                        "measure_history": [5, 5, 6]
+                    }
+                ]
+            }]
+        });
+
+        let (summary, slots, cells) = build_fabrica_inspector_cells(&doc, 1120);
+        assert!(summary.contains("1 mandala(s)") && summary.contains("2 worker(s)"));
+        assert_eq!(slots, "SLOTS 2/4");
+        let orbit_row = cells
+            .iter()
+            .find(|c| c.orbit_council == "mnd7e2")
+            .expect("orbit deep-link row");
+        assert!(orbit_row.headline.contains("revive 0.1"));
+
+        let forge_cell = cells
+            .iter()
+            .find(|c| c.worker_id == 11)
+            .expect("mandala cell w11");
+        assert!(forge_cell.k_stall, "5 -> 5 -> 6 must flag K-stall");
+        assert_eq!(forge_cell.session_id, worker_sid.to_string());
+        assert!(forge_cell.badges.contains("barrier 8m0s"));
+        assert!(forge_cell.badges.contains("m 5→5→6"));
+
+        // Standalone non-mandala workers are surfaced too!
+        assert!(cells.iter().any(|c| c.worker_id == 99));
+
+        let ev = format_evidence_drawer(&serde_json::json!({
+            "evidence": {
+                "state": "done",
+                "task": "audit mesh replay",
+                "summary": "ReplayTable 16-slot persistence verified",
+                "artifacts": ["docs/apexnet.md"],
+                "episode": "ep_123"
+            }
+        }));
+        assert!(ev.contains("ReplayTable 16-slot") && ev.contains("docs/apexnet.md"));
+    }
+
+    #[test]
+    fn council_detail_parser_splits_prior_round_accordions_from_active_round() {
+        assert_eq!(
+            format_council_agent_meta(Some("gemini"), Some("models/gemini-2.5-pro")),
+            "gemini · gemini-2.5-pro"
+        );
+        let evs = vec![
+            serde_json::json!({"type": "round_start", "round": 1}),
+            serde_json::json!({"type": "agent_done", "round": 1, "agent": "AZOTH", "text": "R1 azoth"}),
+            serde_json::json!({"type": "round_done", "round": 1, "convergence": 0.52, "agreements": ["keep framing frozen"]}),
+            serde_json::json!({"type": "round_start", "round": 2}),
+            serde_json::json!({"type": "agent_done", "round": 2, "agent": "AZOTH", "text": "R2 azoth final"}),
+            serde_json::json!({"type": "round_done", "round": 2, "convergence": 0.91, "agreements": ["ship U6"]}),
+        ];
+        let (prior, conv, agr, latest) = parse_council_detail_rounds(&evs);
+        assert_eq!(prior.len(), 1);
+        assert_eq!(prior[0].0, 1);
+        assert_eq!(prior[0].1, 52);
+        assert!(prior[0].3.contains("[AZOTH]: R1 azoth"));
+        assert!((conv - 0.91).abs() < 0.01);
+        assert_eq!(agr, "ship U6");
+        assert_eq!(latest.get("AZOTH").unwrap(), "R2 azoth final");
+    }
+
+    #[test]
+    fn apexnet_and_courier_formatters_surface_tier_brainstem_and_sticks_ub18() {
+        let conn = serde_json::json!({
+            "state": "minimal",
+            "transports": [
+                { "id": "wifi_lan", "health": "down" },
+                { "id": "ble_gossip", "health": "up" }
+            ],
+            "mesh_link": {
+                "connected_bridges": 1,
+                "rx_frames": 84,
+                "tx_frames": 19,
+                "brainstem": { "node_id": 3, "neighbors": 2, "outbox_queued": 1 }
+            }
+        });
+        let (tier, tr, up, head, det) = format_apexnet_connectivity(&conn);
+        assert_eq!(tier, "minimal");
+        assert!(tr.contains("ble_gossip: up"));
+        assert!(up);
+        assert!(head.contains("radio #3"));
+        assert!(det.contains("2 air neighbor(s)") && det.contains("rx 84"));
+
+        let cour = serde_json::json!({
+            "psk_present": true,
+            "outbox_pending": 2,
+            "delivered_count": 5,
+            "mounted_sticks": ["/var/lib/agentd/workspace/media/APEX-01"]
+        });
+        let (chead, cdet) = format_courier_telemetry(&cour);
+        assert!(chead.contains("2 queued") && chead.contains("1 stick(s)"));
+        assert!(cdet.contains("ready") && cdet.contains("5 delivered"));
+    }
+}

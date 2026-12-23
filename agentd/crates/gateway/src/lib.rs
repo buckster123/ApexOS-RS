@@ -753,6 +753,12 @@ pub fn router(state: GatewayState) -> Router {
         )
         .route("/api/council/{id}", get(council_detail_handler))
         .route("/api/council/{id}/butt-in", post(council_butt_in_handler))
+        .route("/api/fabrica", get(fabrica_snapshot_handler))
+        .route("/api/fabrica/evidence/{id}", get(fabrica_evidence_handler))
+        .route("/api/fabrica/action", post(fabrica_action_handler))
+        .route("/api/schedules", get(schedules_list_handler))
+        .route("/api/schedules/cancel", post(schedules_cancel_handler))
+        .route("/api/approvals/decide", post(approvals_decide_handler))
         .route("/api/sensors/config", post(sensor_config_post_handler))
         .route("/api/voice", post(set_voice_handler))
         .route("/api/mesh/peers", post(mesh_peers_post_handler))
@@ -4129,6 +4135,12 @@ async fn events_recent_handler(
 
     let mut events: Vec<serde_json::Value> = Vec::new();
     for path in &date_files {
+        let file_date = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("events-"))
+            .unwrap_or("")
+            .to_string();
         let Ok(text) = tokio::fs::read_to_string(path).await else {
             continue;
         };
@@ -4137,7 +4149,7 @@ async fn events_recent_handler(
             if line.is_empty() {
                 continue;
             }
-            let Ok(val) = serde_json::from_str::<serde_json::Value>(line) else {
+            let Ok(mut val) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;
             };
             let ev_type = val["type"].as_str().unwrap_or("");
@@ -4147,6 +4159,11 @@ async fn events_recent_handler(
             if let Some(ref filter) = type_filter {
                 if !filter.contains(ev_type) {
                     continue;
+                }
+            }
+            if !file_date.is_empty() && val.get("_date").is_none() {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("_date".into(), serde_json::json!(file_date));
                 }
             }
             events.push(val);
@@ -5929,21 +5946,157 @@ async fn council_start_handler(
     Json(serde_json::json!({"council_id": id})).into_response()
 }
 
-/// GET /api/council — list all council sessions (running + complete).
-async fn council_list_handler(State(state): State<GatewayState>) -> impl IntoResponse {
-    let sessions = state.council_sessions.lock().await;
-    Json(sessions.clone()).into_response()
+/// Validate council ID strictly against `^[A-Za-z0-9_-]{1,64}$` (`C-02`).
+fn is_valid_council_id_gw(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
 }
 
-/// GET /api/council/:id — detail for a single council session.
+/// Parse `<events_dir>/council/<id>.jsonl` into `(Option<CouncilRecord>, Vec<Value>)`.
+fn load_council_log_file(
+    council_dir: &std::path::Path,
+    id: &str,
+) -> Option<(CouncilRecord, Vec<serde_json::Value>)> {
+    if !is_valid_council_id_gw(id) {
+        return None;
+    }
+    let path = council_dir.join(format!("{id}.jsonl"));
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut topic = String::new();
+    let mut agents: Vec<apexos_core::CouncilAgentDef> = Vec::new();
+    let mut status = "running".to_string();
+    let mut rounds: u32 = 0;
+    let mut synthesis = String::new();
+    let mut events = Vec::new();
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        match v["type"].as_str().unwrap_or("") {
+            "start" => {
+                topic = v["topic"].as_str().unwrap_or("").to_string();
+                if let Some(defs) = v.get("agent_defs").and_then(|d| {
+                    serde_json::from_value::<Vec<apexos_core::CouncilAgentDef>>(d.clone()).ok()
+                }) {
+                    agents = defs;
+                } else if let Some(ids) = v["agents"].as_array() {
+                    agents = ids
+                        .iter()
+                        .filter_map(|x| x.as_str())
+                        .map(|aid| apexos_core::CouncilAgentDef {
+                            id: aid.to_string(),
+                            persona: String::new(),
+                            backend: None,
+                            model: None,
+                            color: None,
+                        })
+                        .collect();
+                }
+            }
+            "round_start" | "round_done" => {
+                if let Some(r) = v["round"].as_u64() {
+                    rounds = rounds.max(r as u32);
+                }
+            }
+            "complete" => {
+                status = v["reason"].as_str().unwrap_or("complete").to_string();
+                if let Some(r) = v["rounds"].as_u64() {
+                    rounds = r as u32;
+                }
+                synthesis = v["synthesis"].as_str().unwrap_or("").to_string();
+            }
+            _ => {}
+        }
+        events.push(v);
+    }
+    if events.is_empty() {
+        return None;
+    }
+    Some((
+        CouncilRecord {
+            id: id.to_string(),
+            topic,
+            agents,
+            status,
+            rounds,
+            synthesis,
+        },
+        events,
+    ))
+}
+
+/// GET /api/council — list all council sessions (live RAM + persisted `<events_dir>/council/*.jsonl`).
+async fn council_list_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let mut out = state.council_sessions.lock().await.clone();
+    let council_dir = state.events_dir.join("council");
+    if let Ok(entries) = std::fs::read_dir(&council_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if out.iter().any(|r| r.id == stem) {
+                continue;
+            }
+            if let Some((mut rec, _)) = load_council_log_file(&council_dir, stem) {
+                // Historical file from a prior daemon boot cannot still be running.
+                if rec.status == "running" {
+                    rec.status = "stopped".into();
+                }
+                out.push(rec);
+            }
+        }
+    }
+    Json(out).into_response()
+}
+
+/// GET /api/council/:id — detail + multi-round JSONL event transcript for a single council session.
 async fn council_detail_handler(
     State(state): State<GatewayState>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {
-    let sessions = state.council_sessions.lock().await;
-    match sessions.iter().find(|r| r.id == id) {
-        Some(r) => Json(r.clone()).into_response(),
-        None => (
+    if !is_valid_council_id_gw(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error": "invalid council id"})),
+        )
+            .into_response();
+    }
+    let council_dir = state.events_dir.join("council");
+    let disk = load_council_log_file(&council_dir, &id);
+    let ram = {
+        let sessions = state.council_sessions.lock().await;
+        sessions.iter().find(|r| r.id == id).cloned()
+    };
+    match (ram, disk) {
+        (Some(r), Some((_, events))) => {
+            let mut v = serde_json::to_value(&r).unwrap_or_default();
+            v["events"] = serde_json::json!(events);
+            Json(v).into_response()
+        }
+        (Some(r), None) => {
+            let mut v = serde_json::to_value(&r).unwrap_or_default();
+            v["events"] = serde_json::json!([]);
+            Json(v).into_response()
+        }
+        (None, Some((mut r, events))) => {
+            if r.status == "running" {
+                r.status = "stopped".into();
+            }
+            let mut v = serde_json::to_value(&r).unwrap_or_default();
+            v["events"] = serde_json::json!(events);
+            Json(v).into_response()
+        }
+        (None, None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "council not found"})),
         )
@@ -11282,5 +11435,583 @@ Buffers:          500000 kB
         assert_eq!(s["l5"]["btsp_memories"], 9);
         assert_eq!(s["topology"]["four_simplices"], 5);
         assert_eq!(s["topology"]["unconed_cavities"], 3);
+    }
+}
+
+// ── U6: Fabrica, Mandala, Schedules & Cross-Session Approval Control Plane (`UB-17`) ──
+
+const OPERATOR_REST_SESSION: SessionId = SessionId((1u64 << 62) - 1);
+static OPERATOR_CALL_SEQ: AtomicU64 = AtomicU64::new(1u64 << 60);
+
+async fn call_operator_driver(
+    state: &GatewayState,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<apexos_core::ToolOutput, String> {
+    let Some(sv_tx) = state.supervisor_tx.get().cloned() else {
+        return Err("supervisor not attached".into());
+    };
+    let call_id = ActionId(OPERATOR_CALL_SEQ.fetch_add(1, Ordering::Relaxed));
+    let mut rx = state.bcast.subscribe();
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    sv_tx
+        .send(apexos_plugins::SupervisorCmd::OperatorDriverCall {
+            session: OPERATOR_REST_SESSION,
+            call_id,
+            tool: tool.to_string(),
+            args,
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| "supervisor channel closed".to_string())?;
+    reply_rx
+        .await
+        .map_err(|_| "supervisor dropped reply".to_string())??;
+
+    let wait = async move {
+        loop {
+            match rx.recv().await {
+                Ok(Event::ToolResult {
+                    session,
+                    call,
+                    output,
+                }) if session == OPERATOR_REST_SESSION && call == call_id => {
+                    return Ok(output);
+                }
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Err("event bus closed".to_string())
+                }
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .map_err(|_| format!("driver '{tool}' timed out"))?
+}
+
+fn read_json_file_or(path: &std::path::Path, fallback: serde_json::Value) -> serde_json::Value {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(fallback)
+}
+
+/// On-disk fallback for `GET /api/fabrica` when `supervisor_tx` is unattached (tests / cold boot).
+fn load_fabrica_from_disk(events_dir: &std::path::Path) -> serde_json::Value {
+    let goals = read_json_file_or(&events_dir.join("goals.json"), serde_json::json!([]));
+    let txn = read_json_file_or(&events_dir.join("worker_txn.json"), serde_json::Value::Null);
+    let mut workers_arr = if let Some(arr) = txn.get("workers").and_then(|w| w.as_array()) {
+        arr.clone()
+    } else {
+        read_json_file_or(&events_dir.join("workers.json"), serde_json::json!([]))
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    };
+    for w in &mut workers_arr {
+        if let Some(sid) = w.get("session").and_then(|s| s.as_u64()) {
+            w["session"] = serde_json::json!(sid.to_string());
+        }
+        if let Some(wid) = w.get("id").and_then(|i| i.as_u64()) {
+            w["worker_id"] = serde_json::json!(wid);
+            let ev_path = events_dir.join("agents").join(format!("{wid}.json"));
+            if ev_path.is_file() {
+                w["evidence"] = serde_json::json!(ev_path.to_string_lossy());
+            }
+        }
+    }
+    if let Some(remotes) = read_json_file_or(
+        &events_dir.join("remote_workers.json"),
+        serde_json::json!([]),
+    )
+    .as_array()
+    {
+        for r in remotes {
+            workers_arr.push(r.clone());
+        }
+    }
+
+    let mandalas_raw = read_json_file_or(&events_dir.join("mandalas.json"), serde_json::json!([]));
+    let mut mandalas_out = Vec::new();
+    if let Some(m_arr) = mandalas_raw.as_array() {
+        for m in m_arr {
+            let mid = m["id"]
+                .as_u64()
+                .or_else(|| m["mandala"].as_u64())
+                .unwrap_or(0);
+            let tree_dir = events_dir.join("worktrees").join(mid.to_string());
+            let mut cells = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&tree_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.extension().and_then(|e| e.to_str()) == Some("json") {
+                        if let Ok(txt) = std::fs::read_to_string(&p) {
+                            if let Ok(mut c) = serde_json::from_str::<serde_json::Value>(&txt) {
+                                if let Some(addr_s) =
+                                    c.get("addr").and_then(|a| a.as_str()).map(str::to_string)
+                                {
+                                    c["addr"] = serde_json::json!(addr_s);
+                                }
+                                cells.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+            cells.sort_by(|a, b| {
+                a["addr"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["addr"].as_str().unwrap_or(""))
+            });
+            mandalas_out.push(serde_json::json!({
+                "mandala": mid,
+                "conductor": m["conductor"],
+                "lattice": m["lattice"],
+                "state": m["state"].as_str().unwrap_or("open"),
+                "objective": m["invariant"]["objective"].as_str().unwrap_or(""),
+                "done_when": m["invariant"]["done_when"].as_str().unwrap_or(""),
+                "verify": m["invariant"]["verify"].as_str().unwrap_or(""),
+                "open_cells": cells.iter().filter(|c| !matches!(c["state"].as_str(), Some("done" | "failed" | "cancelled"))).count(),
+                "cells_budget": m["budget"]["cells"].as_u64().unwrap_or(64),
+                "epoch": m["epoch"].as_u64().unwrap_or(0),
+                "orbits": m["orbits"].as_u64().unwrap_or(0),
+                "orbit_council": m["orbit_council"],
+                "orbit_synthesis": m["orbit_synthesis"],
+                "census": m["last_census"],
+                "cells": cells,
+            }));
+        }
+    }
+
+    serde_json::json!({
+        "ok": true,
+        "goals": goals,
+        "workers": workers_arr,
+        "mandalas": mandalas_out,
+    })
+}
+
+/// GET /api/fabrica (`admin_gated`, `UB-17`) — hydrate Goals, Fabrica Workers,
+/// and full Mandala trees (even from root Session 0 or freshly opened UI clients).
+async fn fabrica_snapshot_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    if state.supervisor_tx.get().is_none() {
+        return Json(load_fabrica_from_disk(&state.events_dir));
+    }
+    let (goals_res, workers_res, mandalas_res) = tokio::join!(
+        call_operator_driver(&state, "list_goals", serde_json::json!({})),
+        call_operator_driver(&state, "list_workers", serde_json::json!({})),
+        call_operator_driver(&state, "mandala_status", serde_json::json!({})),
+    );
+
+    let goals = goals_res
+        .ok()
+        .filter(|o| o.ok)
+        .and_then(|o| o.content.get("goals").cloned().or(Some(o.content)))
+        .unwrap_or_else(|| {
+            read_json_file_or(&state.events_dir.join("goals.json"), serde_json::json!([]))
+        });
+
+    let workers_doc = workers_res
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| o.content)
+        .unwrap_or_else(|| serde_json::json!({}));
+    let mut workers_list = workers_doc
+        .get("workers")
+        .and_then(|w| w.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for w in &mut workers_list {
+        if let Some(sid) = w.get("session").and_then(|s| s.as_u64()) {
+            w["session"] = serde_json::json!(sid.to_string());
+        }
+    }
+
+    let mandalas = mandalas_res
+        .ok()
+        .filter(|o| o.ok)
+        .and_then(|o| o.content.get("mandalas").cloned())
+        .unwrap_or_else(|| serde_json::json!([]));
+
+    Json(serde_json::json!({
+        "ok": true,
+        "goals": goals,
+        "workers": workers_list,
+        "slots_used": workers_doc.get("slots_used").and_then(|v| v.as_u64()).unwrap_or(0),
+        "slots_cap": workers_doc.get("cap").and_then(|v| v.as_u64()).unwrap_or(0),
+        "mandalas": mandalas,
+    }))
+}
+
+/// GET /api/fabrica/evidence/:id (`admin_gated`, `UB-17`) — read `<events_dir>/agents/<id>.json`.
+async fn fabrica_evidence_handler(
+    State(state): State<GatewayState>,
+    Path(wid): Path<u64>,
+) -> impl IntoResponse {
+    let path = state.events_dir.join("agents").join(format!("{wid}.json"));
+    match tokio::fs::read_to_string(&path).await {
+        Ok(txt) => match serde_json::from_str::<serde_json::Value>(&txt) {
+            Ok(doc) => (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "worker_id": wid, "evidence": doc })),
+            )
+                .into_response(),
+            Err(e) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": format!("corrupt evidence: {e}") })),
+            )
+                .into_response(),
+        },
+        Err(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": "no terminal evidence recorded yet for this worker" })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/fabrica/action (`admin_gated`, `UB-17`) — interactive emergency
+/// controls for Mandalas, Fabrica Workers, and Autonomous Goals:
+/// - `nudge`: `{ "action": "nudge", "session": "<u64>", "message": "..." }`
+/// - `worker_cancel`: `{ "action": "worker_cancel", "worker": 42 }`
+/// - `batch_cancel`: `{ "action": "batch_cancel", "batch": 7 }`
+/// - `mandala_close`: `{ "action": "mandala_close", "mandala": 5 }`
+/// - `goal_cancel`: `{ "action": "goal_cancel", "goal_id": 3 }`
+/// - `goal_resume`: `{ "action": "goal_resume", "goal_id": 3 }`
+async fn fabrica_action_handler(
+    State(state): State<GatewayState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let action = body["action"].as_str().unwrap_or("");
+    match action {
+        "nudge" => {
+            let sid: Option<u64> = body["session"]
+                .as_u64()
+                .or_else(|| body["session"].as_str().and_then(|s| s.trim().parse().ok()));
+            let Some(sid) = sid else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "valid 64-bit session required" })),
+                )
+                    .into_response();
+            };
+            if apexos_core::is_spawn_session(sid) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "cannot nudge ephemeral spawn sessions" })),
+                )
+                    .into_response();
+            }
+            let msg = body["message"].as_str().unwrap_or("").trim();
+            if msg.is_empty() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "message required" })),
+                )
+                    .into_response();
+            }
+            state
+                .bus
+                .emit(Event::UserPrompt {
+                    session: SessionId(sid),
+                    text: format!("[operator steer]: {msg}"),
+                    images: vec![],
+                })
+                .await;
+            Json(serde_json::json!({ "ok": true, "session": sid.to_string() })).into_response()
+        }
+        "worker_cancel" => {
+            let Some(wid) = body["worker"].as_u64() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "worker id required" })),
+                )
+                    .into_response();
+            };
+            match call_operator_driver(&state, "worker_cancel", serde_json::json!({ "worker": wid })).await {
+                Ok(out) => Json(serde_json::json!({ "ok": out.ok, "result": out.content, "error": (!out.ok).then(|| out.content.as_str().unwrap_or("cancel refused").to_string()) })).into_response(),
+                Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+            }
+        }
+        "batch_cancel" => {
+            let Some(bid) = body["batch"].as_u64() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "batch id required" })),
+                )
+                    .into_response();
+            };
+            match call_operator_driver(&state, "worker_cancel", serde_json::json!({ "batch": bid })).await {
+                Ok(out) => Json(serde_json::json!({ "ok": out.ok, "result": out.content, "error": (!out.ok).then(|| out.content.as_str().unwrap_or("batch cancel refused").to_string()) })).into_response(),
+                Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+            }
+        }
+        "mandala_close" => {
+            let Some(mid) = body["mandala"].as_u64() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "mandala id required" })),
+                )
+                    .into_response();
+            };
+            match call_operator_driver(&state, "mandala_close", serde_json::json!({ "mandala": mid })).await {
+                Ok(out) => Json(serde_json::json!({ "ok": out.ok, "result": out.content, "error": (!out.ok).then(|| out.content.as_str().unwrap_or("close refused").to_string()) })).into_response(),
+                Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+            }
+        }
+        "goal_cancel" => {
+            let Some(gid) = body["goal_id"].as_u64() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "goal_id required" })),
+                )
+                    .into_response();
+            };
+            match call_operator_driver(&state, "goal_cancel", serde_json::json!({ "goal_id": gid })).await {
+                Ok(out) => Json(serde_json::json!({ "ok": out.ok, "result": out.content, "error": (!out.ok).then(|| out.content.as_str().unwrap_or("goal cancel refused").to_string()) })).into_response(),
+                Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+            }
+        }
+        "goal_resume" => {
+            let Some(gid) = body["goal_id"].as_u64() else {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "ok": false, "error": "goal_id required" })),
+                )
+                    .into_response();
+            };
+            match call_operator_driver(&state, "goal_resume", serde_json::json!({ "goal_id": gid })).await {
+                Ok(out) => Json(serde_json::json!({ "ok": out.ok, "result": out.content, "error": (!out.ok).then(|| out.content.as_str().unwrap_or("goal resume refused").to_string()) })).into_response(),
+                Err(e) => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+            }
+        }
+        other => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": format!("unknown fabrica action '{other}'") })),
+        )
+            .into_response(),
+    }
+}
+
+/// On-disk fallback for `GET /api/schedules` (`<events_dir>/schedules.jsonl`).
+fn load_schedules_from_disk(
+    events_dir: &std::path::Path,
+) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let mut crons = Vec::new();
+    let mut wakeups = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(events_dir.join("schedules.jsonl")) {
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(line) {
+                if let Some(sid) = v.get("session_id").and_then(|s| s.as_u64()) {
+                    v["session_id"] = serde_json::json!(sid.to_string());
+                }
+                if v["wakeup"].as_bool() == Some(true)
+                    || v.get("at").and_then(|a| a.as_u64()).is_some()
+                {
+                    wakeups.push(v);
+                } else {
+                    crons.push(v);
+                }
+            }
+        }
+    }
+    (crons, wakeups)
+}
+
+/// GET /api/schedules (`admin_gated`, `UB-17`) — list recurring cron tasks and self-scheduled wakeups.
+async fn schedules_list_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    if state.supervisor_tx.get().is_none() {
+        let (crons, wakeups) = load_schedules_from_disk(&state.events_dir);
+        return Json(serde_json::json!({
+            "ok": true,
+            "schedules": crons,
+            "wakeups": wakeups,
+        }));
+    }
+    let (sched_res, wake_res) = tokio::join!(
+        call_operator_driver(&state, "list_schedules", serde_json::json!({})),
+        call_operator_driver(&state, "list_wakeups", serde_json::json!({})),
+    );
+    let (disk_crons, disk_wakes) = load_schedules_from_disk(&state.events_dir);
+    let schedules = sched_res
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| o.content)
+        .unwrap_or_else(|| serde_json::json!(disk_crons));
+    let wakeups = wake_res
+        .ok()
+        .filter(|o| o.ok)
+        .map(|o| o.content.get("pending").cloned().unwrap_or(o.content))
+        .unwrap_or_else(|| serde_json::json!(disk_wakes));
+    Json(serde_json::json!({
+        "ok": true,
+        "schedules": schedules,
+        "wakeups": wakeups,
+    }))
+}
+
+/// POST /api/schedules/cancel (`admin_gated`, `UB-17`) — cancel a cron schedule or pending wakeup.
+async fn schedules_cancel_handler(
+    State(state): State<GatewayState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let Some(id) = body["id"].as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "id required" })),
+        )
+            .into_response();
+    };
+    let is_wakeup = body["wakeup"].as_bool().unwrap_or(false);
+    let (tool, args) = if is_wakeup {
+        ("cancel_wakeup", serde_json::json!({ "wakeup_id": id }))
+    } else {
+        ("cancel_schedule", serde_json::json!({ "schedule_id": id }))
+    };
+    match call_operator_driver(&state, tool, args).await {
+        Ok(out) => Json(serde_json::json!({
+            "ok": out.ok,
+            "result": out.content,
+            "error": (!out.ok).then(|| out.content.as_str().unwrap_or("cancel refused").to_string()),
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/approvals/decide (`admin_gated`, `U6`) — approve or decline a pending
+/// tool approval on ANY session (e.g. a background goal or Fabrica worker card on
+/// the Work Board, where the WS client's bound socket session is Session 0).
+async fn approvals_decide_handler(
+    State(state): State<GatewayState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let parse_u64 = |v: &serde_json::Value| -> Option<u64> {
+        v.as_u64()
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+    };
+    let Some(session) = parse_u64(&body["session"]) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "valid session required" })),
+        )
+            .into_response();
+    };
+    let Some(call_id) = parse_u64(&body["call_id"]) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "valid call_id required" })),
+        )
+            .into_response();
+    };
+    let Some(nonce) = parse_u64(&body["nonce"]).filter(|&n| n != 0) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "non-zero 53-bit nonce required" })),
+        )
+            .into_response();
+    };
+    let approved = body["approved"].as_bool().unwrap_or(false);
+    state
+        .bus
+        .emit(Event::UserApproval {
+            session: SessionId(session),
+            action: ActionId(call_id),
+            granted: approved,
+            nonce,
+        })
+        .await;
+    Json(serde_json::json!({
+        "ok": true,
+        "session": session.to_string(),
+        "call_id": call_id.to_string(),
+        "approved": approved,
+    }))
+    .into_response()
+}
+
+#[cfg(test)]
+mod u6_fabrica_schedules_council_tests {
+    use super::*;
+
+    fn mk_scratch_dir(tag: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("apexos-gw-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn council_log_loader_rejects_traversal_and_hydrates_rounds() {
+        let dir = mk_scratch_dir("council");
+        assert!(!is_valid_council_id_gw("../etc/passwd"));
+        assert!(load_council_log_file(&dir, "../bad").is_none());
+
+        let log = "\
+{\"type\":\"start\",\"id\":\"mnd5e2\",\"topic\":\"Orbit 1 synthesis\",\"agents\":[\"AZOTH\",\"VAJRA\"],\"ts\":100}
+{\"type\":\"round_start\",\"round\":1,\"ts\":101}
+{\"type\":\"agent_done\",\"round\":1,\"agent\":\"AZOTH\",\"text\":\"Steer cell 0.1\",\"ts\":102}
+{\"type\":\"round_done\",\"round\":1,\"convergence\":0.88,\"agreements\":[\"steer 0.1\"],\"ts\":103}
+{\"type\":\"complete\",\"rounds\":1,\"reason\":\"consensus\",\"synthesis\":\"Steer 0.1, keep 0.2\",\"ts\":104}
+";
+        std::fs::write(dir.join("mnd5e2.jsonl"), log).unwrap();
+        let (rec, evs) = load_council_log_file(&dir, "mnd5e2").expect("loaded");
+        assert_eq!(rec.id, "mnd5e2");
+        assert_eq!(rec.topic, "Orbit 1 synthesis");
+        assert_eq!(rec.agents.len(), 2);
+        assert_eq!(rec.rounds, 1);
+        assert_eq!(rec.status, "consensus");
+        assert!(rec.synthesis.contains("Steer 0.1"));
+        assert_eq!(evs.len(), 5);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn disk_fabrica_and_schedules_fallbacks_preserve_64bit_worker_sessions() {
+        let dir = mk_scratch_dir("fabrica");
+        let w_sid: u64 = (1u64 << 62) + 17;
+        std::fs::write(
+            dir.join("workers.json"),
+            serde_json::to_string(&serde_json::json!([{
+                "id": 9,
+                "batch": 2,
+                "parent": 0,
+                "session": w_sid,
+                "task": "audit mesh framing",
+                "state": "parked",
+                "step": 2
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("schedules.jsonl"),
+            "{\"id\":\"sched_1\",\"cron\":\"0 0 8 * * *\",\"prompt\":\"morning check\",\"session_id\":null,\"created_at\":10,\"last_run\":null,\"at\":null,\"wakeup\":false}\n\
+             {\"id\":\"wake_1\",\"cron\":\"\",\"prompt\":\"resume ring\",\"session_id\":12,\"created_at\":10,\"last_run\":null,\"at\":999,\"wakeup\":true}\n",
+        )
+        .unwrap();
+
+        let fab = load_fabrica_from_disk(&dir);
+        assert_eq!(fab["ok"], true);
+        assert_eq!(fab["workers"][0]["session"], w_sid.to_string());
+        let (crons, wakes) = load_schedules_from_disk(&dir);
+        assert_eq!(crons.len(), 1);
+        assert_eq!(wakes.len(), 1);
+        assert_eq!(wakes[0]["session_id"], "12");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

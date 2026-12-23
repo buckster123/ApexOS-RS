@@ -727,7 +727,16 @@ pub(crate) fn wire_window_manager(
                     // Fresh window → default filter (ALL / 24h), matching the
                     // EventLogView's reset state.
                     AppKind::EventLog => ui.invoke_refresh_events("".into(), 24),
-                    AppKind::Mesh => ui.invoke_refresh_mesh(),
+                    AppKind::Mesh => {
+                        ui.invoke_refresh_mesh();
+                        ui.global::<MeshBridge>().invoke_refresh_apexnet();
+                    }
+                    AppKind::Mandala | AppKind::Board => {
+                        ui.global::<FabricaBridge>().invoke_refresh();
+                    }
+                    AppKind::Council => {
+                        ui.global::<CouncilBridge>().invoke_refresh();
+                    }
                     AppKind::Inference => ui.invoke_refresh_inference(),
                     AppKind::AudioEditor => ui.invoke_refresh_audio(),
                     AppKind::Sonus => ui.invoke_refresh_sonus(),

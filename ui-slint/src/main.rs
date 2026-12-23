@@ -348,6 +348,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     wire_chat(&ui, &messages, &shared);
     wire_occipital(&ui, &shared);
+    wire_fabrica(&ui, &shared);
+    wire_council(&ui, &shared);
     wire_imagine(&ui, &shared);
     wire_sessions(&ui, &shared);
     wire_identity(&ui, ut, &shared);

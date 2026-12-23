@@ -1,17 +1,17 @@
-// CouncilView (glowup G3d) — live view of a council deliberation. Rust owns the
-// state, driven by the agentd Council* events: council_started populates the
-// agents, council_agent_delta streams each agent's text, council_round_start
-// advances the round (and clears per-round text), council_round_done sets the
-// convergence, council_complete writes the synthesis + final status.
-//
-// Auto-scroll: Rust bumps `scroll-tick` on each delta (same pattern as chat).
+// CouncilView (`⚖`, `U6`) — Multi-round Council deliberation cockpit:
+// - Hydrates past & running councils from `GET /api/council` + `GET /api/council/{id}`
+// - Preserves completed rounds in collapsible accordion drawers with `agreements`
+// - Displays per-agent `backend · model` badges
+// - Human `butt-in` steering input bar (`POST /api/council/{id}/butt-in`).
 
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
-import { CouncilAgent } from "../types.slint";
+import { Personas } from "../personas.slint";
+import { CouncilAgent, CouncilBridge } from "../types.slint";
 
 component AgentCard inherits Rectangle {
     in property <string> persona;
+    in property <string> meta;
     in property <color>  accent;
     in property <string> text;
     in property <bool>   done;
@@ -29,7 +29,6 @@ component AgentCard inherits Rectangle {
             spacing: 8px;
             alignment: start;
 
-            // Accent dot
             Rectangle {
                 width: 10px;
                 height: 10px;
@@ -40,16 +39,33 @@ component AgentCard inherits Rectangle {
             Text {
                 text: root.persona;
                 color: Palette.text-bright;
-                font-size: 12px;
+                font-size: 12px * Personas.font-scale;
                 font-weight: 700;
                 letter-spacing: 0.4px;
                 vertical-alignment: center;
-                horizontal-stretch: 1;
             }
+            if root.meta != "": Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 18px;
+                width: mtxt.preferred-width + 12px;
+                border-radius: Palette.radius-sm;
+                background: Palette.surface-hi;
+                border-width: 1px;
+                border-color: Palette.border;
+                mtxt := Text {
+                    text: root.meta;
+                    color: Palette.text-dim;
+                    font-family: "monospace";
+                    font-size: 9px * Personas.font-scale;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
             Text {
                 text: root.done ? "✓ done" : "· deliberating";
                 color: root.done ? Palette.primary : Palette.text-dim;
-                font-size: 10px;
+                font-size: 10px * Personas.font-scale;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -58,13 +74,16 @@ component AgentCard inherits Rectangle {
         Text {
             text: root.text == "" ? "…" : root.text;
             color: Palette.text;
-            font-size: 12px;
+            font-size: 12px * Personas.font-scale;
             wrap: word-wrap;
         }
     }
 }
 
 export component CouncilView {
+    preferred-height: 0px;
+    min-height: 0px;
+
     in property <[CouncilAgent]> agents;
     in property <string> topic;
     in property <int>    round;
@@ -79,7 +98,7 @@ export component CouncilView {
     }
 
     VerticalLayout {
-        // ── Header ──────────────────────────────────────────────────────
+        // ── Header + Council Selector Strip ─────────────────────────────
         Rectangle {
             height: header.preferred-height + 16px;
             background: Palette.surface-hi;
@@ -95,14 +114,14 @@ export component CouncilView {
                 padding-right: 14px;
                 padding-top: 8px;
                 padding-bottom: 8px;
-                spacing: 4px;
+                spacing: 5px;
 
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
-                        text: "⚖ COUNCIL";
-                        color: Palette.secondary;
-                        font-size: 10px;
+                        text: "⚖ COUNCIL" + (CouncilBridge.active-id != "" ? " · " + CouncilBridge.active-id : "");
+                        color: Palette.primary;
+                        font-size: 10px * Personas.font-scale;
                         font-weight: 700;
                         letter-spacing: 1.6px;
                         vertical-alignment: center;
@@ -111,17 +130,63 @@ export component CouncilView {
                     Text {
                         text: root.active ? "Round " + root.round : root.status;
                         color: root.active ? Palette.primary : Palette.text-dim;
-                        font-size: 10px;
+                        font-size: 10px * Personas.font-scale;
                         font-weight: 700;
                         letter-spacing: 1px;
                         vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 68px;
+                        height: 22px;
+                        border-radius: Palette.radius-sm;
+                        background: rta.has-hover ? Palette.surface : Palette.bg;
+                        border-width: 1px;
+                        border-color: Palette.border;
+                        rta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { CouncilBridge.refresh(); }
+                        }
+                        Text {
+                            text: "⟳ HISTORY";
+                            color: Palette.text-bright;
+                            font-size: 9px * Personas.font-scale;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if CouncilBridge.history.length > 0: HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    for ch in CouncilBridge.history: Rectangle {
+                        height: 22px;
+                        width: chtxt.preferred-width + 14px;
+                        border-radius: Palette.radius-sm;
+                        background: ch.id == CouncilBridge.active-id ? Palette.primary-dim : Palette.bg;
+                        border-width: 1px;
+                        border-color: ch.id == CouncilBridge.active-id ? Palette.primary : Palette.border;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { CouncilBridge.select-council(ch.id); }
+                        }
+                        chtxt := Text {
+                            text: ch.label;
+                            color: ch.id == CouncilBridge.active-id ? Palette.primary : Palette.text;
+                            font-family: "monospace";
+                            font-size: 9px * Personas.font-scale;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
                 Text {
                     text: root.topic == "" ? "—" : root.topic;
                     color: Palette.text-bright;
-                    font-size: 13px;
+                    font-size: 13px * Personas.font-scale;
                     font-weight: 600;
                     wrap: word-wrap;
                 }
@@ -140,12 +205,17 @@ export component CouncilView {
                         animate width { duration: 300ms; }
                     }
                 }
+
+                if CouncilBridge.current-agreements != "": Text {
+                    text: "✓ Agreements: " + CouncilBridge.current-agreements;
+                    color: Palette.success;
+                    font-size: 10px * Personas.font-scale;
+                    wrap: word-wrap;
+                }
             }
         }
 
-        // ── Body ────────────────────────────────────────────────────────
-        // ScrollView (not Flickable): drag-able scrollbar — linuxkms has no
-        // scroll-wheel events on the kiosk.
+        // ── Body: Prior-Round Accordions + Live Agent Cards + Synthesis ──
         sv := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -157,15 +227,64 @@ export component CouncilView {
                 spacing: 8px;
                 alignment: start;
 
-                if !root.active && root.agents.length == 0: Text {
-                    text: "No council in session.\nWhen the agent convenes a council, the deliberation appears here.";
+                if !root.active && root.agents.length == 0 && CouncilBridge.rounds.length == 0: Text {
+                    text: "No council in session.\nWhen the agent convenes a council (or a Mandala orbit triggers one), the multi-round deliberation appears here.";
                     color: Palette.text-dim;
-                    font-size: 13px;
+                    font-size: 12px * Personas.font-scale;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                // Completed rounds accordion history (`U6`)
+                for rd[idx] in CouncilBridge.rounds: Rectangle {
+                    height: rd-col.preferred-height;
+                    border-radius: Palette.radius;
+                    background: Palette.surface;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    rd-col := VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+
+                        Rectangle {
+                            height: 20px;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { CouncilBridge.toggle-round(idx); }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: (rd.expanded ? "▾ " : "▸ ") + "Round " + rd.round + " · convergence " + rd.convergence-pct + "%";
+                                    color: Palette.primary;
+                                    font-size: 11px * Personas.font-scale;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                if rd.agreements != "": Text {
+                                    text: rd.agreements;
+                                    color: Palette.success;
+                                    font-size: 9px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        if rd.expanded && rd.transcript != "": Text {
+                            text: rd.transcript;
+                            color: Palette.text;
+                            font-size: 11px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
                 }
 
                 for a in root.agents: AgentCard {
                     persona: a.persona;
+                    meta:    a.meta;
                     accent:  a.accent;
                     text:    a.text;
                     done:    a.done;
@@ -182,16 +301,89 @@ export component CouncilView {
                         Text {
                             text: "SYNTHESIS";
                             color: Palette.primary;
-                            font-size: 10px;
+                            font-size: 10px * Personas.font-scale;
                             font-weight: 700;
                             letter-spacing: 1.6px;
                         }
                         Text {
                             text: root.synthesis;
                             color: Palette.text-bright;
-                            font-size: 12px;
+                            font-size: 12px * Personas.font-scale;
                             wrap: word-wrap;
                         }
+                    }
+                }
+            }
+        }
+
+        // ── Human `butt-in` Steering Input Bar (`POST /api/council/{id}/butt-in`) ──
+        if root.active && CouncilBridge.active-id != "": Rectangle {
+            height: 44px;
+            background: Palette.surface;
+            Rectangle { y: 0px; height: 1px; background: Palette.border; }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Palette.radius;
+                    background: Palette.bg;
+                    border-width: 1px;
+                    border-color: butt-in.has-focus ? Palette.primary : Palette.border;
+
+                    butt-in := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: Palette.text-bright;
+                        font-size: 12px * Personas.font-scale;
+                        accepted => {
+                            if (self.text != "") {
+                                CouncilBridge.send-butt-in(self.text);
+                                self.text = "";
+                            }
+                        }
+                    }
+                    if butt-in.text == "": Text {
+                        x: 10px;
+                        text: "Butt in to steer the live council deliberation…";
+                        color: Palette.text-dim;
+                        font-size: 11px * Personas.font-scale;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 82px;
+                    height: 30px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Palette.radius;
+                    background: bta.has-hover ? Palette.primary : Palette.primary-dim;
+                    border-width: 1px;
+                    border-color: Palette.primary;
+                    bta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if (butt-in.text != "") {
+                                CouncilBridge.send-butt-in(butt-in.text);
+                                butt-in.text = "";
+                            }
+                        }
+                    }
+                    Text {
+                        text: "⚡ STEER";
+                        color: Palette.text-bright;
+                        font-size: 10px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
                 }
             }
