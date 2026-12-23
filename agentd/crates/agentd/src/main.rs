@@ -3410,6 +3410,7 @@ async fn gather_tools(tool_reg: &Arc<RwLock<HashMap<PluginId, Vec<ToolSpec>>>>) 
     tools.push(vast_launch_spec());
     tools.push(vast_destroy_spec());
     tools.push(vast_status_spec());
+    tools.push(imagine_save_spec());
     // ApexNET §6.3 — mechanical honesty: tools the current ConnectivityState
     // can't serve are ABSENT, not present-and-broken. One filter here covers
     // every caller (turns, spawns, capabilities, the embodiment's tool prose).
@@ -4769,6 +4770,35 @@ fn courier_status_spec() -> ToolSpec {
                       the colony PSK is present, and which sticks are mounted."
             .into(),
         input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+    }
+}
+
+fn imagine_save_spec() -> ToolSpec {
+    ToolSpec {
+        name: "imagine_save".into(),
+        description: "Pull a finished media asset from the node-local Imaginarium library \
+                      (`/v1/library/{job_id}/content?i={asset_index}`) into your confined \
+                      workspace (`imaginarium/<job_id>.<ext>` by default) so tools, git, \
+                      Notes, Explorer, or USB couriers can use it directly. Zero upstream spend."
+            .into(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "job_id": {
+                    "type": "string",
+                    "description": "Imaginarium job_id (bare ULID or \"library:<id>\")."
+                },
+                "asset_index": {
+                    "type": "integer",
+                    "description": "Optional 0-based asset/layer index for multi-image batches or Nano Banana 3 decomposed RGBA layers (default 0)."
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Optional workspace-relative destination path (e.g. \"imaginarium/hero.png\"). Defaults to \"imaginarium/<job_id>[_<index>].<ext>\"."
+                }
+            },
+            "required": ["job_id"]
+        }),
     }
 }
 

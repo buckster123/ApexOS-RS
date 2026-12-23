@@ -502,6 +502,9 @@ export global MediaBridge {
     callback toggle-explorer-media();
     callback stop-explorer-media();
     callback seek-explorer-media(float);
+    callback toggle-imaginarium-audio();
+    callback stop-imaginarium-audio();
+    callback seek-imaginarium-audio(float);
 }
 
 // Explorer workspace switcher, USB permission, host import/export & cross-app handoff (`U3`, `UB-16`).
@@ -552,4 +555,106 @@ export global SketchBridge {
 export global CalcBridge {
     in-out property <string> expression: "";
     callback copy-display();
+}
+
+// ── Imaginarium Studio Mk2 types & global bridge (`U4`) ─────────────────
+export struct ImaginariumChoiceItem {
+    id:       string,
+    label:    string,
+    sublabel: string,
+}
+
+export struct ImaginariumLayerItem {
+    index: int,
+    label: string,
+    kind:  string,
+}
+
+export struct ImaginariumReviewRow {
+    id:       string,
+    title:    string,
+    status:   string,
+    count:    int,
+    question: string,
+}
+
+export struct ImaginariumReviewCandidate {
+    id:       string,
+    index:    int,
+    label:    string,
+    kind:     string,
+    selected: bool,
+}
+
+export global ImaginariumBridge {
+    // Dynamic model catalog (`GET /v1/models`) + live free preflight estimate (`POST /v1/estimate`, `D15`)
+    in-out property <[ImaginariumChoiceItem]> image-models;
+    in-out property <string>                  selected-image-model: "auto";
+    in-out property <string>                  image-resolution: "1k";
+    in-out property <bool>                    image-transparent: false;
+    in-out property <bool>                    image-svg: false;
+    in-out property <[ImaginariumChoiceItem]> video-models;
+    in-out property <string>                  selected-video-model: "auto";
+    in-out property <string>                  estimate-pill: "~$0.02";
+    in-out property <string>                  estimate-note: "";
+
+    // Multi-asset `?i=N` / decomposed RGBA layer strip + workspace media import + `imagine_save`
+    in-out property <[ImaginariumLayerItem]>  job-assets;
+    in-out property <int>                     selected-asset-index: 0;
+    in-out property <[ImageItem]>             workspace-media-files;
+    in-out property <bool>                    workspace-import-open: false;
+    in-out property <string>                  active-audio-label: "";
+
+    // `$0` Local Craft Deck (`3D Blender 5.2` & `Animated SVG`)
+    in-out property <string>                  craft-kind: "blender";    // "blender" | "svg"
+    in-out property <bool>                    blender-ready: false;
+    in-out property <string>                  blender-version: "";
+    in-out property <string>                  svg-renderer: "";
+    in-out property <[ImaginariumChoiceItem]> blender-presets;
+    in-out property <string>                  selected-blender-preset: "motion_guide";
+    in-out property <string>                  blender-camera: "push_in";
+    in-out property <string>                  blender-palette: "obsidian_copper";
+    in-out property <int>                     craft-dur-s: 6;
+    in-out property <string>                  craft-aspect: "16:9";
+    in-out property <[ImaginariumChoiceItem]> svg-presets;
+    in-out property <string>                  selected-svg-preset: "lower_third";
+    in-out property <string>                  svg-subtitle: "";
+    in-out property <string>                  svg-theme: "cyber_hud";
+    in-out property <bool>                    svg-transparent: true;
+
+    // Audio/Visual Forge Mk2 & Screening Room Review Inbox
+    in-out property <string>                  forge-subtab: "visual";   // "visual" | "reviews"
+    in-out property <[ImaginariumChoiceItem]> visual-presets;
+    in-out property <string>                  selected-visual-preset: "obsidian_meridian";
+    in-out property <string>                  active-visual-project: "";
+    in-out property <int>                     audio-synth-count: 0;
+    in-out property <[ImaginariumReviewRow]>  reviews;
+    in-out property <int>                     pending-reviews-count: 0;
+    in-out property <string>                  selected-review-id: "";
+    in-out property <string>                  selected-review-title: "";
+    in-out property <string>                  selected-review-question: "";
+    in-out property <string>                  selected-review-status: "";
+    in-out property <[ImaginariumReviewCandidate]> review-candidates;
+
+    // Cutting Room v1.1 transitions & transparent alpha overlay lane
+    in-out property <int>                     cut-transition-ix: 0;     // 0 cut · 1 dip_black · 2 flash_white · 3 dissolve
+    in-out property <[ImageItem]>             cut-overlays;
+
+    callback refresh-estimate(string, string, int, int, string);        // kind, model, n, dur_s, res
+    callback select-asset(int);
+    callback decompose-selected();
+    callback save-to-workspace();
+    callback refresh-workspace-media();
+    callback import-workspace-media(string);                            // workspace-relative path
+    callback render-blender();
+    callback render-svg();
+    callback render-visual-preset(bool);                                // true = capture still, false = render clip
+    callback open-browser-stage(string);                                // "" | "vj" | "reviews"
+    callback refresh-reviews();
+    callback pick-review(string);
+    callback preview-review-candidate(int);
+    callback toggle-review-candidate(string);
+    callback decide-review(string, string);                             // verdict, note
+    callback cut-add-overlay();
+    callback cut-remove-overlay(string);
 }

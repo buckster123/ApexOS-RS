@@ -1,27 +1,40 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
-import { ImagineJobItem, ImageItem, CutSegItem, SonusFileItem } from "../types.slint";
+import {
+    ImagineJobItem,
+    ImageItem,
+    CutSegItem,
+    SonusFileItem,
+    MediaBridge,
+    ImaginariumBridge,
+    ImaginariumChoiceItem,
+    ImaginariumLayerItem,
+    ImaginariumReviewRow,
+    ImaginariumReviewCandidate
+} from "../types.slint";
 
-// ── ImagineView (🖼) — the Imaginarium studio window ─────────────────────────
+// ── Imaginarium Studio Mk2 (`🖼`, `U4`) ─────────────────────────────────────
 //
-// A thin native client for the node-local Imaginarium daemon (docs/imaginarium.md):
-// prompt → POST /v1/images/generations → still preview, plus the node's shared
-// jobs list (agent MCP jobs and these land in the same library). Rust owns all
-// HTTP (IMAGINARIUM_URL/IMAGINARIUM_TOKEN); this view is controls + honest
-// connection states. v1 is image-first — video jobs list and report their
-// status, generation of them stays with the agent tools / browser studio.
-// Lists live in ScrollViews (linuxkms drops the scroll wheel — the kiosk needs
-// the scrollbar).
+// Native desktop & KMS-safe studio client for the node-local `Imaginarium-RS`
+// daemon (`:8791`):
+// - Dynamic multi-provider model catalog (`GET /v1/models`) + `21:9` anamorphic
+//   aspect ratios + live `$0` preflight cost estimates (`POST /v1/estimate`, `D15`)
+// - Audio jobs in the shared rail via `media_player.rs` (`MediaSurface::Imaginarium`),
+//   `?i=N` multi-asset / decomposed RGBA layer strip, workspace media import,
+//   and `💾 SAVE` (`POST /api/imaginarium/save` / `imagine_save` into workspace)
+// - `$0` Local Craft Deck (`3D Blender 5.2` & `Animated SVG` w/ VP9 alpha WebM)
+// - Audio/Visual Forge Mk2 preset launcher + 1-click Live VJ Stage + native
+//   Screening Room A/B Review Inbox (`/v1/reviews`)
+// - Cutting Room v1.1 (`-96 dB` mute, transitions, transparent `image_overlays`)
 
-// A small selectable option chip (model / aspect / count rows).
 component OptionChip inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked;
 
     height: 24px;
-    width: txt.preferred-width + 18px;
+    width: txt.preferred-width + 16px;
     border-radius: Palette.radius-sm;
     background: root.active ? Palette.primary-dim : (ta.has-hover ? Palette.surface-hi : Palette.surface);
     border-width: 1px;
@@ -42,7 +55,6 @@ component OptionChip inherits Rectangle {
     }
 }
 
-// A tiny square icon button (timeline row verbs).
 component MiniBtn inherits Rectangle {
     in property <string> glyph;
     callback clicked;
@@ -63,7 +75,37 @@ component MiniBtn inherits Rectangle {
     }
 }
 
-// One Cutting Room timeline row: poster/glyph · label + detail · ▲ ▼ ✕.
+component StageActionPill inherits Rectangle {
+    in property <string> label;
+    in property <bool> primary-accent: false;
+    callback clicked;
+
+    height: 26px;
+    width: lbl.preferred-width + 18px;
+    border-radius: Palette.radius-sm;
+    background: root.primary-accent
+        ? (ta.has-hover ? Palette.primary : Palette.primary-dim)
+        : (ta.has-hover ? Palette.surface-hi : Palette.surface);
+    border-width: 1px;
+    border-color: root.primary-accent ? Palette.primary : Palette.border-hi;
+    animate background { duration: 120ms; }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    lbl := Text {
+        text: root.label;
+        color: root.primary-accent
+            ? (ta.has-hover ? Palette.on-primary : Palette.text-bright)
+            : Palette.text-bright;
+        font-size: 10px * Personas.font-scale;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 component CutRow inherits Rectangle {
     in property <CutSegItem> seg;
     in property <bool> selected;
@@ -144,13 +186,12 @@ component CutRow inherits Rectangle {
     }
 }
 
-// One job row: status dot · mode glyph + model · timestamp; click = preview it.
 component JobRow inherits Rectangle {
     in property <ImagineJobItem> job;
     in property <bool> selected;
     callback pick(string);
 
-    height: row.preferred-height + 12px;
+    height: row.preferred-height + 10px;
     border-radius: Palette.radius-sm;
     background: root.selected ? Palette.primary-dim
               : (ta.has-hover ? Palette.surface-hi : Palette.surface);
@@ -164,13 +205,12 @@ component JobRow inherits Rectangle {
     }
 
     row := HorizontalLayout {
-        padding: 8px;
-        spacing: 8px;
+        padding: 7px;
+        spacing: 7px;
 
-        // U3 poster (480px jpg, cached Rust-side) — the library picker's eye.
         if root.job.has-thumb: Rectangle {
-            width: 44px;
-            height: 30px;
+            width: 42px;
+            height: 28px;
             y: (parent.height - self.height) / 2;
             border-radius: Palette.radius-sm;
             clip: true;
@@ -182,13 +222,12 @@ component JobRow inherits Rectangle {
             }
         }
 
-        // Status dot — green done, amber in-flight, red failed/expired.
         Rectangle {
             y: 5px;
             width: 8px;
             height: 8px;
             border-radius: 4px;
-            background: root.job.status == "done" ? #22c55e
+            background: root.job.status == "done" ? Palette.success
                       : (root.job.status == "failed" || root.job.status == "expired"
                          || root.job.status == "cancelled") ? Palette.error
                       : Palette.warning;
@@ -199,7 +238,12 @@ component JobRow inherits Rectangle {
             horizontal-stretch: 1;
             Text {
                 text: (root.job.mode == "image_generate" || root.job.mode == "image_edit"
-                       ? "🖼 " : "🎬 ") + root.job.model;
+                       || root.job.mode == "image_decompose" || root.job.mode == "image_upscale" ? "🖼 "
+                       : (root.job.mode == "audio_speech" || root.job.mode == "audio_music"
+                          || root.job.mode == "audio_sfx" || root.job.mode == "audio_slice") ? "🎵 "
+                       : root.job.model == "local-blender" ? "🧊 "
+                       : root.job.model == "local-svg" ? "✒ "
+                       : "🎬 ") + root.job.model;
                 color: Palette.text-bright;
                 font-size: 11px * Personas.font-scale;
                 font-weight: 700;
@@ -210,7 +254,7 @@ component JobRow inherits Rectangle {
                     + (root.job.err != "" ? " · " + root.job.err
                        : (root.job.prompt != "" ? " · " + root.job.prompt : ""));
                 color: root.job.err != "" ? Palette.error : Palette.text-dim;
-                font-size: 10px * Personas.font-scale;
+                font-size: 9px * Personas.font-scale;
                 overflow: elide;
             }
         }
@@ -221,120 +265,141 @@ export component ImagineView {
     preferred-height: 0px;
     min-height: 0px;
 
-    // Connection: idle (never probed) | ok | auth (401) | offline.
     in property <string>           status: "idle";
     in property <string>           node-url: "";
     in property <bool>             busy: false;
-    in property <string>           note: "";           // status line under the preview
-    in property <string>           preview-kind: "none";  // none|image|video|error
+    in property <string>           note: "";
+    in property <string>           preview-kind: "none";  // none|image|video|audio|error
     in property <image>            preview;
     in property <[ImagineJobItem]> jobs;
     in property <string>           selected-job: "";
-    // Video player (A1): idle|ready|playing|ended — ready/playing/ended render
-    // the preview image (poster / live frames) + the transport bar.
     in property <string>           video-state: "idle";
     in property <float>            video-progress: 0.0;
     in property <string>           video-time: "";
     property <bool> video-live: root.preview-kind == "video"
         && (root.video-state == "ready" || root.video-state == "playing" || root.video-state == "ended");
+    property <bool> audio-live: root.preview-kind == "audio";
 
     in-out property <string>       prompt-input: "";
-    // Generation mode + chain source (A2/A3): the ChainBar writes these, the
-    // Rust submit clears the chain after a successful hand-off.
-    in-out property <string>       gen-mode: "image";     // image | video
-    in-out property <string>       chain-source: "";      // job id feeding I2V/extend
-    in-out property <string>       chain-kind: "";        // image (→I2V) | video (→extend)
-    // Local chip state — resets with the window, which is fine.
-    property <int> model-ix: 0;    // 0 auto · 1 image (fast) · 2 quality
-    property <int> aspect-ix: 0;   // index into aspect-labels
-    property <int> n-ix: 0;        // 0 → 1 image · 1 → 2 · 2 → 4
-    property <[string]> aspect-labels: ["1:1", "16:9", "9:16", "4:3", "3:4"];
-    // Video chips (A2).
-    property <int> vmodel-ix: 0;   // 0 auto · 1 video · 2 video-1.5
-    property <int> vdur-ix: 2;     // index into vdur-secs (default 8s)
-    property <int> vres-ix: 0;     // 0 auto · 1 480p · 2 720p · 3 1080p (I2V only)
+    in-out property <string>       gen-mode: "image";     // image | video | craft | forge | cut
+    in-out property <string>       chain-source: "";
+    in-out property <string>       chain-kind: "";
+
+    property <int> aspect-ix: 0;
+    property <int> n-ix: 0;        // 0 → 1 · 1 → 2 · 2 → 4
+    property <[string]> aspect-labels: ["1:1", "16:9", "21:9", "9:16", "4:3", "3:4"];
+
+    property <int> vdur-ix: 2;     // default 8s
+    property <int> vres-ix: 2;     // default 720p
     property <int> vaspect-ix: 0;  // 0 auto · then vaspect-labels[ix-1]
     property <[int]>    vdur-secs: [4, 6, 8, 10, 15];
-    property <[string]> vaspect-labels: ["16:9", "9:16", "1:1"];
-    // Cinematic pipeline (T2I2V): no source + toggle on → the node crafts a
-    // quality still from the prompt first, then video-1.5 animates it at
-    // 1080p — the path around v1.5 being I2V-only. Rides as source-kind
-    // "cinematic" so the callback signature stays put.
+    property <[string]> vaspect-labels: ["16:9", "21:9", "9:16", "1:1"];
     property <bool> cinema-on: false;
-    // ~cost in cents: duration × 5¢/s (video) or 8¢/s (video-1.5);
-    // cinematic adds the 5¢ quality still and always runs v1.5.
-    property <string> video-cost: root.cinema-on && root.chain-source == ""
-        ? "~" + (root.vdur-secs[root.vdur-ix] * 8 + 5) + "¢"
-        : "~" + root.vdur-secs[root.vdur-ix] * (root.vmodel-ix == 2 ? 8 : 5) + "¢";
 
-    // Prompt-from-file (any workspace text — agent notes, USB imports — is fuel).
     in property <[ImageItem]>      prompt-files;
     in-out property <bool>         prompt-picker-open: false;
 
-    // ── The Cutting Room (A5) ───────────────────────────────────────────
+    // ── Cutting Room v1.1 ───────────────────────────────────────────────
     in property <[CutSegItem]>     cut-segments;
     in-out property <int>          cut-selected: -1;
     in property <string>           cut-total: "";
     in property <string>           cut-music-label: "";
-    in-out property <int>          cut-letterbox-ix: 0;   // 0 off · 1 bars · 2 reveal
-    in-out property <int>          cut-fades-ix: 1;       // 0 off · 1 soft · 2 film
+    in-out property <int>          cut-letterbox-ix: 0;
+    in-out property <int>          cut-fades-ix: 1;
     in-out property <bool>         cut-loudnorm: false;
-    // The selected segment's projection (out-of-range → defaults, editor hides).
     property <bool> cut-has-sel: root.cut-selected >= 0 && root.cut-selected < root.cut-segments.length;
     property <CutSegItem> cur: root.cut-segments[max(0, root.cut-selected)];
-    // Score with Sonus (A6): the node's sonus tracks feed the music bed.
     in property <[SonusFileItem]>  score-files;
     in-out property <bool>         score-picker-open: false;
-    // Image-edit sources (A4): armed library refs; >0 reroutes GENERATE to edits.
     in property <[ImageItem]>      edit-sources;
     in property <int>              edit-count: 0;
 
-    callback generate(string, string, string, int);  // prompt, model slug|"auto", aspect, n
-    // prompt, model|"auto", duration s, res|"default", aspect|"default", source job id|"", source kind|""
+    callback generate(string, string, string, int);
     callback generate-video(string, string, int, string, string, string, string);
-    callback pick-job(string);                       // job id → preview it
+    callback pick-job(string);
     callback refresh();
-    callback video-play(int, int);                   // stage px w, h → decode at this size
+    callback video-play(int, int);
     callback video-stop();
-    callback prompt-files-refresh();                 // populate the picker list
-    callback prompt-load(string);                    // workspace-relative path → prompt box
-    callback cut-add(string);                        // done job id → clip/still/music by kind
+    callback prompt-files-refresh();
+    callback prompt-load(string);
+    callback cut-add(string);
     callback cut-remove(int);
-    callback cut-move(int, int);                     // index, ±1
+    callback cut-move(int, int);
     callback cut-add-card();
-    callback cut-set(string, string);                // editor verb → selected segment
+    callback cut-set(string, string);
     callback cut-music-clear();
     callback cut-render();
-    callback score-refresh();                        // repopulate the sonus track list
-    callback cut-score(string);                      // sonus file name → import → music bed
-    callback cut-score-compose();                    // "🎵 ask APEX" — queued user_prompt
-    callback edit-add(string);                       // job id → arm as edit source
-    callback edit-remove(string);                    // job id → disarm
+    callback score-refresh();
+    callback cut-score(string);
+    callback cut-score-compose();
+    callback edit-add(string);
+    callback edit-remove(string);
+
+    function selected-n() -> int {
+        return root.n-ix == 1 ? 2 : (root.n-ix == 2 ? 4 : 1);
+    }
+
+    function selected-vres() -> string {
+        return root.vres-ix == 1 ? "480p" : (root.vres-ix == 2 ? "720p" : (root.vres-ix == 3 ? "1080p" : "default"));
+    }
+
+    function sync-estimate() {
+        if (root.gen-mode == "video") {
+            ImaginariumBridge.refresh-estimate(
+                "video",
+                root.cinema-on && root.chain-source == "" ? "grok-imagine-video-1.5" : ImaginariumBridge.selected-video-model,
+                1,
+                root.vdur-secs[root.vdur-ix],
+                root.cinema-on && root.chain-source == "" ? "1080p" : root.selected-vres());
+        } else if (root.gen-mode == "image") {
+            ImaginariumBridge.refresh-estimate(
+                "image",
+                ImaginariumBridge.selected-image-model,
+                root.selected-n(),
+                0,
+                ImaginariumBridge.image-resolution);
+        }
+    }
+
+    function is-nb3-selected() -> bool {
+        return ImaginariumBridge.selected-image-model == "gemini-3.1-flash-image-preview"
+            || ImaginariumBridge.selected-image-model == "nano-banana-3"
+            || ImaginariumBridge.selected-image-model == "nb3";
+    }
 
     function fire-generate() {
-        if (root.gen-mode == "cut") {
-            return;   // the prompt box is the caption composer here
+        if (root.gen-mode == "cut" || root.gen-mode == "forge") {
+            return;
+        }
+        if (root.gen-mode == "craft") {
+            if (!root.busy && root.status == "ok") {
+                if (ImaginariumBridge.craft-kind == "svg") {
+                    ImaginariumBridge.render-svg();
+                } else {
+                    ImaginariumBridge.render-blender();
+                }
+            }
+            return;
         }
         if (root.gen-mode == "video") {
             root.fire-generate-video();
         } else if (root.prompt-input != "" && !root.busy && root.status == "ok") {
             root.generate(
                 root.prompt-input,
-                root.model-ix == 1 ? "image" : (root.model-ix == 2 ? "quality" : "auto"),
+                ImaginariumBridge.selected-image-model,
                 root.aspect-labels[root.aspect-ix],
-                root.n-ix == 1 ? 2 : (root.n-ix == 2 ? 4 : 1));
+                root.selected-n());
         }
     }
 
     function fire-generate-video() {
-        // I2V may run promptless; T2V, extend, and cinematic require a prompt.
         if (!root.busy && root.status == "ok"
             && (root.prompt-input != "" || root.chain-kind == "image")) {
             root.generate-video(
                 root.prompt-input,
-                root.vmodel-ix == 1 ? "video" : (root.vmodel-ix == 2 ? "1.5" : "auto"),
+                ImaginariumBridge.selected-video-model,
                 root.vdur-secs[root.vdur-ix],
-                root.vres-ix == 1 ? "480p" : (root.vres-ix == 2 ? "720p" : (root.vres-ix == 3 ? "1080p" : "default")),
+                root.selected-vres(),
                 root.vaspect-ix == 0 ? "default" : root.vaspect-labels[root.vaspect-ix - 1],
                 root.chain-source,
                 root.chain-kind != "" ? root.chain-kind
@@ -343,12 +408,12 @@ export component ImagineView {
     }
 
     VerticalLayout {
-        // ── Header: connection dot · node URL · refresh ─────────────────
+        // ── Header: connection dot · IMAGINARIUM · capability pills · actions ──
         Rectangle {
             height: 40px;
             background: Palette.surface;
             HorizontalLayout {
-                padding-left: 14px;
+                padding-left: 12px;
                 padding-right: 10px;
                 spacing: 8px;
 
@@ -357,29 +422,61 @@ export component ImagineView {
                     width: 9px;
                     height: 9px;
                     border-radius: 5px;
-                    background: root.status == "ok" ? #22c55e
+                    background: root.status == "ok" ? Palette.success
                               : (root.status == "auth" || root.status == "unconfigured") ? Palette.warning
                               : root.status == "offline" ? Palette.error
                               : Palette.text-dim;
                 }
                 Text {
-                    text: "IMAGINE · " + (root.status == "ok" ? "CONNECTED"
+                    text: "IMAGINARIUM · " + (root.status == "ok" ? "CONNECTED"
                         : root.status == "auth" ? "TOKEN REJECTED"
                         : root.status == "unconfigured" ? "NO TOKEN"
                         : root.status == "offline" ? "NODE OFFLINE" : "…");
-                    color: Palette.text-dim;
+                    color: Palette.text-bright;
                     font-size: 9px * Personas.font-scale;
-                    letter-spacing: 2px;
+                    font-weight: 700;
+                    letter-spacing: 1.5px;
                     vertical-alignment: center;
                 }
                 Text {
-                    text: root.node-url;
+                    text: root.node-url
+                        + (ImaginariumBridge.blender-ready ? " · 🧊 Blender " + ImaginariumBridge.blender-version : "")
+                        + (ImaginariumBridge.svg-renderer != "" ? " · ✒ " + ImaginariumBridge.svg-renderer : "");
                     color: Palette.secondary;
                     font-size: 10px * Personas.font-scale;
                     vertical-alignment: center;
                     overflow: elide;
                     horizontal-stretch: 1;
                 }
+
+                if ImaginariumBridge.pending-reviews-count > 0: OptionChip {
+                    y: (parent.height - self.height) / 2;
+                    label: "🎬 " + ImaginariumBridge.pending-reviews-count + " REVIEW";
+                    active: root.gen-mode == "forge" && ImaginariumBridge.forge-subtab == "reviews";
+                    clicked => {
+                        root.gen-mode = "forge";
+                        ImaginariumBridge.forge-subtab = "reviews";
+                        ImaginariumBridge.refresh-reviews();
+                    }
+                }
+
+                OptionChip {
+                    y: (parent.height - self.height) / 2;
+                    label: "📥 IMPORT";
+                    active: false;
+                    clicked => {
+                        ImaginariumBridge.refresh-workspace-media();
+                        ImaginariumBridge.workspace-import-open = true;
+                    }
+                }
+
+                OptionChip {
+                    y: (parent.height - self.height) / 2;
+                    label: "🌐 WEB";
+                    active: false;
+                    clicked => { ImaginariumBridge.open-browser-stage(""); }
+                }
+
                 Rectangle {
                     width: 28px;
                     height: 24px;
@@ -402,517 +499,982 @@ export component ImagineView {
         }
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── Body: controls + jobs rail (left) · preview (right) ────────
+        // ── Body: controls + jobs rail (left) · stage (right) ──────────
         HorizontalLayout {
             vertical-stretch: 1;
 
             VerticalLayout {
-                width: 280px;
-                padding: 12px;
-                spacing: 8px;
+                width: 320px;
+                padding: 10px;
+                spacing: 6px;
 
-                // Mode: still image vs video (A2). Switching keeps the prompt.
+                // 5-Tab Studio Mode Strip
                 HorizontalLayout {
-                    spacing: 6px;
-                    OptionChip { label: "🖼 IMAGE"; active: root.gen-mode == "image"; clicked => { root.gen-mode = "image"; } }
-                    OptionChip { label: "🎞 VIDEO"; active: root.gen-mode == "video"; clicked => { root.gen-mode = "video"; } }
-                    OptionChip { label: "✂ CUT"; active: root.gen-mode == "cut"; clicked => { root.gen-mode = "cut"; } }
-                }
-
-                // Prompt — multi-line, Enter generates, Shift+Enter newline
-                // (the composer idiom from input_bar.slint).
-                Rectangle {
-                    height: max(64px, min(field.preferred-height + 16px, 140px));
-                    border-radius: Palette.radius;
-                    background: Palette.surface;
-                    border-width: 1px;
-                    border-color: field.has-focus ? Palette.primary-dim : Palette.border;
-                    clip: true;
-
-                    field := TextInput {
-                        x: 10px;
-                        y: 8px;
-                        width: parent.width - 20px;
-                        font-size: 12px * Personas.font-scale;
-                        color: Palette.text;
-                        single-line: false;
-                        wrap: word-wrap;
-                        enabled: !root.busy;
-                        text <=> root.prompt-input;
-                        key-pressed(e) => {
-                            if (e.text == "\n" && !e.modifiers.shift) {
-                                root.fire-generate();
-                                return EventResult.accept;
-                            }
-                            return EventResult.reject;
-                        }
-                    }
-                    if field.text == "": Text {
-                        x: 10px;
-                        y: 8px;
-                        text: root.gen-mode == "cut" ? "caption text — then SET CAPTION on a segment…"
-                            : root.gen-mode == "image" && root.edit-count > 0 ? "describe the change…"
-                            : root.gen-mode == "video"
-                            ? (root.chain-kind == "video" ? "describe the continuation…"
-                               : root.chain-kind == "image" ? "how should it move? (optional)"
-                               : "describe the video…")
-                            : "describe the image…";
-                        color: Palette.text-dim;
-                        font-size: 12px * Personas.font-scale;
-                    }
-                }
-
-                // Prompt from file: any workspace text (agent-written, USB-
-                // carried, uploaded) feeds the box. Opens the picker below.
-                HorizontalLayout {
-                    alignment: end;
+                    spacing: 4px;
                     OptionChip {
-                        label: "📄 FROM FILE";
-                        active: false;
+                        label: "🖼 IMG";
+                        active: root.gen-mode == "image";
+                        clicked => { root.gen-mode = "image"; root.sync-estimate(); }
+                    }
+                    OptionChip {
+                        label: "🎞 VID";
+                        active: root.gen-mode == "video";
+                        clicked => { root.gen-mode = "video"; root.sync-estimate(); }
+                    }
+                    OptionChip {
+                        label: "🧊 CRAFT";
+                        active: root.gen-mode == "craft";
+                        clicked => { root.gen-mode = "craft"; }
+                    }
+                    OptionChip {
+                        label: ImaginariumBridge.pending-reviews-count > 0
+                            ? "🎛 FORGE (" + ImaginariumBridge.pending-reviews-count + ")"
+                            : "🎛 FORGE";
+                        active: root.gen-mode == "forge";
                         clicked => {
-                            root.prompt-files-refresh();
-                            root.prompt-picker-open = true;
+                            root.gen-mode = "forge";
+                            ImaginariumBridge.refresh-reviews();
                         }
+                    }
+                    OptionChip {
+                        label: "✂ CUT";
+                        active: root.gen-mode == "cut";
+                        clicked => { root.gen-mode = "cut"; }
                     }
                 }
 
-                // ── The Cutting Room (A5): timeline · editor · style · render ──
-                if root.gen-mode == "cut": Text {
-                    text: root.cut-total == "" ? "TIMELINE — click a done job below to add it"
-                                               : "TIMELINE — " + root.cut-total;
-                    color: Palette.text-dim;
-                    font-size: 9px * Personas.font-scale;
-                    letter-spacing: 1.5px;
-                    height: 16px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
+                // Scrollable controls pane so 800×480 KMS displays reach every knob cleanly
+                ScrollView {
+                    vertical-stretch: 5;
+                    min-height: 150px;
+                    VerticalLayout {
+                        spacing: 7px;
+                        alignment: start;
 
-                if root.gen-mode == "cut": Rectangle {
-                    height: min(128px, max(44px, root.cut-segments.length * 46px));
-                    ScrollView {
-                        width: parent.width;
-                        height: parent.height;
-                        VerticalLayout {
-                            spacing: 4px;
-                            alignment: start;
-                            for seg[ix] in root.cut-segments: CutRow {
-                                seg: seg;
-                                selected: root.cut-selected == ix;
-                                pick => { root.cut-selected = ix; }
-                                move-up => { root.cut-move(ix, -1); }
-                                move-down => { root.cut-move(ix, 1); }
-                                remove => { root.cut-remove(ix); }
+                        // Shared multi-line prompt / title / director-note box
+                        Rectangle {
+                            height: max(56px, min(field.preferred-height + 14px, 110px));
+                            border-radius: Palette.radius;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: field.has-focus ? Palette.primary : Palette.border;
+                            clip: true;
+
+                            field := TextInput {
+                                x: 10px;
+                                y: 7px;
+                                width: parent.width - 20px;
+                                font-size: 12px * Personas.font-scale;
+                                color: Palette.text;
+                                single-line: false;
+                                wrap: word-wrap;
+                                enabled: !root.busy;
+                                text <=> root.prompt-input;
+                                key-pressed(e) => {
+                                    if (e.text == "\n" && !e.modifiers.shift) {
+                                        root.fire-generate();
+                                        return EventResult.accept;
+                                    }
+                                    return EventResult.reject;
+                                }
                             }
-                            if root.cut-segments.length == 0: Text {
-                                text: "empty reel — add finished jobs, or a card ▦";
+                            if field.text == "": Text {
+                                x: 10px;
+                                y: 7px;
+                                text: root.gen-mode == "cut" ? "caption text — then SET CAPTION on a segment…"
+                                    : root.gen-mode == "craft"
+                                        ? (ImaginariumBridge.craft-kind == "svg"
+                                            ? "SVG headline / terminal lines (or <svg> XML)…"
+                                            : "optional scene note for Blender 3D render…")
+                                    : root.gen-mode == "forge"
+                                        ? (ImaginariumBridge.forge-subtab == "reviews"
+                                            ? "optional director feedback note for review verdict…"
+                                            : "optional note for Visual Forge render…")
+                                    : root.gen-mode == "image" && root.edit-count > 0 ? "describe the image edit…"
+                                    : root.gen-mode == "video"
+                                        ? (root.chain-kind == "video" ? "describe the continuation…"
+                                           : root.chain-kind == "image" ? "how should it move? (optional)"
+                                           : "describe the video shot…")
+                                    : "describe the image…";
+                                color: Palette.text-dim;
+                                font-size: 11px * Personas.font-scale;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            OptionChip {
+                                label: "📄 FROM FILE";
+                                active: false;
+                                clicked => {
+                                    root.prompt-files-refresh();
+                                    root.prompt-picker-open = true;
+                                }
+                            }
+                            OptionChip {
+                                label: "📥 WORKSPACE MEDIA";
+                                active: false;
+                                clicked => {
+                                    ImaginariumBridge.refresh-workspace-media();
+                                    ImaginariumBridge.workspace-import-open = true;
+                                }
+                            }
+                        }
+
+                        // ── 🖼 IMAGE MODE ──────────────────────────────────
+                        if root.gen-mode == "image" && root.edit-count > 0: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "✎";
+                                width: 14px;
+                                color: Palette.primary;
+                                font-size: 11px;
+                                vertical-alignment: center;
+                            }
+                            for src in root.edit-sources: OptionChip {
+                                label: src.name + " ✕";
+                                active: true;
+                                clicked => { root.edit-remove(src.path); }
+                            }
+                        }
+
+                        if root.gen-mode == "image": Text {
+                            text: "MODEL (" + ImaginariumBridge.selected-image-model + ")";
+                            color: Palette.text-dim;
+                            font-size: 9px * Personas.font-scale;
+                            letter-spacing: 1.2px;
+                        }
+                        if root.gen-mode == "image": ScrollView {
+                            height: 28px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for m in ImaginariumBridge.image-models: OptionChip {
+                                    label: m.label;
+                                    active: ImaginariumBridge.selected-image-model == m.id;
+                                    clicked => {
+                                        ImaginariumBridge.selected-image-model = m.id;
+                                        root.sync-estimate();
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "image" && root.is-nb3-selected(): HorizontalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "NB3";
+                                width: 34px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            for r in ["1k", "2k", "4k", "8k"]: OptionChip {
+                                label: r;
+                                active: ImaginariumBridge.image-resolution == r;
+                                clicked => {
+                                    ImaginariumBridge.image-resolution = r;
+                                    root.sync-estimate();
+                                }
+                            }
+                            OptionChip {
+                                label: "RGBA";
+                                active: ImaginariumBridge.image-transparent;
+                                clicked => {
+                                    ImaginariumBridge.image-transparent = !ImaginariumBridge.image-transparent;
+                                }
+                            }
+                            OptionChip {
+                                label: "SVG";
+                                active: ImaginariumBridge.image-svg;
+                                clicked => {
+                                    ImaginariumBridge.image-svg = !ImaginariumBridge.image-svg;
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "image": ScrollView {
+                            height: 28px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                Text {
+                                    text: "RATIO";
+                                    width: 40px;
+                                    color: Palette.text-dim;
+                                    font-size: 9px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                }
+                                for label[ix] in root.aspect-labels: OptionChip {
+                                    label: label;
+                                    active: root.aspect-ix == ix;
+                                    clicked => { root.aspect-ix = ix; }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "image": HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "COUNT";
+                                width: 44px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "1"; active: root.n-ix == 0; clicked => { root.n-ix = 0; root.sync-estimate(); } }
+                            OptionChip { label: "2"; active: root.n-ix == 1; clicked => { root.n-ix = 1; root.sync-estimate(); } }
+                            OptionChip { label: "4"; active: root.n-ix == 2; clicked => { root.n-ix = 2; root.sync-estimate(); } }
+                        }
+
+                        // ── 🎞 VIDEO MODE ──────────────────────────────────
+                        if root.gen-mode == "video": Text {
+                            text: "MODEL (" + ImaginariumBridge.selected-video-model + ")";
+                            color: Palette.text-dim;
+                            font-size: 9px * Personas.font-scale;
+                            letter-spacing: 1.2px;
+                        }
+                        if root.gen-mode == "video": ScrollView {
+                            height: 28px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for m in ImaginariumBridge.video-models: OptionChip {
+                                    label: m.label;
+                                    active: ImaginariumBridge.selected-video-model == m.id;
+                                    clicked => {
+                                        ImaginariumBridge.selected-video-model = m.id;
+                                        root.sync-estimate();
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "video": HorizontalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: root.chain-kind == "video" ? "ADD" : "DUR";
+                                width: 34px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            for secs[ix] in root.vdur-secs: OptionChip {
+                                label: secs + "s";
+                                active: root.vdur-ix == ix;
+                                clicked => { root.vdur-ix = ix; root.sync-estimate(); }
+                            }
+                        }
+
+                        if root.gen-mode == "video": HorizontalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "RES";
+                                width: 34px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "AUTO"; active: root.vres-ix == 0; clicked => { root.vres-ix = 0; root.sync-estimate(); } }
+                            OptionChip { label: "480p"; active: root.vres-ix == 1; clicked => { root.vres-ix = 1; root.sync-estimate(); } }
+                            OptionChip { label: "720p"; active: root.vres-ix == 2; clicked => { root.vres-ix = 2; root.sync-estimate(); } }
+                            OptionChip { label: "1080p"; active: root.vres-ix == 3; clicked => { root.vres-ix = 3; root.sync-estimate(); } }
+                        }
+
+                        if root.gen-mode == "video": HorizontalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "AR";
+                                width: 34px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "AUTO"; active: root.vaspect-ix == 0; clicked => { root.vaspect-ix = 0; } }
+                            for label[ix] in root.vaspect-labels: OptionChip {
+                                label: label;
+                                active: root.vaspect-ix == ix + 1;
+                                clicked => { root.vaspect-ix = ix + 1; }
+                            }
+                        }
+
+                        if root.gen-mode == "video" && root.chain-source == "": HorizontalLayout {
+                            spacing: 5px;
+                            Text {
+                                text: "PIPE";
+                                width: 34px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip {
+                                label: "🎬 DIRECT";
+                                active: !root.cinema-on;
+                                clicked => { root.cinema-on = false; root.sync-estimate(); }
+                            }
+                            OptionChip {
+                                label: "✨ CINEMA 1080p";
+                                active: root.cinema-on;
+                                clicked => { root.cinema-on = true; root.sync-estimate(); }
+                            }
+                        }
+
+                        if root.gen-mode == "video" && root.chain-source != "": Rectangle {
+                            height: 24px;
+                            border-radius: Palette.radius-sm;
+                            background: Palette.primary-dim;
+                            border-width: 1px;
+                            border-color: Palette.primary;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 4px;
+                                spacing: 6px;
+                                Text {
+                                    text: (root.chain-kind == "video" ? "⏩ continues " : "🔗 animates ")
+                                        + root.chain-source;
+                                    color: Palette.primary;
+                                    font-size: 10px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                                MiniBtn {
+                                    glyph: "✕";
+                                    clicked => {
+                                        root.chain-source = "";
+                                        root.chain-kind = "";
+                                        root.sync-estimate();
+                                    }
+                                }
+                            }
+                        }
+
+                        // Generate CTA for IMAGE / VIDEO showing live `/v1/estimate` pill
+                        if root.gen-mode == "image" || root.gen-mode == "video": Rectangle {
+                            height: 34px;
+                            border-radius: Palette.radius;
+                            background: (root.busy || root.status != "ok"
+                                         || (root.prompt-input == "" && !(root.gen-mode == "video" && root.chain-kind == "image")))
+                                ? Palette.surface
+                                : (gen-ta.has-hover ? Palette.primary : Palette.primary-dim);
+                            border-width: 1px;
+                            border-color: (root.busy || root.status != "ok") ? Palette.border : Palette.primary;
+                            animate background { duration: 120ms; }
+                            gen-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.fire-generate(); }
+                            }
+                            Text {
+                                text: root.busy ? "WORKING…"
+                                    : root.gen-mode == "video"
+                                        ? (root.chain-kind == "video"
+                                            ? "⏩ EXTEND  (" + ImaginariumBridge.estimate-pill + ")"
+                                            : "🎞 GENERATE VIDEO  (" + ImaginariumBridge.estimate-pill + ")")
+                                    : root.edit-count > 0
+                                        ? "✎ EDIT IMAGE  (" + root.edit-count + " src · " + ImaginariumBridge.estimate-pill + ")"
+                                        : "✦ GENERATE IMAGE  (" + ImaginariumBridge.estimate-pill + ")";
+                                color: (root.busy || root.status != "ok"
+                                        || (root.prompt-input == "" && !(root.gen-mode == "video" && root.chain-kind == "image")))
+                                    ? Palette.text-dim
+                                    : (gen-ta.has-hover ? Palette.on-primary : Palette.text-bright);
+                                font-size: 11px * Personas.font-scale;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // ── 🧊 CRAFT ($0 LOCAL BLENDER 3D & ANIMATED SVG) ──
+                        if root.gen-mode == "craft": HorizontalLayout {
+                            spacing: 6px;
+                            OptionChip {
+                                label: "🧊 3D BLENDER";
+                                active: ImaginariumBridge.craft-kind == "blender";
+                                clicked => { ImaginariumBridge.craft-kind = "blender"; }
+                            }
+                            OptionChip {
+                                label: "✒ ANIMATED SVG";
+                                active: ImaginariumBridge.craft-kind == "svg";
+                                clicked => { ImaginariumBridge.craft-kind = "svg"; }
+                            }
+                        }
+
+                        if root.gen-mode == "craft" && ImaginariumBridge.craft-kind == "blender": Text {
+                            text: ImaginariumBridge.blender-ready
+                                ? "✓ Blender " + ImaginariumBridge.blender-version + " ready · uses selected job when parallax/audio/emblem"
+                                : "⚠ Local Blender not detected on daemon — install Blender 5.2+ on node";
+                            color: ImaginariumBridge.blender-ready ? Palette.success : Palette.warning;
+                            font-size: 9px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+
+                        if root.gen-mode == "craft" && ImaginariumBridge.craft-kind == "blender": ScrollView {
+                            height: 28px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for p in ImaginariumBridge.blender-presets: OptionChip {
+                                    label: p.label;
+                                    active: ImaginariumBridge.selected-blender-preset == p.id;
+                                    clicked => { ImaginariumBridge.selected-blender-preset = p.id; }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "craft" && ImaginariumBridge.craft-kind == "blender": HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "CAM";
+                                width: 32px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "PUSH";  active: ImaginariumBridge.blender-camera == "push_in"; clicked => { ImaginariumBridge.blender-camera = "push_in"; } }
+                            OptionChip { label: "ORBIT"; active: ImaginariumBridge.blender-camera == "reveal_orbit"; clicked => { ImaginariumBridge.blender-camera = "reveal_orbit"; } }
+                            OptionChip { label: "ARC";   active: ImaginariumBridge.blender-camera == "arc_left"; clicked => { ImaginariumBridge.blender-camera = "arc_left"; } }
+                            OptionChip { label: "CRANE"; active: ImaginariumBridge.blender-camera == "crane_up"; clicked => { ImaginariumBridge.blender-camera = "crane_up"; } }
+                        }
+
+                        if root.gen-mode == "craft" && ImaginariumBridge.craft-kind == "blender": HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "LOOK";
+                                width: 32px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "COPPER";  active: ImaginariumBridge.blender-palette == "obsidian_copper"; clicked => { ImaginariumBridge.blender-palette = "obsidian_copper"; } }
+                            OptionChip { label: "NORDIC";  active: ImaginariumBridge.blender-palette == "nordic_slate"; clicked => { ImaginariumBridge.blender-palette = "nordic_slate"; } }
+                            OptionChip { label: "EMERALD"; active: ImaginariumBridge.blender-palette == "emerald_abyss"; clicked => { ImaginariumBridge.blender-palette = "emerald_abyss"; } }
+                            OptionChip { label: "SOLAR";   active: ImaginariumBridge.blender-palette == "solar_ember"; clicked => { ImaginariumBridge.blender-palette = "solar_ember"; } }
+                        }
+
+                        if root.gen-mode == "craft" && ImaginariumBridge.craft-kind == "svg": ScrollView {
+                            height: 28px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for p in ImaginariumBridge.svg-presets: OptionChip {
+                                    label: p.label;
+                                    active: ImaginariumBridge.selected-svg-preset == p.id;
+                                    clicked => { ImaginariumBridge.selected-svg-preset = p.id; }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "craft" && ImaginariumBridge.craft-kind == "svg": Rectangle {
+                            height: 28px;
+                            border-radius: Palette.radius-sm;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: sub-in.has-focus ? Palette.primary : Palette.border;
+                            sub-in := TextInput {
+                                x: 8px;
+                                width: parent.width - 16px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                font-size: 11px * Personas.font-scale;
+                                color: Palette.text;
+                                single-line: true;
+                                text <=> ImaginariumBridge.svg-subtitle;
+                            }
+                            if sub-in.text == "": Text {
+                                x: 8px;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                text: "optional subtitle / secondary stamp line…";
                                 color: Palette.text-dim;
                                 font-size: 10px * Personas.font-scale;
                             }
                         }
-                    }
-                }
 
-                if root.gen-mode == "cut": HorizontalLayout {
-                    spacing: 6px;
-                    OptionChip { label: "+ ▦ CARD"; active: false; clicked => { root.cut-add-card(); } }
-                    OptionChip {
-                        label: "🎵 SCORE";
-                        active: false;
-                        clicked => {
-                            root.score-refresh();
-                            root.score-picker-open = true;
-                        }
-                    }
-                    // Music bed: set via SCORE or an audio job; cleared here.
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.cut-music-label != "": OptionChip {
-                        label: "🎵 " + root.cut-music-label + " ✕";
-                        active: true;
-                        clicked => { root.cut-music-clear(); }
-                    }
-                }
-
-                // Segment editor — chips act on the selected row via cut-set.
-                if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "IN " + Math.round(root.cur.in-s * 10) / 10 + "s";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "−1";  active: false; clicked => { root.cut-set("in", "-1.0"); } }
-                    OptionChip { label: "−½";  active: false; clicked => { root.cut-set("in", "-0.5"); } }
-                    OptionChip { label: "+½";  active: false; clicked => { root.cut-set("in", "0.5"); } }
-                    OptionChip { label: "+1";  active: false; clicked => { root.cut-set("in", "1.0"); } }
-                }
-                if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: root.cur.out-s > root.cur.in-s
-                            ? "OUT " + Math.round(root.cur.out-s * 10) / 10 + "s"
-                            : "OUT end";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "−1";  active: false; clicked => { root.cut-set("out", "-1.0"); } }
-                    OptionChip { label: "−½";  active: false; clicked => { root.cut-set("out", "-0.5"); } }
-                    OptionChip { label: "+½";  active: false; clicked => { root.cut-set("out", "0.5"); } }
-                    OptionChip { label: "+1";  active: false; clicked => { root.cut-set("out", "1.0"); } }
-                }
-                if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "SPEED";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "½×";  active: root.cur.speed-ix == 0; clicked => { root.cut-set("speed", "0"); } }
-                    OptionChip { label: "1×";  active: root.cur.speed-ix == 1; clicked => { root.cut-set("speed", "1"); } }
-                    OptionChip { label: "1½×"; active: root.cur.speed-ix == 2; clicked => { root.cut-set("speed", "2"); } }
-                    OptionChip { label: "2×";  active: root.cur.speed-ix == 3; clicked => { root.cut-set("speed", "3"); } }
-                }
-                if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "GAIN";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "−12"; active: root.cur.gain-ix == 0; clicked => { root.cut-set("gain", "0"); } }
-                    OptionChip { label: "−6";  active: root.cur.gain-ix == 1; clicked => { root.cut-set("gain", "1"); } }
-                    OptionChip { label: "0dB"; active: root.cur.gain-ix == 2; clicked => { root.cut-set("gain", "2"); } }
-                }
-                if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind != 0: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "DUR";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "2s"; active: root.cur.dur-ix == 0; clicked => { root.cut-set("dur", "0"); } }
-                    OptionChip { label: "3s"; active: root.cur.dur-ix == 1; clicked => { root.cut-set("dur", "1"); } }
-                    OptionChip { label: "4s"; active: root.cur.dur-ix == 2; clicked => { root.cut-set("dur", "2"); } }
-                    OptionChip { label: "6s"; active: root.cur.dur-ix == 3; clicked => { root.cut-set("dur", "3"); } }
-                }
-                if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 1: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "ZOOM";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "STATIC"; active: root.cur.zoom-ix == 0; clicked => { root.cut-set("zoom", "0"); } }
-                    OptionChip { label: "PUSH";   active: root.cur.zoom-ix == 1; clicked => { root.cut-set("zoom", "1"); } }
-                    OptionChip { label: "PUSH+";  active: root.cur.zoom-ix == 2; clicked => { root.cut-set("zoom", "2"); } }
-                }
-                if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 2: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "BG";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                    // Swatches mirror CUT_CARD_COLORS Rust-side.
-                    for c[ix] in [#000000, #101418, #B7410E, #0E2A1C]: Rectangle {
-                        width: 24px;
-                        height: 20px;
-                        border-radius: Palette.radius-sm;
-                        background: c;
-                        border-width: root.cur.color-ix == ix ? 2px : 1px;
-                        border-color: root.cur.color-ix == ix ? Palette.primary : Palette.border;
-                        sw-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.cut-set("color", ix); }
-                        }
-                    }
-                }
-                if root.gen-mode == "cut" && root.cut-has-sel: HorizontalLayout {
-                    spacing: 4px;
-                    OptionChip {
-                        label: "💬 SET CAPTION";
-                        active: root.cur.caption != "";
-                        clicked => { root.cut-set("caption", root.prompt-input); }
-                    }
-                    if root.cur.caption != "": OptionChip {
-                        label: "✕ CLEAR";
-                        active: false;
-                        clicked => { root.cut-set("caption-clear", ""); }
-                    }
-                }
-
-                // Style: letterbox · fades · loudnorm (the U2b style block).
-                if root.gen-mode == "cut": HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "LOOK";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "PLAIN";  active: root.cut-letterbox-ix == 0; clicked => { root.cut-letterbox-ix = 0; } }
-                    OptionChip { label: "BARS";   active: root.cut-letterbox-ix == 1; clicked => { root.cut-letterbox-ix = 1; } }
-                    OptionChip { label: "REVEAL"; active: root.cut-letterbox-ix == 2; clicked => { root.cut-letterbox-ix = 2; } }
-                }
-                if root.gen-mode == "cut": HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "FINISH";
-                        width: 58px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "CUTS";   active: root.cut-fades-ix == 0; clicked => { root.cut-fades-ix = 0; } }
-                    OptionChip { label: "SOFT";   active: root.cut-fades-ix == 1; clicked => { root.cut-fades-ix = 1; } }
-                    OptionChip { label: "FILM";   active: root.cut-fades-ix == 2; clicked => { root.cut-fades-ix = 2; } }
-                    OptionChip { label: "♪ NORM"; active: root.cut-loudnorm; clicked => { root.cut-loudnorm = !root.cut-loudnorm; } }
-                }
-
-                if root.gen-mode == "cut": Rectangle {
-                    height: 36px;
-                    border-radius: Palette.radius;
-                    background: (root.busy || root.status != "ok" || root.cut-segments.length == 0)
-                        ? Palette.surface
-                        : (cutgo-ta.has-hover ? Palette.primary : Palette.primary-dim);
-                    border-width: 1px;
-                    border-color: (root.busy || root.status != "ok" || root.cut-segments.length == 0)
-                        ? Palette.border : Palette.primary;
-                    animate background { duration: 120ms; }
-                    cutgo-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            if (!root.busy && root.status == "ok" && root.cut-segments.length > 0) {
-                                root.cut-render();
+                        if root.gen-mode == "craft" && ImaginariumBridge.craft-kind == "svg": HorizontalLayout {
+                            spacing: 4px;
+                            OptionChip { label: "CYBER";  active: ImaginariumBridge.svg-theme == "cyber_hud"; clicked => { ImaginariumBridge.svg-theme = "cyber_hud"; } }
+                            OptionChip { label: "NOIR";   active: ImaginariumBridge.svg-theme == "noir"; clicked => { ImaginariumBridge.svg-theme = "noir"; } }
+                            OptionChip { label: "VHS";    active: ImaginariumBridge.svg-theme == "vhs"; clicked => { ImaginariumBridge.svg-theme = "vhs"; } }
+                            OptionChip {
+                                label: ImaginariumBridge.svg-transparent ? "◈ ALPHA WEBM" : "▣ MP4";
+                                active: ImaginariumBridge.svg-transparent;
+                                clicked => { ImaginariumBridge.svg-transparent = !ImaginariumBridge.svg-transparent; }
                             }
                         }
-                    }
-                    Text {
-                        text: root.busy ? "WORKING…" : "✂ RENDER THE CUT  (free · on-node)";
-                        color: (root.busy || root.status != "ok" || root.cut-segments.length == 0)
-                            ? Palette.text-dim : Palette.text-bright;
-                        font-size: 11px * Personas.font-scale;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
 
-                // Armed edit sources (A4): each chip is one library ref, ✕ disarms.
-                if root.gen-mode == "image" && root.edit-count > 0: HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "✎";
-                        width: 14px;
-                        color: Palette.primary;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                    }
-                    for src in root.edit-sources: OptionChip {
-                        label: src.name + " ✕";
-                        active: true;
-                        clicked => { root.edit-remove(src.path); }
-                    }
-                }
-
-                if root.gen-mode == "image": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "MODEL";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "AUTO";    active: root.model-ix == 0; clicked => { root.model-ix = 0; } }
-                    OptionChip { label: "FAST";    active: root.model-ix == 1; clicked => { root.model-ix = 1; } }
-                    OptionChip { label: "QUALITY"; active: root.model-ix == 2; clicked => { root.model-ix = 2; } }
-                }
-
-                if root.gen-mode == "image": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "RATIO";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    for label[ix] in root.aspect-labels: OptionChip {
-                        label: label;
-                        active: root.aspect-ix == ix;
-                        clicked => { root.aspect-ix = ix; }
-                    }
-                }
-
-                if root.gen-mode == "image": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "COUNT";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "1"; active: root.n-ix == 0; clicked => { root.n-ix = 0; } }
-                    OptionChip { label: "2"; active: root.n-ix == 1; clicked => { root.n-ix = 1; } }
-                    OptionChip { label: "4"; active: root.n-ix == 2; clicked => { root.n-ix = 2; } }
-                }
-
-                // ── Video controls (A2) ─────────────────────────────────
-                if root.gen-mode == "video": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "MODEL";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "AUTO"; active: root.vmodel-ix == 0; clicked => { root.vmodel-ix = 0; } }
-                    OptionChip { label: "STD";  active: root.vmodel-ix == 1; clicked => { root.vmodel-ix = 1; } }
-                    OptionChip { label: "V1.5"; active: root.vmodel-ix == 2; clicked => { root.vmodel-ix = 2; } }
-                }
-
-                if root.gen-mode == "video": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: root.chain-kind == "video" ? "ADD s" : "LENGTH";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    for secs[ix] in root.vdur-secs: OptionChip {
-                        label: secs + "s";
-                        active: root.vdur-ix == ix;
-                        clicked => { root.vdur-ix = ix; }
-                    }
-                }
-
-                if root.gen-mode == "video": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "RES";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "AUTO"; active: root.vres-ix == 0; clicked => { root.vres-ix = 0; } }
-                    OptionChip { label: "480p"; active: root.vres-ix == 1; clicked => { root.vres-ix = 1; } }
-                    OptionChip { label: "720p"; active: root.vres-ix == 2; clicked => { root.vres-ix = 2; } }
-                    // 1080p is video-1.5 = I2V-only upstream — offer it only
-                    // when an image source is chained (mirrors the matrix).
-                    if root.chain-kind == "image": OptionChip {
-                        label: "1080p";
-                        active: root.vres-ix == 3;
-                        clicked => { root.vres-ix = 3; }
-                    }
-                }
-
-                if root.gen-mode == "video": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "RATIO";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip { label: "AUTO"; active: root.vaspect-ix == 0; clicked => { root.vaspect-ix = 0; } }
-                    for label[ix] in root.vaspect-labels: OptionChip {
-                        label: label;
-                        active: root.vaspect-ix == ix + 1;
-                        clicked => { root.vaspect-ix = ix + 1; }
-                    }
-                }
-
-                // Cinematic pipeline toggle (T2I2V): only offered when nothing
-                // is chained — a chained source already picks the modality.
-                if root.gen-mode == "video" && root.chain-source == "": HorizontalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "PIPE";
-                        width: 52px;
-                        color: Palette.text-dim;
-                        font-size: 9px * Personas.font-scale;
-                        letter-spacing: 1.5px;
-                        vertical-alignment: center;
-                    }
-                    OptionChip {
-                        label: "🎬 DIRECT";
-                        active: !root.cinema-on;
-                        clicked => { root.cinema-on = false; }
-                    }
-                    OptionChip {
-                        label: "✨ CINEMA (still → 1080p)";
-                        active: root.cinema-on;
-                        clicked => { root.cinema-on = true; }
-                    }
-                }
-
-                // Chain source chip: what this video continues from (A3).
-                if root.gen-mode == "video" && root.chain-source != "": Rectangle {
-                    height: 24px;
-                    border-radius: Palette.radius-sm;
-                    background: Palette.primary-dim;
-                    border-width: 1px;
-                    border-color: Palette.primary;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 4px;
-                        spacing: 6px;
-                        Text {
-                            text: (root.chain-kind == "video" ? "⏩ continues " : "🔗 animates ")
-                                + root.chain-source;
-                            color: Palette.primary;
-                            font-size: 10px * Personas.font-scale;
-                            vertical-alignment: center;
-                            overflow: elide;
-                            horizontal-stretch: 1;
+                        if root.gen-mode == "craft": HorizontalLayout {
+                            spacing: 5px;
+                            for d in [4, 6, 8]: OptionChip {
+                                label: d + "s";
+                                active: ImaginariumBridge.craft-dur-s == d;
+                                clicked => { ImaginariumBridge.craft-dur-s = d; }
+                            }
+                            for ar in ["16:9", "21:9", "9:16", "1:1"]: OptionChip {
+                                label: ar;
+                                active: ImaginariumBridge.craft-aspect == ar;
+                                clicked => { ImaginariumBridge.craft-aspect = ar; }
+                            }
                         }
-                        Rectangle {
-                            width: 18px;
-                            background: clear-ta.has-hover ? Palette.surface-hi : transparent;
-                            border-radius: Palette.radius-sm;
-                            clear-ta := TouchArea {
+
+                        if root.gen-mode == "craft": Rectangle {
+                            height: 34px;
+                            border-radius: Palette.radius;
+                            background: (root.busy || root.status != "ok")
+                                ? Palette.surface
+                                : (craft-ta.has-hover ? Palette.primary : Palette.primary-dim);
+                            border-width: 1px;
+                            border-color: (root.busy || root.status != "ok") ? Palette.border : Palette.primary;
+                            craft-ta := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.chain-source = ""; root.chain-kind = ""; root.vres-ix = min(root.vres-ix, 2); }
+                                clicked => { root.fire-generate(); }
                             }
                             Text {
-                                text: "✕";
+                                text: root.busy ? "RENDERING LOCALLY…"
+                                    : ImaginariumBridge.craft-kind == "svg"
+                                        ? "✒ RENDER ANIMATED SVG  ($0 · local)"
+                                        : "🧊 RENDER BLENDER 3D  ($0 · local)";
+                                color: (root.busy || root.status != "ok")
+                                    ? Palette.text-dim
+                                    : (craft-ta.has-hover ? Palette.on-primary : Palette.text-bright);
+                                font-size: 11px * Personas.font-scale;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // ── 🎛 FORGE MK2 & SCREENING ROOM INBOX ────────────
+                        if root.gen-mode == "forge": HorizontalLayout {
+                            spacing: 6px;
+                            OptionChip {
+                                label: "⚡ VISUAL & AUDIO FORGE";
+                                active: ImaginariumBridge.forge-subtab == "visual";
+                                clicked => { ImaginariumBridge.forge-subtab = "visual"; }
+                            }
+                            OptionChip {
+                                label: "🎬 REVIEWS (" + ImaginariumBridge.pending-reviews-count + ")";
+                                active: ImaginariumBridge.forge-subtab == "reviews";
+                                clicked => {
+                                    ImaginariumBridge.forge-subtab = "reviews";
+                                    ImaginariumBridge.refresh-reviews();
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "forge" && ImaginariumBridge.forge-subtab == "visual": Text {
+                            text: "60fps WGSL / ISF GPU Shaders · Audio Forge ("
+                                + ImaginariumBridge.audio-synth-count + " pure-Rust synths)";
+                            color: Palette.text-dim;
+                            font-size: 9px * Personas.font-scale;
+                        }
+
+                        if root.gen-mode == "forge" && ImaginariumBridge.forge-subtab == "visual": ScrollView {
+                            height: 28px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                alignment: start;
+                                for vp in ImaginariumBridge.visual-presets: OptionChip {
+                                    label: vp.label;
+                                    active: ImaginariumBridge.selected-visual-preset == vp.id;
+                                    clicked => { ImaginariumBridge.selected-visual-preset = vp.id; }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "forge" && ImaginariumBridge.forge-subtab == "visual": HorizontalLayout {
+                            spacing: 6px;
+                            StageActionPill {
+                                label: "📸 CAPTURE STILL ($0)";
+                                primary-accent: true;
+                                clicked => {
+                                    if (!root.busy && root.status == "ok") {
+                                        ImaginariumBridge.render-visual-preset(true);
+                                    }
+                                }
+                            }
+                            StageActionPill {
+                                label: "🎞 RENDER 6S ($0)";
+                                primary-accent: false;
+                                clicked => {
+                                    if (!root.busy && root.status == "ok") {
+                                        ImaginariumBridge.render-visual-preset(false);
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "forge" && ImaginariumBridge.forge-subtab == "visual": HorizontalLayout {
+                            spacing: 6px;
+                            StageActionPill {
+                                label: "🌐 LIVE VJ STAGE";
+                                primary-accent: false;
+                                clicked => { ImaginariumBridge.open-browser-stage("vj"); }
+                            }
+                            StageActionPill {
+                                label: "🌐 SCREENING ROOM";
+                                primary-accent: false;
+                                clicked => { ImaginariumBridge.open-browser-stage("reviews"); }
+                            }
+                        }
+
+                        // Native Screening Room Review Inbox
+                        if root.gen-mode == "forge" && ImaginariumBridge.forge-subtab == "reviews": VerticalLayout {
+                            spacing: 5px;
+                            for rev in ImaginariumBridge.reviews: Rectangle {
+                                height: 28px;
+                                border-radius: Palette.radius-sm;
+                                background: ImaginariumBridge.selected-review-id == rev.id
+                                    ? Palette.primary-dim
+                                    : (rev-ta.has-hover ? Palette.surface-hi : Palette.surface);
+                                border-width: 1px;
+                                border-color: ImaginariumBridge.selected-review-id == rev.id ? Palette.primary : Palette.border;
+                                rev-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { ImaginariumBridge.pick-review(rev.id); }
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: (rev.status == "pending" ? "● " : "✓ ") + rev.title;
+                                        color: rev.status == "pending" ? Palette.warning : Palette.text-bright;
+                                        font-size: 10px * Personas.font-scale;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: rev.count + "x · " + rev.status;
+                                        color: Palette.text-dim;
+                                        font-size: 9px * Personas.font-scale;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            if ImaginariumBridge.reviews.length == 0: Text {
+                                text: "no Screening Room reviews yet — when APEX proposes A/B candidates via imaginarium_review_create, vote on them right here";
                                 color: Palette.text-dim;
-                                font-size: 10px;
+                                font-size: 10px * Personas.font-scale;
+                                wrap: word-wrap;
+                            }
+
+                            if ImaginariumBridge.selected-review-id != "": VerticalLayout {
+                                spacing: 4px;
+                                if ImaginariumBridge.selected-review-question != "": Text {
+                                    text: ImaginariumBridge.selected-review-question;
+                                    color: Palette.secondary;
+                                    font-size: 10px * Personas.font-scale;
+                                    wrap: word-wrap;
+                                }
+                                for cand in ImaginariumBridge.review-candidates: Rectangle {
+                                    height: 26px;
+                                    border-radius: Palette.radius-sm;
+                                    background: cand.selected ? Palette.primary-dim : Palette.surface;
+                                    border-width: 1px;
+                                    border-color: cand.selected ? Palette.primary : Palette.border;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        spacing: 6px;
+                                        OptionChip {
+                                            y: 1px;
+                                            label: (cand.selected ? "☑ " : "☐ ") + cand.label;
+                                            active: cand.selected;
+                                            clicked => { ImaginariumBridge.toggle-review-candidate(cand.id); }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        OptionChip {
+                                            y: 1px;
+                                            label: "👁 PREVIEW";
+                                            active: false;
+                                            clicked => { ImaginariumBridge.preview-review-candidate(cand.index); }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    StageActionPill {
+                                        label: "✓ APPROVE";
+                                        primary-accent: true;
+                                        clicked => { ImaginariumBridge.decide-review("approved", root.prompt-input); }
+                                    }
+                                    StageActionPill {
+                                        label: "↻ ITERATE";
+                                        primary-accent: false;
+                                        clicked => { ImaginariumBridge.decide-review("iterate", root.prompt-input); }
+                                    }
+                                    StageActionPill {
+                                        label: "✕ REJECT";
+                                        primary-accent: false;
+                                        clicked => { ImaginariumBridge.decide-review("rejected", root.prompt-input); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── ✂ CUTTING ROOM v1.1 ────────────────────────────
+                        if root.gen-mode == "cut": Text {
+                            text: root.cut-total == "" ? "TIMELINE — click a done job below to add it"
+                                                       : "TIMELINE — " + root.cut-total;
+                            color: Palette.text-dim;
+                            font-size: 9px * Personas.font-scale;
+                            letter-spacing: 1.2px;
+                            overflow: elide;
+                        }
+
+                        if root.gen-mode == "cut": Rectangle {
+                            height: min(110px, max(42px, root.cut-segments.length * 44px));
+                            ScrollView {
+                                width: parent.width;
+                                height: parent.height;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    alignment: start;
+                                    for seg[ix] in root.cut-segments: CutRow {
+                                        seg: seg;
+                                        selected: root.cut-selected == ix;
+                                        pick => { root.cut-selected = ix; }
+                                        move-up => { root.cut-move(ix, -1); }
+                                        move-down => { root.cut-move(ix, 1); }
+                                        remove => { root.cut-remove(ix); }
+                                    }
+                                    if root.cut-segments.length == 0: Text {
+                                        text: "empty reel — add finished jobs, or a card ▦";
+                                        color: Palette.text-dim;
+                                        font-size: 10px * Personas.font-scale;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "cut": HorizontalLayout {
+                            spacing: 5px;
+                            OptionChip { label: "+ ▦ CARD"; active: false; clicked => { root.cut-add-card(); } }
+                            OptionChip {
+                                label: "🎵 SCORE";
+                                active: false;
+                                clicked => {
+                                    root.score-refresh();
+                                    root.score-picker-open = true;
+                                }
+                            }
+                            if root.selected-job != "": OptionChip {
+                                label: "+ ◈ ALPHA";
+                                active: false;
+                                clicked => { ImaginariumBridge.cut-add-overlay(); }
+                            }
+                            if root.cut-music-label != "": OptionChip {
+                                label: "🎵 " + root.cut-music-label + " ✕";
+                                active: true;
+                                clicked => { root.cut-music-clear(); }
+                            }
+                        }
+
+                        if root.gen-mode == "cut" && ImaginariumBridge.cut-overlays.length > 0: ScrollView {
+                            height: 26px;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                alignment: start;
+                                for ov in ImaginariumBridge.cut-overlays: OptionChip {
+                                    label: "◈ " + ov.name + " ✕";
+                                    active: true;
+                                    clicked => { ImaginariumBridge.cut-remove-overlay(ov.path); }
+                                }
+                            }
+                        }
+
+                        if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "IN " + Math.round(root.cur.in-s * 10) / 10 + "s";
+                                width: 54px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "−1"; active: false; clicked => { root.cut-set("in", "-1.0"); } }
+                            OptionChip { label: "−½"; active: false; clicked => { root.cut-set("in", "-0.5"); } }
+                            OptionChip { label: "+½"; active: false; clicked => { root.cut-set("in", "0.5"); } }
+                            OptionChip { label: "+1"; active: false; clicked => { root.cut-set("in", "1.0"); } }
+                        }
+                        if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: root.cur.out-s > root.cur.in-s
+                                    ? "OUT " + Math.round(root.cur.out-s * 10) / 10 + "s"
+                                    : "OUT end";
+                                width: 54px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "−1"; active: false; clicked => { root.cut-set("out", "-1.0"); } }
+                            OptionChip { label: "−½"; active: false; clicked => { root.cut-set("out", "-0.5"); } }
+                            OptionChip { label: "+½"; active: false; clicked => { root.cut-set("out", "0.5"); } }
+                            OptionChip { label: "+1"; active: false; clicked => { root.cut-set("out", "1.0"); } }
+                        }
+                        if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "SPEED";
+                                width: 54px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "½×";  active: root.cur.speed-ix == 0; clicked => { root.cut-set("speed", "0"); } }
+                            OptionChip { label: "1×";  active: root.cur.speed-ix == 1; clicked => { root.cut-set("speed", "1"); } }
+                            OptionChip { label: "1½×"; active: root.cur.speed-ix == 2; clicked => { root.cut-set("speed", "2"); } }
+                            OptionChip { label: "2×";  active: root.cur.speed-ix == 3; clicked => { root.cut-set("speed", "3"); } }
+                        }
+                        // Cutting Room v1.1: MUTE (-96dB, ix=-1) · -12 (0) · -6 (1) · 0dB (2)
+                        if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 0: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "GAIN";
+                                width: 54px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "MUTE"; active: root.cur.gain-ix == -1; clicked => { root.cut-set("gain", "-1"); } }
+                            OptionChip { label: "−12";  active: root.cur.gain-ix == 0;  clicked => { root.cut-set("gain", "0"); } }
+                            OptionChip { label: "−6";   active: root.cur.gain-ix == 1;  clicked => { root.cut-set("gain", "1"); } }
+                            OptionChip { label: "0dB";  active: root.cur.gain-ix == 2;  clicked => { root.cut-set("gain", "2"); } }
+                        }
+                        if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind != 0: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "DUR";
+                                width: 54px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "2s"; active: root.cur.dur-ix == 0; clicked => { root.cut-set("dur", "0"); } }
+                            OptionChip { label: "3s"; active: root.cur.dur-ix == 1; clicked => { root.cut-set("dur", "1"); } }
+                            OptionChip { label: "4s"; active: root.cur.dur-ix == 2; clicked => { root.cut-set("dur", "2"); } }
+                            OptionChip { label: "6s"; active: root.cur.dur-ix == 3; clicked => { root.cut-set("dur", "3"); } }
+                        }
+                        if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 1: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "ZOOM";
+                                width: 54px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "STATIC"; active: root.cur.zoom-ix == 0; clicked => { root.cut-set("zoom", "0"); } }
+                            OptionChip { label: "PUSH";   active: root.cur.zoom-ix == 1; clicked => { root.cut-set("zoom", "1"); } }
+                            OptionChip { label: "PUSH+";  active: root.cur.zoom-ix == 2; clicked => { root.cut-set("zoom", "2"); } }
+                        }
+                        if root.gen-mode == "cut" && root.cut-has-sel && root.cur.kind == 2: HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "BG";
+                                width: 54px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            for c[ix] in [#000000, #101418, #B7410E, #0E2A1C]: Rectangle {
+                                width: 24px;
+                                height: 20px;
+                                border-radius: Palette.radius-sm;
+                                background: c;
+                                border-width: root.cur.color-ix == ix ? 2px : 1px;
+                                border-color: root.cur.color-ix == ix ? Palette.primary : Palette.border;
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.cut-set("color", ix); }
+                                }
+                            }
+                        }
+                        if root.gen-mode == "cut" && root.cut-has-sel: HorizontalLayout {
+                            spacing: 4px;
+                            OptionChip {
+                                label: "💬 SET CAPTION";
+                                active: root.cur.caption != "";
+                                clicked => { root.cut-set("caption", root.prompt-input); }
+                            }
+                            if root.cur.caption != "": OptionChip {
+                                label: "✕ CLEAR";
+                                active: false;
+                                clicked => { root.cut-set("caption-clear", ""); }
+                            }
+                        }
+
+                        if root.gen-mode == "cut": HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "TRANS";
+                                width: 46px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "CUT";     active: ImaginariumBridge.cut-transition-ix == 0; clicked => { ImaginariumBridge.cut-transition-ix = 0; } }
+                            OptionChip { label: "DIP BLK"; active: ImaginariumBridge.cut-transition-ix == 1; clicked => { ImaginariumBridge.cut-transition-ix = 1; } }
+                            OptionChip { label: "FLASH";   active: ImaginariumBridge.cut-transition-ix == 2; clicked => { ImaginariumBridge.cut-transition-ix = 2; } }
+                            OptionChip { label: "FADE";    active: ImaginariumBridge.cut-transition-ix == 3; clicked => { ImaginariumBridge.cut-transition-ix = 3; } }
+                        }
+
+                        if root.gen-mode == "cut": HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "LOOK";
+                                width: 46px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "PLAIN";  active: root.cut-letterbox-ix == 0; clicked => { root.cut-letterbox-ix = 0; } }
+                            OptionChip { label: "BARS";   active: root.cut-letterbox-ix == 1; clicked => { root.cut-letterbox-ix = 1; } }
+                            OptionChip { label: "REVEAL"; active: root.cut-letterbox-ix == 2; clicked => { root.cut-letterbox-ix = 2; } }
+                            OptionChip { label: "♪ NORM"; active: root.cut-loudnorm; clicked => { root.cut-loudnorm = !root.cut-loudnorm; } }
+                        }
+
+                        if root.gen-mode == "cut": HorizontalLayout {
+                            spacing: 4px;
+                            Text {
+                                text: "FADES";
+                                width: 46px;
+                                color: Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                            OptionChip { label: "OFF";  active: root.cut-fades-ix == 0; clicked => { root.cut-fades-ix = 0; } }
+                            OptionChip { label: "SOFT"; active: root.cut-fades-ix == 1; clicked => { root.cut-fades-ix = 1; } }
+                            OptionChip { label: "FILM"; active: root.cut-fades-ix == 2; clicked => { root.cut-fades-ix = 2; } }
+                        }
+
+                        if root.gen-mode == "cut": Rectangle {
+                            height: 34px;
+                            border-radius: Palette.radius;
+                            background: (root.busy || root.status != "ok" || root.cut-segments.length == 0)
+                                ? Palette.surface
+                                : (cutgo-ta.has-hover ? Palette.primary : Palette.primary-dim);
+                            border-width: 1px;
+                            border-color: (root.busy || root.status != "ok" || root.cut-segments.length == 0)
+                                ? Palette.border : Palette.primary;
+                            cutgo-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if (!root.busy && root.status == "ok" && root.cut-segments.length > 0) {
+                                        root.cut-render();
+                                    }
+                                }
+                            }
+                            Text {
+                                text: root.busy ? "WORKING…" : "✂ RENDER THE CUT  ($0 · on-node)";
+                                color: (root.busy || root.status != "ok" || root.cut-segments.length == 0)
+                                    ? Palette.text-dim
+                                    : (cutgo-ta.has-hover ? Palette.on-primary : Palette.text-bright);
+                                font-size: 11px * Personas.font-scale;
+                                font-weight: 700;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -920,52 +1482,22 @@ export component ImagineView {
                     }
                 }
 
-                // Generate — disabled while busy/offline; shows the rough spend.
-                if root.gen-mode != "cut": Rectangle {
-                    height: 36px;
-                    border-radius: Palette.radius;
-                    background: (root.busy || root.status != "ok"
-                                 || (root.prompt-input == "" && !(root.gen-mode == "video" && root.chain-kind == "image")))
-                        ? Palette.surface
-                        : (gen-ta.has-hover ? Palette.primary : Palette.primary-dim);
-                    border-width: 1px;
-                    border-color: (root.busy || root.status != "ok") ? Palette.border : Palette.primary;
-                    animate background { duration: 120ms; }
-                    gen-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.fire-generate(); }
-                    }
-                    Text {
-                        text: root.busy ? "WORKING…"
-                            : root.gen-mode == "video"
-                                ? (root.chain-kind == "video" ? "⏩ EXTEND  (" + root.video-cost + ")"
-                                   : "🎞 GENERATE  (" + root.video-cost + ")")
-                            : root.edit-count > 0
-                                ? "✎ EDIT IMAGE  (" + root.edit-count + " src)"
-                                : "✦ GENERATE  (~$" + (root.model-ix == 2 ? "0.05" : "0.02") + "/img)";
-                        color: (root.busy || root.status != "ok"
-                                || (root.prompt-input == "" && !(root.gen-mode == "video" && root.chain-kind == "image")))
-                            ? Palette.text-dim : Palette.text-bright;
-                        font-size: 11px * Personas.font-scale;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
+                Rectangle { height: 1px; background: Palette.border; }
 
                 Text {
-                    text: "JOBS ON THIS NODE";
+                    text: "SHARED NODE LIBRARY";
                     color: Palette.text-dim;
                     font-size: 9px * Personas.font-scale;
                     letter-spacing: 1.5px;
-                    height: 20px;
+                    height: 16px;
                     vertical-alignment: center;
                 }
 
                 ScrollView {
-                    vertical-stretch: 1;
+                    vertical-stretch: 4;
+                    min-height: 80px;
                     VerticalLayout {
-                        spacing: 6px;
+                        spacing: 5px;
                         alignment: start;
                         for job in root.jobs: JobRow {
                             job: job;
@@ -979,7 +1511,7 @@ export component ImagineView {
                             }
                         }
                         if root.jobs.length == 0: Text {
-                            text: root.status == "ok" ? "no jobs yet — generate something ✦" : "";
+                            text: root.status == "ok" ? "no jobs yet — generate or craft something ✦" : "";
                             color: Palette.text-dim;
                             font-size: 11px * Personas.font-scale;
                         }
@@ -989,22 +1521,105 @@ export component ImagineView {
 
             Rectangle { width: 1px; background: Palette.border; }
 
-            // ── Preview pane / the stage ────────────────────────────────
+            // ── Right Stage / Preview Pane ──────────────────────────────
             stage := Rectangle {
                 horizontal-stretch: 1;
                 background: Palette.bg;
 
                 if root.preview-kind == "image" || root.video-live: Image {
                     x: 14px;
-                    y: 14px;
+                    y: 42px;
                     width: parent.width - 28px;
-                    height: parent.height - (root.video-live ? 76px : 46px);
+                    height: parent.height - (root.video-live ? 108px : 78px);
                     source: root.preview;
                     image-fit: contain;
                 }
-                if root.preview-kind != "image" && !root.video-live: VerticalLayout {
+
+                // Client-side Audio Job Player (`media_player.rs`, `MediaSurface::Imaginarium`)
+                if root.audio-live: Rectangle {
+                    width: min(parent.width - 40px, 440px);
+                    height: 150px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Palette.radius;
+                    background: Palette.surface;
+                    border-width: 1px;
+                    border-color: Palette.border-hi;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        alignment: center;
+
+                        Text {
+                            text: "🎵 " + (ImaginariumBridge.active-audio-label != ""
+                                ? ImaginariumBridge.active-audio-label
+                                : root.selected-job);
+                            color: Palette.text-bright;
+                            font-size: 13px * Personas.font-scale;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: center;
+
+                            StageActionPill {
+                                label: (MediaBridge.active-surface == "imaginarium" && MediaBridge.state == "playing")
+                                    ? "⏸ PAUSE" : "▶ PLAY";
+                                primary-accent: true;
+                                clicked => { MediaBridge.toggle-imaginarium-audio(); }
+                            }
+                            StageActionPill {
+                                label: "⏹ STOP";
+                                primary-accent: false;
+                                clicked => { MediaBridge.stop-imaginarium-audio(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            aud-track := Rectangle {
+                                height: 8px;
+                                y: (parent.height - self.height) / 2;
+                                horizontal-stretch: 1;
+                                border-radius: 4px;
+                                background: Palette.surface-hi;
+                                aud-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (aud-track.width > 1px) {
+                                            MediaBridge.seek-imaginarium-audio(
+                                                max(0.0, min(1.0, aud-ta.pressed-x / aud-track.width)));
+                                        }
+                                    }
+                                }
+                                Rectangle {
+                                    x: 0;
+                                    width: parent.width * (MediaBridge.active-surface == "imaginarium"
+                                        ? min(1.0, max(0.0, MediaBridge.progress)) : 0.0);
+                                    height: parent.height;
+                                    border-radius: 4px;
+                                    background: Palette.primary;
+                                }
+                            }
+                            Text {
+                                text: MediaBridge.active-surface == "imaginarium"
+                                    ? MediaBridge.time-label : "0:00";
+                                color: Palette.text-dim;
+                                font-size: 10px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                if root.preview-kind != "image" && !root.video-live && !root.audio-live: VerticalLayout {
                     alignment: center;
                     spacing: 8px;
+                    padding: 24px;
                     Text {
                         text: root.preview-kind == "video" ? "🎬"
                             : root.preview-kind == "error" ? "⚠" : "🖼";
@@ -1015,16 +1630,16 @@ export component ImagineView {
                     Text {
                         text: root.preview-kind == "video"
                                 ? (root.video-state == "rendering"
-                                   ? "🎞 rendering upstream — the rail tracks it; this pane comes alive when it lands"
-                                   : "video job — no local preview (needs ffmpeg/ffprobe on this node)")
+                                   ? "🎞 rendering on daemon — the rail tracks it and arms ▶ when it lands"
+                                   : "video job — local preview unavailable (requires ffmpeg/ffprobe)")
                             : root.preview-kind == "error" ? ""
                             : (root.status == "offline"
-                                ? "imaginarium node unreachable — is imaginarium.service running?"
+                                ? "Imaginarium daemon unreachable — is imaginarium.service running on :8791?"
                             : root.status == "auth"
-                                ? "the node rejected the token — /etc/imaginarium/env and /etc/agentd/env must carry the SAME IMAGINARIUM_TOKEN (restart both services after fixing)"
+                                ? "Token rejected — /etc/imaginarium/env and /etc/agentd/env must carry matching IMAGINARIUM_TOKEN"
                             : root.status == "unconfigured"
-                                ? "no token — agentd has no IMAGINARIUM_TOKEN yet. Provision with install.sh --imaginarium (docs/imaginarium.md), then hit ⟳"
-                                : "generate an image, or pick a job from the list");
+                                ? "No IMAGINARIUM_TOKEN configured — provision with install.sh --imaginarium, then hit ⟳"
+                                : "Generate an image/video, craft a $0 Blender/SVG clip, or select any library job");
                         color: Palette.text-dim;
                         font-size: 12px * Personas.font-scale;
                         horizontal-alignment: center;
@@ -1032,74 +1647,79 @@ export component ImagineView {
                     }
                 }
 
-                // ChainBar (A3): feed the selected result into the next verb.
-                // Grows as targets ship — image→ANIMATE (I2V), video→EXTEND.
-                if root.selected-job != "" && root.gen-mode != "cut"
-                   && root.preview-kind == "image": Rectangle {
-                    height: 26px;
-                    width: edit-chip-row.preferred-width + 16px;
-                    x: parent.width - self.width - 14px;
-                    y: 40px;
+                // Multi-asset / decomposed RGBA layer selector (`?i=N`)
+                if ImaginariumBridge.job-assets.length > 1: Rectangle {
+                    x: 14px;
+                    y: 8px;
+                    height: 28px;
+                    width: min(parent.width * 0.52, layer-row.preferred-width + 12px);
                     border-radius: Palette.radius-sm;
-                    background: edit-ta.has-hover ? Palette.secondary : Palette.surface;
+                    background: Palette.surface;
                     border-width: 1px;
-                    border-color: Palette.secondary;
-                    animate background { duration: 120ms; }
-                    edit-ta := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.edit-add(root.selected-job); }
-                    }
-                    edit-chip-row := HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        Text {
-                            text: "✎ EDIT";
-                            color: edit-ta.has-hover ? Palette.text-bright : Palette.secondary;
-                            font-size: 10px * Personas.font-scale;
-                            font-weight: 700;
-                            vertical-alignment: center;
+                    border-color: Palette.border;
+                    ScrollView {
+                        width: parent.width;
+                        height: parent.height;
+                        layer-row := HorizontalLayout {
+                            padding-left: 4px;
+                            padding-right: 4px;
+                            spacing: 4px;
+                            alignment: start;
+                            for asset in ImaginariumBridge.job-assets: OptionChip {
+                                y: 2px;
+                                label: asset.label;
+                                active: ImaginariumBridge.selected-asset-index == asset.index;
+                                clicked => { ImaginariumBridge.select-asset(asset.index); }
+                            }
                         }
                     }
                 }
 
-                if root.selected-job != "" && root.gen-mode != "cut"
-                   && (root.preview-kind == "image" || root.video-live): Rectangle {
-                    height: 26px;
-                    width: chain-row.preferred-width + 16px;
-                    x: parent.width - self.width - 14px;
+                // Top-right Stage Action Bar (`💾 SAVE`, `◇ LAYERS`, `✎ EDIT`, `✦ ANIMATE` / `⏩ EXTEND`)
+                if root.selected-job != "": HorizontalLayout {
+                    x: parent.width - self.preferred-width - 14px;
                     y: 8px;
-                    border-radius: Palette.radius-sm;
-                    background: chain-ta.has-hover ? Palette.primary : Palette.primary-dim;
-                    border-width: 1px;
-                    border-color: Palette.primary;
-                    animate background { duration: 120ms; }
-                    chain-ta := TouchArea {
-                        mouse-cursor: pointer;
+                    spacing: 6px;
+
+                    if root.preview-kind == "image" || root.video-live || root.audio-live: StageActionPill {
+                        label: "💾 SAVE";
+                        primary-accent: false;
+                        clicked => { ImaginariumBridge.save-to-workspace(); }
+                    }
+
+                    if root.preview-kind == "image" && root.gen-mode != "cut": StageActionPill {
+                        label: "◇ LAYERS";
+                        primary-accent: false;
+                        clicked => {
+                            if (!root.busy) {
+                                ImaginariumBridge.decompose-selected();
+                            }
+                        }
+                    }
+
+                    if root.preview-kind == "image" && root.gen-mode != "cut": StageActionPill {
+                        label: "✎ EDIT";
+                        primary-accent: false;
+                        clicked => { root.edit-add(root.selected-job); }
+                    }
+
+                    if (root.preview-kind == "image" || root.video-live) && root.gen-mode != "cut": StageActionPill {
+                        label: root.preview-kind == "image" ? "✦ ANIMATE" : "⏩ EXTEND";
+                        primary-accent: true;
                         clicked => {
                             root.chain-source = root.selected-job;
                             root.chain-kind = root.preview-kind == "image" ? "image" : "video";
                             root.gen-mode = "video";
                             if (root.preview-kind != "image") {
-                                // extend caps at +10s; 1080p is I2V-only
                                 root.vres-ix = min(root.vres-ix, 2);
                                 root.vdur-ix = min(root.vdur-ix, 3);
                             }
-                        }
-                    }
-                    chain-row := HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        Text {
-                            text: root.preview-kind == "image" ? "✦ ANIMATE" : "⏩ EXTEND";
-                            color: Palette.text-bright;
-                            font-size: 10px * Personas.font-scale;
-                            font-weight: 700;
-                            vertical-alignment: center;
+                            root.sync-estimate();
                         }
                     }
                 }
 
-                // Transport bar (video only): ▶/⏹/↻ · progress · clock.
+                // Video transport bar
                 if root.video-live: Rectangle {
                     x: 14px;
                     height: 26px;
@@ -1127,7 +1747,7 @@ export component ImagineView {
                                     } else {
                                         root.video-play(
                                             Math.round(stage.width / 1px),
-                                            Math.round((stage.height - 62px) / 1px));
+                                            Math.round((stage.height - 90px) / 1px));
                                     }
                                 }
                             }
@@ -1141,7 +1761,6 @@ export component ImagineView {
                             }
                         }
 
-                        // Progress track + fill.
                         Rectangle {
                             height: 4px;
                             y: (parent.height - self.height) / 2;
@@ -1166,8 +1785,8 @@ export component ImagineView {
                     }
                 }
 
-                // Status line — cost / errors / "generating…" feedback.
-                if root.note != "": Rectangle {
+                // Bottom status / preflight note strip
+                if root.note != "" || ImaginariumBridge.estimate-note != "": Rectangle {
                     x: 14px;
                     height: 24px;
                     width: parent.width - 28px;
@@ -1177,7 +1796,7 @@ export component ImagineView {
                     Text {
                         x: 10px;
                         width: parent.width - 20px;
-                        text: root.note;
+                        text: root.note != "" ? root.note : ImaginariumBridge.estimate-note;
                         color: root.preview-kind == "error" ? Palette.error : Palette.text-dim;
                         font-size: 10px * Personas.font-scale;
                         vertical-alignment: center;
@@ -1188,10 +1807,10 @@ export component ImagineView {
         }
     }
 
-    // ── Score picker overlay (A6): sonus tracks → the music bed ─────────
+    // ── Score picker overlay (Sonus → Cutting Room music bed) ───────────
     if root.score-picker-open: Rectangle {
         background: #000000aa;
-        score-dismiss-ta := TouchArea { clicked => { root.score-picker-open = false; } }
+        TouchArea { clicked => { root.score-picker-open = false; } }
 
         Rectangle {
             width: min(parent.width - 48px, 420px);
@@ -1202,7 +1821,7 @@ export component ImagineView {
             background: Palette.surface;
             border-width: 1px;
             border-color: Palette.border-hi;
-            TouchArea { }   // swallow clicks so the backdrop doesn't dismiss
+            TouchArea { }
 
             VerticalLayout {
                 padding: 12px;
@@ -1217,22 +1836,9 @@ export component ImagineView {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    Rectangle {
-                        width: 24px;
-                        height: 22px;
-                        border-radius: Palette.radius-sm;
-                        background: score-close-ta.has-hover ? Palette.surface-hi : transparent;
-                        score-close-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.score-picker-open = false; }
-                        }
-                        Text {
-                            text: "✕";
-                            color: Palette.text-dim;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    MiniBtn {
+                        glyph: "✕";
+                        clicked => { root.score-picker-open = false; }
                     }
                 }
 
@@ -1273,7 +1879,7 @@ export component ImagineView {
                             }
                         }
                         if root.score-files.length == 0: Text {
-                            text: "no sonus tracks on this node yet — ask APEX to compose one, and it appears here when it lands";
+                            text: "no sonus tracks on this node yet — ask APEX to compose one";
                             color: Palette.text-dim;
                             font-size: 11px * Personas.font-scale;
                             wrap: word-wrap;
@@ -1281,14 +1887,12 @@ export component ImagineView {
                     }
                 }
 
-                // Hand the brief to the resident composer.
                 Rectangle {
                     height: 32px;
                     border-radius: Palette.radius;
                     background: compose-ta.has-hover ? Palette.primary : Palette.primary-dim;
                     border-width: 1px;
                     border-color: Palette.primary;
-                    animate background { duration: 120ms; }
                     compose-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
@@ -1298,7 +1902,7 @@ export component ImagineView {
                     }
                     Text {
                         text: "🎵 ASK APEX TO COMPOSE";
-                        color: Palette.text-bright;
+                        color: compose-ta.has-hover ? Palette.on-primary : Palette.text-bright;
                         font-size: 11px * Personas.font-scale;
                         font-weight: 700;
                         horizontal-alignment: center;
@@ -1312,7 +1916,7 @@ export component ImagineView {
     // ── Prompt-file picker overlay ──────────────────────────────────────
     if root.prompt-picker-open: Rectangle {
         background: #000000aa;
-        dismiss-ta := TouchArea { clicked => { root.prompt-picker-open = false; } }
+        TouchArea { clicked => { root.prompt-picker-open = false; } }
 
         Rectangle {
             width: min(parent.width - 48px, 420px);
@@ -1323,7 +1927,7 @@ export component ImagineView {
             background: Palette.surface;
             border-width: 1px;
             border-color: Palette.border-hi;
-            TouchArea { }   // swallow clicks so the backdrop doesn't dismiss
+            TouchArea { }
 
             VerticalLayout {
                 padding: 12px;
@@ -1338,22 +1942,9 @@ export component ImagineView {
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
-                    Rectangle {
-                        width: 24px;
-                        height: 22px;
-                        border-radius: Palette.radius-sm;
-                        background: close-ta.has-hover ? Palette.surface-hi : transparent;
-                        close-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.prompt-picker-open = false; }
-                        }
-                        Text {
-                            text: "✕";
-                            color: Palette.text-dim;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
+                    MiniBtn {
+                        glyph: "✕";
+                        clicked => { root.prompt-picker-open = false; }
                     }
                 }
 
@@ -1395,7 +1986,91 @@ export component ImagineView {
                             }
                         }
                         if root.prompt-files.length == 0: Text {
-                            text: "no .txt / .md files in the workspace yet — ask APEX to write one, or drop one in via Files";
+                            text: "no .txt / .md files in workspace yet";
+                            color: Palette.text-dim;
+                            font-size: 11px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Workspace Media Import overlay (`📥 IMPORT`, I2I / I2V / V2V / Audio) ──
+    if ImaginariumBridge.workspace-import-open: Rectangle {
+        background: #000000aa;
+        TouchArea { clicked => { ImaginariumBridge.workspace-import-open = false; } }
+
+        Rectangle {
+            width: min(parent.width - 48px, 460px);
+            height: min(parent.height - 48px, 400px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Palette.radius;
+            background: Palette.surface;
+            border-width: 1px;
+            border-color: Palette.border-hi;
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    Text {
+                        text: "IMPORT WORKSPACE MEDIA INTO LIBRARY";
+                        color: Palette.text-dim;
+                        font-size: 10px * Personas.font-scale;
+                        letter-spacing: 1.5px;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    MiniBtn {
+                        glyph: "✕";
+                        clicked => { ImaginariumBridge.workspace-import-open = false; }
+                    }
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        for f in ImaginariumBridge.workspace-media-files: Rectangle {
+                            height: 32px;
+                            border-radius: Palette.radius-sm;
+                            background: imp-ta.has-hover ? Palette.surface-hi : transparent;
+                            imp-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    ImaginariumBridge.import-workspace-media(f.path);
+                                    ImaginariumBridge.workspace-import-open = false;
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 8px;
+                                Text {
+                                    text: f.name;
+                                    color: Palette.text-bright;
+                                    font-size: 12px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: f.path;
+                                    color: Palette.text-dim;
+                                    font-size: 10px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                        if ImaginariumBridge.workspace-media-files.length == 0: Text {
+                            text: "no images, clips, or audio tracks found in the workspace yet — drop files into Files or Sketchpad first";
                             color: Palette.text-dim;
                             font-size: 11px * Personas.font-scale;
                             wrap: word-wrap;

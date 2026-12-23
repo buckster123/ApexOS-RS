@@ -31,6 +31,7 @@ pub(crate) enum MediaSurface {
     Sonus,
     AudioEditor,
     Explorer,
+    Imaginarium,
 }
 
 impl MediaSurface {
@@ -39,6 +40,7 @@ impl MediaSurface {
             Self::Sonus => "sonus",
             Self::AudioEditor => "audio-editor",
             Self::Explorer => "explorer",
+            Self::Imaginarium => "imaginarium",
         }
     }
 }

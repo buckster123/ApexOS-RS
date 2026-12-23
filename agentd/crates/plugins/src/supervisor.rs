@@ -1741,6 +1741,52 @@ impl Supervisor {
             return;
         }
 
+        // Virtual tool: imagine_save — pull a finished asset from the node-local
+        // Imaginarium library (`/v1/library/{job_id}/content?i={asset_index}`)
+        // into the caller's confined workspace (`imaginarium/<file>`, `U4`).
+        if call.tool == "imagine_save" {
+            let job_id = call.args["job_id"].as_str().unwrap_or("").to_owned();
+            let asset_index = call.args["asset_index"]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .unwrap_or(0);
+            let dest_rel = call.args["path"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let call_id = call.id;
+            let bus = self.bus.clone();
+            let agent_id = apexos_core::resolve_agent_id(&self.session_bindings, session);
+            let ws_root = apexos_core::agent_workspace_root(&agent_id);
+            tokio::spawn(async move {
+                let output = match imagine_save_to_workspace(
+                    &ws_root,
+                    &job_id,
+                    asset_index,
+                    dest_rel.as_deref(),
+                )
+                .await
+                {
+                    Ok(v) => ToolOutput {
+                        ok: true,
+                        content: v,
+                    },
+                    Err(e) => ToolOutput {
+                        ok: false,
+                        content: serde_json::json!(format!("imagine_save: {e}")),
+                    },
+                };
+                bus.emit(Event::ToolResult {
+                    session,
+                    call: call_id,
+                    output,
+                })
+                .await;
+            });
+            return;
+        }
+
         // Virtual tool: courier_status — the outbox, announced inbound cargo,
         // receipts heard, PSK availability, mounted sticks.
         if call.tool == "courier_status" {
@@ -3637,6 +3683,244 @@ fn confine_mesh_io(
 }
 
 const MESH_FILE_SEND_CAP_BYTES: usize = 5 * 1024 * 1024;
+const IMAGINE_SAVE_CAP_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn imagine_clean_token(raw: &str) -> String {
+    let t = raw.trim();
+    let t = if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    };
+    t.trim().to_string()
+}
+
+pub fn imagine_infer_ext(
+    dest_rel: Option<&str>,
+    asset_hint: Option<&str>,
+    content_type: Option<&str>,
+) -> &'static str {
+    for candidate in [dest_rel, asset_hint].into_iter().flatten() {
+        if let Some(ext) = std::path::Path::new(candidate)
+            .extension()
+            .and_then(|e| e.to_str())
+        {
+            match ext.to_ascii_lowercase().as_str() {
+                "png" => return "png",
+                "jpg" | "jpeg" => return "jpg",
+                "webp" => return "webp",
+                "gif" => return "gif",
+                "svg" => return "svg",
+                "mp4" => return "mp4",
+                "webm" => return "webm",
+                "mov" => return "mov",
+                "wav" => return "wav",
+                "mp3" => return "mp3",
+                "flac" => return "flac",
+                "ogg" => return "ogg",
+                "opus" => return "opus",
+                "m4a" => return "m4a",
+                "json" => return "json",
+                _ => {}
+            }
+        }
+    }
+    let ct = content_type
+        .unwrap_or("")
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match ct.as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/svg+xml" => "svg",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/quicktime" => "mov",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/flac" => "flac",
+        "audio/ogg" => "ogg",
+        "audio/opus" => "opus",
+        "audio/mp4" => "m4a",
+        "application/json" => "json",
+        _ => "bin",
+    }
+}
+
+pub fn imagine_default_rel_path(job_id: &str, asset_index: u32, ext: &str) -> String {
+    if asset_index == 0 {
+        format!("imaginarium/{job_id}.{ext}")
+    } else {
+        format!("imaginarium/{job_id}_{asset_index}.{ext}")
+    }
+}
+
+/// Pull a finished asset from the node-local Imaginarium daemon into `workspace`
+/// under strict `openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)` confinement (`U4`).
+pub async fn imagine_save_to_workspace(
+    workspace: &std::path::Path,
+    job_id: &str,
+    asset_index: u32,
+    dest_rel: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let job_id = job_id.trim();
+    let job_id = job_id.strip_prefix("library:").unwrap_or(job_id);
+    if job_id.is_empty()
+        || job_id.len() > 80
+        || !job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("invalid or missing 'job_id'".into());
+    }
+    let url = std::env::var("IMAGINARIUM_URL")
+        .ok()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "http://127.0.0.1:8791".to_string());
+    let token = std::env::var("IMAGINARIUM_TOKEN")
+        .map(|t| imagine_clean_token(&t))
+        .unwrap_or_default();
+    if token.is_empty() {
+        return Err(
+            "IMAGINARIUM_TOKEN is not configured on this node (see docs/imaginarium.md)".into(),
+        );
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+
+    // Best-effort metadata probe to learn the asset's stored extension / mime.
+    let mut asset_hint: Option<String> = None;
+    let mut meta_mime: Option<String> = None;
+    if let Ok(resp) = client
+        .get(format!("{url}/v1/jobs/{job_id}"))
+        .bearer_auth(&token)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(job) = resp.json::<serde_json::Value>().await {
+                if let Some(asset) = job
+                    .get("assets")
+                    .and_then(|a| a.as_array())
+                    .and_then(|arr| arr.get(asset_index as usize))
+                {
+                    asset_hint = asset
+                        .get("local_path")
+                        .or_else(|| asset.get("filename"))
+                        .or_else(|| asset.get("url"))
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    meta_mime = asset
+                        .get("mime_type")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                }
+            }
+        }
+    }
+
+    let mut content_resp = client
+        .get(format!("{url}/v1/library/{job_id}/content"))
+        .query(&[("i", asset_index)])
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("imaginarium unreachable: {e}"))?;
+    let status = content_resp.status();
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return Err("imaginarium rejected token (401/403)".into());
+    }
+    if !status.is_success() {
+        return Err(format!("library content returned HTTP {}", status.as_u16()));
+    }
+    if let Some(cl) = content_resp.content_length() {
+        if cl > IMAGINE_SAVE_CAP_BYTES as u64 {
+            return Err(format!(
+                "asset exceeds {} MiB workspace pull cap",
+                IMAGINE_SAVE_CAP_BYTES / (1024 * 1024)
+            ));
+        }
+    }
+    let header_ct = content_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or(meta_mime);
+
+    let mut bytes = Vec::new();
+    while let Some(chunk) = content_resp
+        .chunk()
+        .await
+        .map_err(|e| format!("stream read: {e}"))?
+    {
+        if bytes.len().saturating_add(chunk.len()) > IMAGINE_SAVE_CAP_BYTES {
+            return Err(format!(
+                "asset exceeds {} MiB workspace pull cap",
+                IMAGINE_SAVE_CAP_BYTES / (1024 * 1024)
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    let ext = imagine_infer_ext(dest_rel, asset_hint.as_deref(), header_ct.as_deref());
+    let chosen_rel = match dest_rel.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.trim_start_matches('/').to_string(),
+        None => imagine_default_rel_path(job_id, asset_index, ext),
+    };
+    let rel_path = std::path::Path::new(&chosen_rel);
+    if apexos_confine::has_traversal(rel_path) || rel_path.is_absolute() {
+        return Err("destination path must be workspace-relative without '..'".into());
+    }
+
+    let _ = std::fs::create_dir_all(workspace);
+    let root_canon = std::fs::canonicalize(workspace).map_err(|e| format!("workspace: {e}"))?;
+    let target = root_canon.join(rel_path);
+    let (beneath, confined_rel) = apexos_confine::confine_beneath(
+        &target,
+        apexos_confine::Access::Write,
+        &root_canon,
+        &[],
+        apexos_confine::is_default_secret_path,
+    )
+    .map_err(|d| match d {
+        apexos_confine::Denied::Secret(_) => "destination path is blocked (sensitive)".to_string(),
+        _ => "destination path escapes the workspace".to_string(),
+    })?;
+
+    if let Some(parent) = confined_rel.parent() {
+        if !parent.as_os_str().is_empty() {
+            beneath
+                .mkdir_all(parent)
+                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+    }
+    beneath
+        .write(&confined_rel, &bytes, false)
+        .map_err(|e| format!("write {}: {e}", confined_rel.display()))?;
+
+    let rel_str = confined_rel.to_string_lossy().to_string();
+    Ok(serde_json::json!({
+        "ok": true,
+        "job_id": job_id,
+        "asset_index": asset_index,
+        "path": rel_str,
+        "bytes": bytes.len(),
+        "ext": ext,
+    }))
+}
 
 /// Send a workspace file to a registered peer's token-gated `/api/mesh/file`.
 /// Raw bytes in the body (binary-safe), remote relative path in the `x-dest` header.
@@ -4737,5 +5021,35 @@ mod tests {
             Some(v) => std::env::set_var("AGENTD_WORKSPACE", v),
             None => std::env::remove_var("AGENTD_WORKSPACE"),
         }
+    }
+
+    #[test]
+    fn imagine_save_helpers_clean_tokens_and_infer_extensions() {
+        assert_eq!(imagine_clean_token("  \"tok-123\" \n"), "tok-123");
+        assert_eq!(imagine_clean_token("'abc'"), "abc");
+        assert_eq!(
+            imagine_infer_ext(
+                Some("imaginarium/hero.webp"),
+                Some("00.png"),
+                Some("image/png")
+            ),
+            "webp"
+        );
+        assert_eq!(
+            imagine_infer_ext(None, Some("/var/lib/imaginarium/02_fg.png"), None),
+            "png"
+        );
+        assert_eq!(
+            imagine_infer_ext(None, None, Some("video/webm; codecs=vp9")),
+            "webm"
+        );
+        assert_eq!(
+            imagine_default_rel_path("01JXYZ", 0, "png"),
+            "imaginarium/01JXYZ.png"
+        );
+        assert_eq!(
+            imagine_default_rel_path("01JXYZ", 2, "png"),
+            "imaginarium/01JXYZ_2.png"
+        );
     }
 }

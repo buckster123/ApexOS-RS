@@ -1465,3 +1465,204 @@ mod u3_media_player_and_utilities_tests {
         assert_eq!(cmds, "M 0 0 L 500 250 L 1000 1000");
     }
 }
+
+#[cfg(test)]
+mod u4_imaginarium_studio_mk2_tests {
+    use crate::apps::imagine::{
+        build_blender_render_body, build_svg_render_body, classify_job_media_kind,
+        cut_build_timeline_v11, cut_detail, extract_job_assets, format_estimate_pill,
+        imaginarium_follow_along_payload, parse_models_catalog, CutSeg,
+    };
+    use crate::shell::wm::{kind_from_slug, kind_slug};
+    use crate::AppKind;
+
+    #[test]
+    fn imaginarium_canonical_slug_preserves_legacy_imagine_alias() {
+        assert_eq!(kind_slug(AppKind::Imagine), "imaginarium");
+        assert_eq!(kind_from_slug("imaginarium"), Some(AppKind::Imagine));
+        assert_eq!(kind_from_slug("imagine"), Some(AppKind::Imagine));
+    }
+
+    #[test]
+    fn parse_models_catalog_and_estimate_pill_cover_mk2_providers() {
+        let doc = serde_json::json!({
+            "models": [
+                {
+                    "id": "gemini-3.1-flash-image-preview",
+                    "display": "Nano Banana 3",
+                    "kind": "image",
+                    "provider": "google",
+                    "approx_usd_unit": 0.0336
+                },
+                {
+                    "id": "grok-imagine-video-1.5",
+                    "display": "Grok Video 1.5",
+                    "kind": "video",
+                    "provider": "xai",
+                    "approx_usd_unit": 0.14
+                },
+                {
+                    "id": "ltx-2.5",
+                    "display": "LTX-2.5",
+                    "kind": "video",
+                    "provider": "local",
+                    "approx_usd_unit": 0.0
+                }
+            ],
+            "blender": {
+                "ready": true,
+                "version": "5.2.6",
+                "presets": [{ "id": "parallax_3d", "description": "2.5D parallax" }]
+            },
+            "svg": {
+                "renderer": "resvg+ffmpeg"
+            }
+        });
+        let parsed = parse_models_catalog(&doc);
+        assert_eq!(parsed.image_models[0].0, "auto");
+        assert_eq!(parsed.image_models[1].0, "gemini-3.1-flash-image-preview");
+        assert_eq!(parsed.image_models[1].1, "NB3 (GEMINI)");
+        assert_eq!(parsed.video_models[2].0, "ltx-2.5");
+        assert!(parsed.video_models[2].1.contains("$0"));
+        assert!(parsed.blender_ready);
+        assert_eq!(parsed.blender_version, "5.2.6");
+        assert_eq!(parsed.blender_presets[0].0, "parallax_3d");
+        assert_eq!(parsed.svg_renderer, "resvg+ffmpeg");
+
+        let (pill_free, _) = format_estimate_pill(&serde_json::json!({
+            "model": "ltx-2.5",
+            "estimated_usd": 0.0,
+            "note": "self-hosted"
+        }));
+        assert_eq!(pill_free, "$0.00 local");
+
+        let (pill_paid, summary) = format_estimate_pill(&serde_json::json!({
+            "model": "grok-imagine-video-1.5",
+            "estimated_usd": 1.12,
+            "note": "approx $0.140/s at 720p"
+        }));
+        assert_eq!(pill_paid, "~$1.12");
+        assert!(summary.contains("grok-imagine-video-1.5"));
+    }
+
+    #[test]
+    fn classify_job_media_kind_and_extract_assets_handle_audio_and_layers() {
+        let audio_job = serde_json::json!({
+            "mode": "craft_export",
+            "assets": [{ "kind": "audio", "mime_type": "audio/wav" }]
+        });
+        assert_eq!(classify_job_media_kind(&audio_job, 0), "audio");
+
+        let speech_job = serde_json::json!({ "mode": "audio_speech" });
+        assert_eq!(classify_job_media_kind(&speech_job, 0), "audio");
+
+        let layers_job = serde_json::json!({
+            "mode": "image_decompose",
+            "assets": [
+                { "kind": "image", "label": "bg" },
+                { "kind": "image", "label": "mid" },
+                { "kind": "image", "label": "fg" }
+            ]
+        });
+        assert_eq!(classify_job_media_kind(&layers_job, 0), "image");
+        let assets = extract_job_assets(&layers_job);
+        assert_eq!(assets.len(), 3);
+        assert_eq!(assets[0].1, "#1 bg");
+        assert_eq!(assets[2].1, "#3 fg");
+    }
+
+    #[test]
+    fn blender_svg_and_cutting_room_v11_builders_emit_exact_wire_contracts() {
+        let bl = build_blender_render_body(
+            "parallax_3d",
+            "reveal_orbit",
+            "obsidian_copper",
+            6,
+            "21:9",
+            "01LAYERS",
+            "image",
+            "hero title shot",
+        );
+        assert_eq!(bl["preset"], "parallax_3d");
+        assert_eq!(bl["source_job_id"], "library:01LAYERS");
+        assert_eq!(bl["aspect_ratio"], "21:9");
+
+        let bl_aud = build_blender_render_body(
+            "audio_reactive",
+            "push_in",
+            "emerald_abyss",
+            8,
+            "16:9",
+            "01TRACK",
+            "audio",
+            "",
+        );
+        assert_eq!(bl_aud["audio_job_id"], "library:01TRACK");
+
+        let svg = build_svg_render_body(
+            "kinetic_lyrics",
+            "COGNITIVE COLONY | PURE RUST",
+            "",
+            "cyber_hud",
+            4,
+            "16:9",
+            true,
+            "",
+        );
+        assert_eq!(svg["preset"], "kinetic_lyrics");
+        assert_eq!(svg["transparent"], true);
+        assert_eq!(svg["cues"].as_array().unwrap().len(), 2);
+
+        let mut muted = CutSeg::clip("01VID", "shot");
+        muted.gain_ix = -1; // -96 dB mute
+        assert!(cut_detail(&muted).contains("mute"));
+
+        let tl = cut_build_timeline_v11(
+            &[muted, CutSeg::still("01IMG", "still")],
+            Some("01BED"),
+            1,
+            true,
+            1,
+            3, // dissolve -> auto_pad_xfade
+            &[
+                ("01SVG".into(), "lower_third".into()),
+                ("01DEC#2".into(), "fg".into()),
+            ],
+        );
+        assert_eq!(tl["clips"][0]["gain_db"], -96.0);
+        assert_eq!(tl["style"]["default_transition"]["kind"], "dissolve");
+        assert_eq!(tl["auto_pad_xfade"], true);
+        let ovs = tl["image_overlays"].as_array().unwrap();
+        assert_eq!(ovs.len(), 2);
+        assert_eq!(ovs[0]["job_id"], "01SVG");
+        assert_eq!(ovs[1]["job_id"], "01DEC");
+        assert_eq!(ovs[1]["asset_index"], 2);
+    }
+
+    #[test]
+    fn follow_along_sniffs_render_and_review_results_and_skips_catalog_reads() {
+        assert_eq!(
+            imaginarium_follow_along_payload(
+                "imaginarium_models",
+                &serde_json::json!({ "models": [] })
+            ),
+            None
+        );
+        let mcp_wrapped = serde_json::json!([{
+            "type": "text",
+            "text": "{\"job_id\":\"01NEWJOB\",\"status\":\"done\",\"mode\":\"image_generate\"}"
+        }]);
+        assert_eq!(
+            imaginarium_follow_along_payload("imaginarium_image_generate", &mcp_wrapped),
+            Some((Some("01NEWJOB".into()), false))
+        );
+        let review_wrapped = serde_json::json!({
+            "ok": true,
+            "review": { "review_id": "rev_123" }
+        });
+        assert_eq!(
+            imaginarium_follow_along_payload("imaginarium_review_create", &review_wrapped),
+            Some((None, true))
+        );
+    }
+}

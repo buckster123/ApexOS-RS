@@ -478,10 +478,10 @@ export component ExplorerView {
                         }
 
                         if root.preview-kind == "image" || root.preview-kind == "video" || root.preview-kind == "audio": ExpBtn {
-                            width: 78px;
-                            label: "🖼 Studio";
+                            width: 102px;
+                            label: "🖼 Imaginarium";
                             y: (parent.height - self.height) / 2;
-                            clicked => { ExplorerBridge.open-in-app("imagine", root.selected-path); }
+                            clicked => { ExplorerBridge.open-in-app("imaginarium", root.selected-path); }
                         }
 
                         if root.can-attach: Rectangle {

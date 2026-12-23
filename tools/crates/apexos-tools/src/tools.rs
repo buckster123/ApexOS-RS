@@ -3926,18 +3926,29 @@ const UI_APPS: &[&str] = &[
     "explorer",
     "occipital",
     "board",
-    "imagine",
+    "imaginarium",
     "mandala",
 ];
 
-fn ui_app_arg(args: &Value) -> Result<&str, Value> {
+/// Normalize an app slug against `UI_APPS`, keeping legacy `"imagine"` working
+/// seamlessly for saved reflexes and procedures (`U4`).
+fn normalize_ui_app(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if trimmed == "imagine" {
+        return Some("imaginarium");
+    }
+    UI_APPS.iter().copied().find(|&a| a == trimmed)
+}
+
+fn ui_app_arg(args: &Value) -> Result<&'static str, Value> {
     match args["app"].as_str() {
-        Some(a) if UI_APPS.contains(&a.trim()) => Ok(a.trim()),
-        Some(a) => Err(tool_error(format!(
-            "unknown app '{}' — use one of: {}",
-            a,
-            UI_APPS.join(", ")
-        ))),
+        Some(a) => normalize_ui_app(a).ok_or_else(|| {
+            tool_error(format!(
+                "unknown app '{}' — use one of: {}",
+                a,
+                UI_APPS.join(", ")
+            ))
+        }),
         None => Err(tool_error(format!(
             "missing `app` — use one of: {}",
             UI_APPS.join(", ")
@@ -4053,14 +4064,14 @@ fn ui_arrange(args: &Value) -> Value {
     let mut apps: Vec<&str> = Vec::new();
     if let Some(list) = args["apps"].as_array() {
         for v in list {
-            let a = v.as_str().map(str::trim).unwrap_or("");
-            if !UI_APPS.contains(&a) {
+            let raw = v.as_str().map(str::trim).unwrap_or("");
+            let Some(a) = normalize_ui_app(raw) else {
                 return tool_error(format!(
                     "unknown app '{}' in `apps` — use: {}",
-                    a,
+                    raw,
                     UI_APPS.join(", ")
                 ));
-            }
+            };
             if !apps.contains(&a) {
                 apps.push(a);
             }
@@ -5432,5 +5443,17 @@ mod tests {
         assert_eq!(parse_class("dev").unwrap(), Some(ToolClass::Dev));
         assert_eq!(parse_class("all").unwrap(), None);
         assert!(parse_class("gpu").is_err());
+    }
+
+    #[test]
+    fn ui_app_arg_accepts_imaginarium_and_legacy_imagine_alias() {
+        assert_eq!(
+            ui_app_arg(&json!({ "app": "imaginarium" })).unwrap(),
+            "imaginarium"
+        );
+        assert_eq!(
+            ui_app_arg(&json!({ "app": " imagine " })).unwrap(),
+            "imaginarium"
+        );
     }
 }
