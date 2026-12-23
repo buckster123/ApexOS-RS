@@ -186,14 +186,19 @@ pub(crate) fn dispatch_event(
         // Python agentd: type="hello". Handle both for compatibility.
         "session_init" | "hello" => {
             let id = ev["session_id"].as_u64();
+            let bound_agent = ev["agent_id"].as_str().unwrap_or("").to_string();
             let history = ev["history"].as_array().cloned().unwrap_or_default();
             let entries = replay_history_send(&history);
             let has_history = !entries.is_empty();
             let w = ui_weak.clone();
             let w_appr = ui_weak.clone();
+            let w_ws = ui_weak.clone();
             let rt_appr = ctx.rt_handle.clone();
+            let rt_ws = ctx.rt_handle.clone();
             let client_appr = Arc::clone(&ctx.http_client);
+            let client_ws_ag = Arc::clone(&ctx.http_client);
             let base_appr = ctx.http_base.clone();
+            let base_ws_ag = ctx.http_base.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
                     if let Some(id) = id {
@@ -201,6 +206,19 @@ pub(crate) fn dispatch_event(
                         ui.set_status(format!("Session {id}").into());
                         ui.set_current_session_id(id.to_string().into());
                     }
+                    if !bound_agent.is_empty() {
+                        let prev = active_workspace_agent();
+                        let active = sync_session_workspace_agent(&bound_agent);
+                        ui.global::<ExplorerBridge>()
+                            .set_active_agent(active.clone().into());
+                        if active != prev {
+                            ui.invoke_refresh_explorer();
+                            ui.invoke_refresh_notes();
+                            ui.invoke_refresh_audio();
+                            ui.invoke_refresh_workspace_images();
+                        }
+                    }
+                    refresh_workspace_scope(&rt_ws, client_ws_ag, base_ws_ag, w_ws);
                     UI_TURN_MUTATIONS.with(|m| m.set(UiThread::current(), 0));
                     ui.set_agent_busy(false);
                     clear_messages();
@@ -661,16 +679,24 @@ pub(crate) fn dispatch_event(
                 None
             };
             let w = ui_weak.clone();
+            let rt_notes = ctx.rt_handle.clone();
+            let client_notes = Arc::clone(&ctx.http_client);
+            let base_notes = ctx.http_base.clone();
             let output_capped = trunc_chars(&output, TOOL_OUT_DISPLAY_CAP);
             slint::invoke_from_event_loop(move || {
+                let mut completed_tool = String::new();
                 if let Some(row) = find_tool_row(&call_id) {
                     update_tool_row(row, |item| {
+                        completed_tool = item.tool_name.to_string();
                         item.tool_output = output_capped.into();
                         item.tool_status = status.into();
                         item.awaiting_approval = false;
                     });
                 }
                 if let Some(ui) = w.upgrade() {
+                    if ok && completed_tool == "notes_append" {
+                        notes_auto_refresh_after_tool(&ui, &rt_notes, client_notes, base_notes);
+                    }
                     if let Some(r) = occ {
                         apply_occipital_render(&ui, r);
                     }

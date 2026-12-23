@@ -355,12 +355,46 @@ fn redeem_download_ticket(ticket: &str) -> Option<RequestAuth> {
     map.remove(ticket).map(|(auth, _)| auth)
 }
 
+/// Optional workspace agent override (`?agent=<id>` or `X-Apex-Agent: <id>`, `UB-16`).
+#[derive(Clone, Debug, Default)]
+struct RequestedWorkspaceAgent(Option<String>);
+
+fn extract_requested_workspace_agent(req: &Request) -> RequestedWorkspaceAgent {
+    if let Some(hdr) = req
+        .headers()
+        .get("x-apex-agent")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return RequestedWorkspaceAgent(Some(hdr.to_string()));
+    }
+    if let Some(raw) = req
+        .uri()
+        .query()
+        .unwrap_or("")
+        .split('&')
+        .find_map(|p| p.strip_prefix("agent="))
+    {
+        let decoded = percent_encoding::percent_decode_str(raw)
+            .decode_utf8_lossy()
+            .trim()
+            .to_string();
+        if !decoded.is_empty() {
+            return RequestedWorkspaceAgent(Some(decoded));
+        }
+    }
+    RequestedWorkspaceAgent(None)
+}
+
 /// Inserts [`RequestAuth`] so `require_admin` and handlers can see the role.
 async fn require_token(
     State(state): State<GatewayState>,
     mut req: Request,
     next: middleware::Next,
 ) -> Response {
+    let ws_agent = extract_requested_workspace_agent(&req);
+    req.extensions_mut().insert(ws_agent);
     let token = state.api_token.as_str();
     if token.is_empty() {
         req.extensions_mut().insert(RequestAuth::Admin);
@@ -627,6 +661,7 @@ pub fn router(state: GatewayState) -> Router {
             post(session_consolidate_handler),
         )
         .route("/api/sessions/{id}/image", post(session_image_handler))
+        .route("/api/workspace/agents", get(workspace_agents_handler))
         .route("/api/workspace/images", get(workspace_images_handler))
         .route("/api/workspace/texts", get(workspace_texts_handler))
         .route("/api/workspace/list", get(workspace_list_handler))
@@ -664,6 +699,8 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/notes", get(notes_list_handler))
         .route("/api/notes/read", post(notes_read_handler))
         .route("/api/notes/write", post(notes_write_handler))
+        .route("/api/notes/delete", post(notes_delete_handler))
+        .route("/api/notes/rename", post(notes_rename_handler))
         .route("/api/sketch", post(sketch_save_handler))
         .route("/api/sketch/latest", get(sketch_latest_handler))
         .route("/api/auth/logout", post(auth_logout_handler))
@@ -986,7 +1023,10 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
     let sock_session = Arc::new(AtomicU64::new(session_id));
     let sock_session_w = sock_session.clone();
 
-    let _ = prio_tx.send(make_session_init(session_id, &[])).await;
+    let init_agent = apexos_core::resolve_agent_id(&state.session_bindings, SessionId(session_id));
+    let _ = prio_tx
+        .send(make_session_init(session_id, &[], &init_agent))
+        .await;
 
     // Write task: drain priority channel first (biased), then relay broadcast events.
     let write = tokio::spawn(async move {
@@ -1166,7 +1206,10 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
                             }
                         }
                     }
-                    let _ = prio_tx.send(make_session_init(session_id, &hist)).await;
+                    let bound_agent = apexos_core::resolve_agent_id(&session_bindings, sid);
+                    let _ = prio_tx
+                        .send(make_session_init(session_id, &hist, &bound_agent))
+                        .await;
                 }
                 ClientEvent::SetPersona { persona } => {
                     if let Ok(mut m) = persona_sessions.lock() {
@@ -1194,7 +1237,15 @@ async fn handle_socket(socket: WebSocket, state: GatewayState, auth: Option<Sess
                     } else {
                         let req_auth = conn_auth.clone().map(RequestAuth::Session);
                         let is_guest = conn_auth.as_ref().is_some_and(|a| !a.role.is_privileged());
-                        match caller_workspace_dir(&state_for_ws, req_auth.as_ref()).await {
+                        let bound_agent =
+                            apexos_core::resolve_agent_id(&session_bindings, SessionId(session_id));
+                        match caller_workspace_dir_for(
+                            &state_for_ws,
+                            req_auth.as_ref(),
+                            Some(&bound_agent),
+                        )
+                        .await
+                        {
                             Ok(w) => prepare_user_images_at(Some(&w), &images).await,
                             Err(e) if is_guest => {
                                 if let Ok(err_json) = serde_json::to_string(&Event::Error {
@@ -1501,10 +1552,11 @@ async fn handle_sensor_bridge(socket: WebSocket, state: GatewayState) {
     eprintln!("[sensor-bridge] node disconnected");
 }
 
-fn make_session_init(session_id: u64, history: &[CoreMessage]) -> String {
+fn make_session_init(session_id: u64, history: &[CoreMessage], agent_id: &str) -> String {
     serde_json::to_string(&serde_json::json!({
         "type":       "session_init",
         "session_id": session_id,
+        "agent_id":   agent_id,
         "history":    history,
     }))
     .unwrap_or_default()
@@ -2931,17 +2983,51 @@ fn workspace_dir() -> Result<std::path::PathBuf, String> {
     std::fs::canonicalize(&ws).map_err(|e| format!("workspace {ws}: {e}"))
 }
 
-/// Resolve the caller's confined workspace root (`H-09`):
-/// - `Admin` or `AuthRole::Owner` -> global `AGENTD_WORKSPACE`
-/// - `AuthRole::User` (Guest) -> `<AGENTD_WORKSPACE>/workspaces/<guest_agent>`
-///   (failing closed if the Guest profile owns no agent).
-async fn caller_workspace_dir(
+/// Resolve the caller's confined workspace root (`H-09`, `UB-16`):
+/// - `Admin` or `AuthRole::Owner` -> global `AGENTD_WORKSPACE` by default, OR
+///   `<AGENTD_WORKSPACE>/workspaces/<requested_agent>` when `requested_agent` names a
+///   valid secondary agent (`?agent=<id>` / `X-Apex-Agent: <id>`).
+/// - `AuthRole::User` (Guest) -> `<AGENTD_WORKSPACE>/workspaces/<guest_agent>` strictly
+///   gated through `gate_agent_bind` (never escaping to global `AGENTD_WORKSPACE` or
+///   unowned agents).
+async fn caller_workspace_dir_for(
     state: &GatewayState,
     auth: Option<&RequestAuth>,
+    requested_agent: Option<&str>,
 ) -> Result<std::path::PathBuf, String> {
+    let req = requested_agent.map(str::trim).filter(|s| !s.is_empty());
+    let resolve_privileged =
+        |req: Option<&str>, ids: &apexos_core::Identities| -> Result<std::path::PathBuf, String> {
+            let Some(ag) = req else {
+                return workspace_dir();
+            };
+            if ag.eq_ignore_ascii_case("root") || ag == apexos_core::node_agent_id() {
+                return workspace_dir();
+            }
+            let path_safe = ag
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if !path_safe {
+                return Err("invalid agent workspace id".to_string());
+            }
+            let root = apexos_core::agent_workspace_root(ag);
+            let known = ids.agent(ag).is_some() || root.is_dir();
+            if !known {
+                return Err(format!("unknown agent workspace '{ag}'"));
+            }
+            let _ = std::fs::create_dir_all(&root);
+            std::fs::canonicalize(&root).map_err(|e| format!("workspace {}: {e}", root.display()))
+        };
+
     match auth {
-        None | Some(RequestAuth::Admin) => workspace_dir(),
-        Some(RequestAuth::Session(sa)) if sa.role.is_privileged() => workspace_dir(),
+        None | Some(RequestAuth::Admin) => {
+            let ids = state.identities.read().await;
+            resolve_privileged(req, &ids)
+        }
+        Some(RequestAuth::Session(sa)) if sa.role.is_privileged() => {
+            let ids = state.identities.read().await;
+            resolve_privileged(req, &ids)
+        }
         Some(RequestAuth::Session(sa)) => {
             let owned: Vec<String> = {
                 let ids = state.identities.read().await;
@@ -2950,7 +3036,14 @@ async fn caller_workspace_dir(
                     .map(|ag| ag.id.clone())
                     .collect()
             };
-            let Some(agent) = session_auth::gate_agent_bind(sa, "", &owned) else {
+            if let Some(explicit) = req {
+                if !owned.iter().any(|a| a == explicit) {
+                    return Err(format!(
+                        "guest profile does not own agent workspace '{explicit}'"
+                    ));
+                }
+            }
+            let Some(agent) = session_auth::gate_agent_bind(sa, req.unwrap_or(""), &owned) else {
                 return Err(
                     "guest profile owns no agent — ask the node owner to assign one".to_string(),
                 );
@@ -2960,6 +3053,45 @@ async fn caller_workspace_dir(
             std::fs::canonicalize(&root).map_err(|e| format!("workspace {}: {e}", root.display()))
         }
     }
+}
+
+/// GET /api/workspace/agents — list workspace agent scopes visible to this caller (`UB-16`).
+async fn workspace_agents_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+) -> impl IntoResponse {
+    let default_ag = apexos_core::node_agent_id();
+    let privileged = auth.is_privileged();
+    let agents: Vec<String> = match &auth {
+        RequestAuth::Admin => {
+            let ids = state.identities.read().await;
+            let mut list: Vec<String> = ids.agents.iter().map(|a| a.id.clone()).collect();
+            if !list.iter().any(|a| a == &default_ag) {
+                list.insert(0, default_ag.clone());
+            }
+            list
+        }
+        RequestAuth::Session(sa) if sa.role.is_privileged() => {
+            let ids = state.identities.read().await;
+            let mut list: Vec<String> = ids.agents.iter().map(|a| a.id.clone()).collect();
+            if !list.iter().any(|a| a == &default_ag) {
+                list.insert(0, default_ag.clone());
+            }
+            list
+        }
+        RequestAuth::Session(sa) => {
+            let ids = state.identities.read().await;
+            ids.agents_for(&sa.user_id)
+                .iter()
+                .map(|a| a.id.clone())
+                .collect()
+        }
+    };
+    Json(serde_json::json!({
+        "default_agent": default_ag,
+        "privileged": privileged,
+        "agents": agents,
+    }))
 }
 
 fn workspace_beneath_at(ws: &std::path::Path) -> Result<apexos_confine::Beneath, String> {
@@ -3267,7 +3399,8 @@ async fn session_image_handler(
     if let Err(e) = ensure_session_bound_for_rest(&state, id, &auth).await {
         return Json(serde_json::json!({ "ok": false, "error": e }));
     }
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let bound_agent = apexos_core::resolve_agent_id(&state.session_bindings, SessionId(id));
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), Some(&bound_agent)).await {
         Ok(w) => Some(w),
         Err(e) if !auth.is_privileged() => {
             return Json(serde_json::json!({ "ok": false, "error": e }));
@@ -7935,28 +8068,40 @@ fn notes_dir_at(ws: &std::path::Path) -> std::path::PathBuf {
     ws.join("notes")
 }
 
-/// Reduce an arbitrary name to a safe `.md` filename inside the notes dir.
+/// Reduce an arbitrary name to a safe note filename inside the notes dir (`UB-12`):
+/// strips path components (defeats `../`), preserves `.md`, `.markdown`, and `.txt`
+/// extensions, and defaults extensionless stems to `.md`.
 fn sanitize_note_name(name: &str) -> Option<String> {
-    let stem = std::path::Path::new(name.trim())
+    let raw = std::path::Path::new(name.trim())
         .file_name()
         .and_then(|s| s.to_str())?
         .trim();
-    if stem.is_empty() || stem == "." || stem == ".." {
+    if raw.is_empty() || raw == "." || raw == ".." || raw.contains('\0') {
         return None;
     }
-    let stem = stem.strip_suffix(".md").unwrap_or(stem);
-    if stem.is_empty() {
+    if let Some((stem, ext)) = raw.rsplit_once('.') {
+        if matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt") {
+            let clean_stem = stem.trim();
+            if clean_stem.is_empty() || clean_stem == "." || clean_stem == ".." {
+                return None;
+            }
+            return Some(format!("{clean_stem}.{ext}"));
+        }
+    }
+    if raw.starts_with('.') && raw.len() <= 1 {
         return None;
     }
-    Some(format!("{stem}.md"))
+    Some(format!("{raw}.md"))
 }
 
-/// GET /api/notes — list note files in the caller's workspace notes dir (`H-09`).
+/// GET /api/notes — list note files in the caller's workspace notes dir (`H-09`, `UB-16`).
 async fn notes_list_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
 ) -> impl IntoResponse {
-    let Ok(ws) = caller_workspace_dir(&state, Some(&auth)).await else {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let Ok(ws) = caller_workspace_dir_for(&state, Some(&auth), req_ag).await else {
         return Json(serde_json::json!({ "files": [] }));
     };
     let dir = notes_dir_at(&ws);
@@ -7968,8 +8113,12 @@ async fn notes_list_handler(
             if entry.file_type().await.is_ok_and(|ft| ft.is_symlink()) {
                 continue;
             }
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext, "md" | "markdown" | "txt") {
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "md" | "markdown" | "txt") {
                 continue;
             }
             let meta = entry.metadata().await.ok();
@@ -7995,13 +8144,15 @@ struct NoteReadBody {
     name: String,
 }
 
-/// POST /api/notes/read — return the content of one note (`H-09`).
+/// POST /api/notes/read — return the content of one note (`H-09`, `UB-12`, `UB-16`).
 async fn notes_read_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<NoteReadBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => {
             return (
@@ -8048,13 +8199,15 @@ struct NoteWriteBody {
     content: String,
 }
 
-/// POST /api/notes/write — create or overwrite a note (`H-09`).
+/// POST /api/notes/write — create or overwrite a note (`H-09`, `UB-12`, `UB-16`).
 async fn notes_write_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<NoteWriteBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => {
             return (
@@ -8087,7 +8240,119 @@ async fn notes_write_handler(
         Ok(()) => Json(serde_json::json!({ "ok": true, "name": name })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/notes/delete — delete one note (`U3`, `H-09`, `UB-16`).
+async fn notes_delete_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
+    Json(body): Json<NoteReadBody>,
+) -> impl IntoResponse {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
+        Ok(w) => w,
+        Err(e) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response()
+        }
+    };
+    let Some(name) = sanitize_note_name(&body.name) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "invalid note name" })),
+        )
+            .into_response();
+    };
+    let root = match workspace_beneath_at(&ws) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response()
+        }
+    };
+    let rel = std::path::Path::new("notes").join(&name);
+    match root.unlink(&rel, false) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "name": name })).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct NoteRenameBody {
+    name: String,
+    new_name: String,
+}
+
+/// POST /api/notes/rename — rename one note (`U3`, `H-09`, `UB-12`, `UB-16`).
+async fn notes_rename_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
+    Json(body): Json<NoteRenameBody>,
+) -> impl IntoResponse {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
+        Ok(w) => w,
+        Err(e) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response()
+        }
+    };
+    let (Some(from_name), Some(to_name)) = (
+        sanitize_note_name(&body.name),
+        sanitize_note_name(&body.new_name),
+    ) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "invalid note name" })),
+        )
+            .into_response();
+    };
+    if from_name == to_name {
+        return Json(serde_json::json!({ "ok": true, "name": to_name })).into_response();
+    }
+    let root = match workspace_beneath_at(&ws) {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "ok": false, "error": e })),
+            )
+                .into_response()
+        }
+    };
+    let from_rel = std::path::Path::new("notes").join(&from_name);
+    let to_rel = std::path::Path::new("notes").join(&to_name);
+    if root.exists(&to_rel) {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "ok": false, "error": "target note already exists" })),
+        )
+            .into_response();
+    }
+    match root.rename(&from_rel, &to_rel) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "name": to_name })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
         )
             .into_response(),
     }
@@ -8118,7 +8383,39 @@ struct SketchBody {
     height: u32,
     #[serde(default)]
     bg: Option<String>, // "#rrggbb", default dark slate
+    #[serde(default)]
+    bg_png_b64: Option<String>, // optional PNG background image (`U3`)
     strokes: Vec<SketchStroke>,
+}
+
+/// Pure RFC 4648 standard base64 decoder (zero external crate additions).
+fn decode_base64_standard(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if b == b'=' {
+            break;
+        }
+        let val: u32 = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
 }
 
 /// Parse "#rrggbb" (or "rrggbb") → (r,g,b). Falls back to the given default.
@@ -8136,13 +8433,15 @@ fn parse_hex_rgb(s: &str, default: (u8, u8, u8)) -> (u8, u8, u8) {
     default
 }
 
-/// POST /api/sketch — rasterise posted strokes to a PNG and save it (`H-09`).
+/// POST /api/sketch — rasterise posted strokes to a PNG and save it (`H-09`, `UB-16`).
 async fn sketch_save_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<SketchBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => {
             return (
@@ -8209,11 +8508,27 @@ async fn sketch_save_handler(
 
 /// Draw the strokes onto a Pixmap and PNG-encode it. Runs on a blocking thread.
 fn rasterise_sketch(w: u32, h: u32, body: &SketchBody) -> Result<Vec<u8>, String> {
-    use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+    use tiny_skia::{
+        Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Stroke, Transform,
+    };
 
     let mut pixmap = Pixmap::new(w, h).ok_or("invalid sketch dimensions")?;
     let (br, bg_, bb) = parse_hex_rgb(body.bg.as_deref().unwrap_or("#0d0f18"), (13, 15, 24));
     pixmap.fill(Color::from_rgba8(br, bg_, bb, 255));
+
+    if let Some(b64) = body.bg_png_b64.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(png_bytes) = decode_base64_standard(b64) {
+            if let Ok(bg_pix) = Pixmap::decode_png(&png_bytes) {
+                let bw = bg_pix.width().max(1) as f32;
+                let bh = bg_pix.height().max(1) as f32;
+                let scale = (w as f32 / bw).min(h as f32 / bh);
+                let dx = (w as f32 - bw * scale) * 0.5;
+                let dy = (h as f32 - bh * scale) * 0.5;
+                let xf = Transform::from_scale(scale, scale).post_translate(dx, dy);
+                pixmap.draw_pixmap(0, 0, bg_pix.as_ref(), &PixmapPaint::default(), xf, None);
+            }
+        }
+    }
 
     let stroke_style = |width: f32| Stroke {
         width: width.max(0.5),
@@ -8257,75 +8572,119 @@ fn rasterise_sketch(w: u32, h: u32, body: &SketchBody) -> Result<Vec<u8>, String
     pixmap.encode_png().map_err(|e| e.to_string())
 }
 
-/// GET /api/sketch/latest — path to the most recent saved sketch (`H-09`).
+/// GET /api/sketch/latest — path to the most recent saved sketch (`H-09`, `UB-16`).
 async fn sketch_latest_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
 ) -> impl IntoResponse {
-    let Ok(ws) = caller_workspace_dir(&state, Some(&auth)).await else {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let Ok(ws) = caller_workspace_dir_for(&state, Some(&auth), req_ag).await else {
         return Json(serde_json::json!({ "exists": false, "path": "" }));
     };
     let latest = sketches_dir_at(&ws).join("latest.png");
     let exists = tokio::fs::metadata(&latest).await.is_ok();
     Json(serde_json::json!({
         "exists": exists,
-        "path": if exists { latest.to_string_lossy().to_string() } else { String::new() },
+        "path": if exists { "sketches/latest.png".to_string() } else { String::new() },
     }))
 }
 
 // ── Audio API handlers ────────────────────────────────────────────────────────
 
-/// GET /api/audio/files — list audio files in the caller's workspace dirs (`H-09`).
+fn collect_workspace_audio_beneath(
+    root: &apexos_confine::Beneath,
+    ws_canon: &std::path::Path,
+    dir_rel: &std::path::Path,
+    depth: usize,
+    out: &mut Vec<serde_json::Value>,
+) {
+    const EXTS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus"];
+    if depth > 4 || out.len() >= 400 {
+        return;
+    }
+    let Ok(entries) = root.read_dir(dir_rel) else {
+        return;
+    };
+    for entry in entries {
+        if out.len() >= 400 || entry.is_symlink || entry.name.starts_with('.') {
+            continue;
+        }
+        if entry.is_dir && matches!(entry.name.as_str(), "target" | "node_modules") {
+            continue;
+        }
+        let child_rel = if dir_rel == std::path::Path::new(".") {
+            std::path::PathBuf::from(&entry.name)
+        } else {
+            dir_rel.join(&entry.name)
+        };
+        let full = ws_canon.join(&child_rel);
+        if apexos_confine::is_default_secret_path(&full) {
+            continue;
+        }
+        if entry.is_dir {
+            collect_workspace_audio_beneath(root, ws_canon, &child_rel, depth + 1, out);
+        } else if entry.is_file {
+            let ext = std::path::Path::new(&entry.name)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if EXTS.contains(&ext.as_str()) {
+                let rel_str = child_rel.to_string_lossy().to_string();
+                out.push(serde_json::json!({
+                    "path": rel_str,
+                    "name": rel_str,
+                    "size": entry.len,
+                }));
+            }
+        }
+    }
+}
+
+/// GET /api/audio/files — recursively list workspace-relative audio files (`U3`, `H-09`, `UB-16`).
 async fn audio_files_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
 ) -> impl IntoResponse {
-    let Ok(ws) = caller_workspace_dir(&state, Some(&auth)).await else {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let Ok(ws) = caller_workspace_dir_for(&state, Some(&auth), req_ag).await else {
         return Json(serde_json::json!({ "files": [] }));
     };
-    let search_dirs = vec![ws.join("sonus"), ws];
-    let exts = ["mp3", "wav", "flac", "ogg", "m4a", "aac"];
-    let mut files: Vec<serde_json::Value> = Vec::new();
-
-    for dir in &search_dirs {
-        let mut rd = match tokio::fs::read_dir(dir).await {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        while let Ok(Some(entry)) = rd.next_entry().await {
-            if entry.file_type().await.is_ok_and(|ft| ft.is_symlink()) {
-                continue;
-            }
-            let p = entry.path();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !exts.contains(&ext) {
-                continue;
-            }
-            let meta = entry.metadata().await.ok();
-            let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            files.push(serde_json::json!({
-                "path": p.to_string_lossy(),
-                "name": p.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-                "size": size,
-            }));
+    let files = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        if let Ok(root) = workspace_beneath_at(&ws) {
+            let ws_canon = root.display().to_path_buf();
+            collect_workspace_audio_beneath(
+                &root,
+                &ws_canon,
+                std::path::Path::new("."),
+                0,
+                &mut out,
+            );
         }
-    }
-
-    files.sort_by(|a, b| {
-        let an = a["name"].as_str().unwrap_or("");
-        let bn = b["name"].as_str().unwrap_or("");
-        an.cmp(bn)
-    });
+        out.sort_by(|a, b| {
+            let an = a["name"].as_str().unwrap_or("");
+            let bn = b["name"].as_str().unwrap_or("");
+            an.cmp(bn)
+        });
+        out
+    })
+    .await
+    .unwrap_or_default();
 
     Json(serde_json::json!({ "files": files }))
 }
 
-/// GET /api/workspace/images — list image files under the caller's workspace (`H-09`).
+/// GET /api/workspace/images — list image files under the caller's workspace (`H-09`, `UB-16`).
 async fn workspace_images_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
 ) -> impl IntoResponse {
-    let Ok(ws_path) = caller_workspace_dir(&state, Some(&auth)).await else {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let Ok(ws_path) = caller_workspace_dir_for(&state, Some(&auth), req_ag).await else {
         return Json(serde_json::json!({ "images": [] }));
     };
     let exts = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
@@ -8393,12 +8752,14 @@ async fn workspace_images_handler(
     Json(serde_json::json!({ "images": images }))
 }
 
-/// GET /api/workspace/texts — list text files under the caller's workspace (`H-09`).
+/// GET /api/workspace/texts — list text files under the caller's workspace (`H-09`, `UB-16`).
 async fn workspace_texts_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
 ) -> impl IntoResponse {
-    let Ok(ws_path) = caller_workspace_dir(&state, Some(&auth)).await else {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let Ok(ws_path) = caller_workspace_dir_for(&state, Some(&auth), req_ag).await else {
         return Json(serde_json::json!({ "texts": [] }));
     };
     let exts = ["txt", "md", "prompt"];
@@ -8833,30 +9194,69 @@ async fn media_prep_handler(Json(body): Json<serde_json::Value>) -> impl IntoRes
         "{label} did not mount within 25s — the prep may have failed (check: journalctl -u apexos-usb-prep)") }))
 }
 
+/// Query filesystem capacity `(free_bytes, total_bytes)` via `libc::statvfs` for USB pills (`U3`).
+fn statvfs_bytes(path: &std::path::Path) -> Option<(u64, u64)> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c_path.as_ptr(), &mut st) != 0 {
+            return None;
+        }
+        let frsize = if st.f_frsize > 0 {
+            st.f_frsize as u64
+        } else {
+            st.f_bsize as u64
+        };
+        let total = (st.f_blocks as u64).saturating_mul(frsize);
+        let free = (st.f_bavail as u64).saturating_mul(frsize);
+        Some((free, total))
+    }
+}
+
 async fn workspace_list_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let usb_allowed = auth.is_privileged();
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
-        Err(e) => return Json(serde_json::json!({ "error": e, "path": rel, "entries": [] })),
+        Err(e) => {
+            return Json(serde_json::json!({
+                "error": e,
+                "path": rel,
+                "usb_allowed": usb_allowed,
+                "entries": []
+            }))
+        }
     };
     let (root, dir_rel) = match (workspace_beneath_at(&ws), workspace_rel_at(&ws, rel)) {
         (Ok(r), Ok(p)) => (r, p),
         (Err(e), _) | (_, Err(e)) => {
-            return Json(serde_json::json!({ "error": e, "path": rel, "entries": [] }))
+            return Json(serde_json::json!({
+                "error": e,
+                "path": rel,
+                "usb_allowed": usb_allowed,
+                "entries": []
+            }))
         }
     };
     let ws_canon = root.display().to_path_buf();
+    let is_media_dir = dir_rel == std::path::Path::new("media");
 
     let listed = match root.read_dir(&dir_rel) {
         Ok(v) => v,
         Err(e) => {
-            return Json(
-                serde_json::json!({ "error": format!("read dir: {e}"), "path": rel, "entries": [] }),
-            )
+            return Json(serde_json::json!({
+                "error": format!("read dir: {e}"),
+                "path": rel,
+                "usb_allowed": usb_allowed,
+                "entries": []
+            }))
         }
     };
     let mut entries: Vec<serde_json::Value> = Vec::new();
@@ -8882,6 +9282,16 @@ async fn workspace_list_handler(
             .unwrap_or("")
             .to_ascii_lowercase();
         let rel_path = child_rel.to_string_lossy().to_string();
+        let (free_bytes, total_bytes, has_courier) =
+            if is_media_dir && entry.is_dir && valid_exo_label(&entry.name) {
+                let (free_b, tot_b) = statvfs_bytes(&p).unwrap_or((0, 0));
+                let courier = root
+                    .stat(&child_rel.join(".apex-courier"))
+                    .is_ok_and(|s| s.is_dir && !s.is_symlink);
+                (free_b, tot_b, courier)
+            } else {
+                (0, 0, false)
+            };
         entries.push(serde_json::json!({
             "name": entry.name,
             "kind": if entry.is_dir { "dir" } else { "file" },
@@ -8889,7 +9299,10 @@ async fn workspace_list_handler(
             "modified": entry.mtime,
             "ext": ext,
             "path": rel_path,
-            "abs": p.to_string_lossy(),
+            "abs": "",
+            "free_bytes": free_bytes,
+            "total_bytes": total_bytes,
+            "has_courier": has_courier,
         }));
     }
     entries.sort_by(|a, b| {
@@ -8903,18 +9316,24 @@ async fn workspace_list_handler(
                 .cmp(&b["name"].as_str().unwrap_or("").to_ascii_lowercase())
         })
     });
-    Json(serde_json::json!({ "path": rel, "entries": entries }))
+    Json(serde_json::json!({
+        "path": rel,
+        "usb_allowed": usb_allowed,
+        "entries": entries
+    }))
 }
 
-/// GET /api/workspace/read?path=<rel> — read a workspace text file (`H-09`).
+/// GET /api/workspace/read?path=<rel> — read a workspace text file (`H-09`, `UB-16`).
 async fn workspace_read_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     const CAP: usize = 256 * 1024;
     let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return Json(serde_json::json!({ "error": e })),
     };
@@ -9000,11 +9419,13 @@ fn attachment_disposition(raw_name: &str) -> String {
 async fn workspace_download_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Response {
     const CAP: u64 = 256 * 1024 * 1024;
     let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return (StatusCode::FORBIDDEN, e).into_response(),
     };
@@ -9063,11 +9484,13 @@ async fn workspace_download_handler(
 async fn workspace_upload_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Query(params): Query<HashMap<String, String>>,
     body: axum::body::Bytes,
 ) -> impl IntoResponse {
     let rel = params.get("path").map(|s| s.as_str()).unwrap_or("");
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
@@ -9104,9 +9527,11 @@ struct WorkspaceOpBody {
 async fn workspace_mkdir_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<WorkspaceOpBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
@@ -9126,9 +9551,11 @@ async fn workspace_mkdir_handler(
 async fn workspace_delete_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<WorkspaceOpBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
@@ -9150,9 +9577,11 @@ async fn workspace_delete_handler(
 async fn workspace_rename_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<WorkspaceOpBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
@@ -9192,9 +9621,11 @@ async fn workspace_rename_handler(
 async fn workspace_move_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<WorkspaceOpBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
@@ -9221,9 +9652,11 @@ async fn workspace_move_handler(
 async fn workspace_copy_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<WorkspaceOpBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => return Json(serde_json::json!({ "ok": false, "error": e })),
     };
@@ -9247,9 +9680,11 @@ struct AudioPathBody {
 async fn audio_analyze_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<AudioPathBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => {
             return (
@@ -9304,9 +9739,11 @@ struct WaveformBody {
 async fn audio_waveform_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<WaveformBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => {
             return (
@@ -9441,9 +9878,11 @@ struct ProcessBody {
 async fn audio_process_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
     Json(body): Json<ProcessBody>,
 ) -> impl IntoResponse {
-    let ws = match caller_workspace_dir(&state, Some(&auth)).await {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
         Ok(w) => w,
         Err(e) => {
             return (
@@ -9453,8 +9892,8 @@ async fn audio_process_handler(
                 .into_response()
         }
     };
-    let path = match resolve_workspace_path_at(&ws, &body.path) {
-        Ok(p) => p.to_string_lossy().into_owned(),
+    let path_buf = match resolve_workspace_path_at(&ws, &body.path) {
+        Ok(p) => p,
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -9463,20 +9902,26 @@ async fn audio_process_handler(
                 .into_response()
         }
     };
+    let path = path_buf.to_string_lossy().into_owned();
     let ops = body.ops.clone();
 
     let output_req = match body.output_path.clone() {
         Some(p) => p,
         None => {
-            let p = std::path::Path::new(&path);
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("track");
-            let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
-            let dir = p.parent().and_then(|d| d.to_str()).unwrap_or(".");
-            format!("{dir}/{stem}_edit.{ext}")
+            let rel_in = path_buf.strip_prefix(&ws).unwrap_or(&path_buf);
+            let stem = rel_in
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("track");
+            let ext = rel_in.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
+            match rel_in.parent().filter(|d| !d.as_os_str().is_empty()) {
+                Some(dir) => format!("{}/{stem}_edit.{ext}", dir.to_string_lossy()),
+                None => format!("{stem}_edit.{ext}"),
+            }
         }
     };
-    let output_path = match resolve_workspace_write_path_at(&ws, &output_req) {
-        Ok(p) => p.to_string_lossy().into_owned(),
+    let output_buf = match resolve_workspace_write_path_at(&ws, &output_req) {
+        Ok(p) => p,
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -9485,8 +9930,11 @@ async fn audio_process_handler(
                 .into_response()
         }
     };
-
-    let out = output_path.clone();
+    let output_path = output_buf.to_string_lossy().into_owned();
+    let out = output_buf
+        .strip_prefix(&ws)
+        .map(|r| r.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| output_path.clone());
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(60),
         tokio::task::spawn_blocking(move || apply_audio_ops(&path, &ops, &output_path)),
@@ -10304,5 +10752,37 @@ mod pin_lockout_tests {
             l.record(true, now);
         }
         assert!(l.locked_for(now).is_none());
+    }
+}
+
+#[cfg(test)]
+mod u3_notes_and_sketch_tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_note_name_preserves_txt_markdown_and_md_ub12() {
+        assert_eq!(sanitize_note_name("ideas").as_deref(), Some("ideas.md"));
+        assert_eq!(sanitize_note_name("ideas.md").as_deref(), Some("ideas.md"));
+        assert_eq!(sanitize_note_name("todo.txt").as_deref(), Some("todo.txt"));
+        assert_eq!(
+            sanitize_note_name("journal.markdown").as_deref(),
+            Some("journal.markdown")
+        );
+        assert_eq!(
+            sanitize_note_name("/abs/README.TXT").as_deref(),
+            Some("README.TXT")
+        );
+        assert_eq!(sanitize_note_name(""), None);
+        assert_eq!(sanitize_note_name(".."), None);
+        assert_eq!(sanitize_note_name(".md"), None);
+        assert_eq!(sanitize_note_name(".txt"), None);
+        assert_eq!(sanitize_note_name(".markdown"), None);
+    }
+
+    #[test]
+    fn decode_base64_standard_decodes_png_fixture() {
+        let bytes = decode_base64_standard("aGVsbG8gd29ybGQ=").expect("valid b64");
+        assert_eq!(bytes, b"hello world");
+        assert!(decode_base64_standard("bad!chars").is_none());
     }
 }

@@ -428,6 +428,7 @@ impl FaceGl {
         fy: f32,
         fw: f32,
         fh: f32,
+        bg: [f32; 3],
         expr: &FaceExpr,
     ) {
         if fw <= 0.0 || fh <= 0.0 {
@@ -442,9 +443,9 @@ impl FaceGl {
             self.gl.enable(glow::SCISSOR_TEST);
             self.gl.scissor(ix, iy, iw, ih);
 
-            // Opaque face background — hides the 2D fallback face femtovg drew
-            // underneath, so we see one face, not two overlaid. (~Palette.bg.)
-            self.gl.clear_color(0.051, 0.059, 0.094, 1.0);
+            // Opaque face background synced to live `Palette.bg` (`UB-15`) — hides
+            // the 2D fallback face femtovg drew underneath while matching light/Win98 personas.
+            self.gl.clear_color(bg[0], bg[1], bg[2], 1.0);
             self.gl.clear(glow::COLOR_BUFFER_BIT);
 
             self.gl.disable(glow::DEPTH_TEST);

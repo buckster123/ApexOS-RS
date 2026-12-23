@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
-import { ExplorerEntry, UsbCandidate } from "../types.slint";
+import { Personas } from "../personas.slint";
+import { ExplorerEntry, UsbCandidate, ExplorerBridge, MediaBridge } from "../types.slint";
 
 // ── ExplorerView (📁 Files) ─────────────────────────────────────────────────
 //
@@ -78,6 +79,10 @@ export component ExplorerView {
     property <bool>   del-open: false;
     property <string> del-path: "";
     property <string> del-name: "";
+
+    // Host import modal (desktop nodes, `U3`).
+    property <bool>          import-open: false;
+    in-out property <string> import-path: "~/Downloads/";
 
     // "Use this drive" picker (adopt a USB stick as an exo-workspace). The candidate
     // list + busy/result are Rust-driven; the open/mode/selection/name form is view-local.
@@ -210,7 +215,39 @@ export component ExplorerView {
 
                 Rectangle { height: 1px; background: Palette.border; }
 
-                // Action row: new folder + paste (paste shows only with a clipboard).
+                // Multi-agent Workspace Switcher (`UB-16`, `U3`)
+                if ExplorerBridge.available-agents.length > 1: Rectangle {
+                    height: 34px;
+                    background: Palette.bg;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
+                        spacing: 4px;
+
+                        for ag in ExplorerBridge.available-agents: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 24px;
+                            border-radius: Palette.radius;
+                            background: ag == ExplorerBridge.active-agent ? Palette.primary-dim : Palette.surface;
+                            border-width: 1px;
+                            border-color: ag == ExplorerBridge.active-agent ? Palette.primary : Palette.border;
+                            TouchArea { clicked => { ExplorerBridge.select-workspace-agent(ag); } }
+                            Text {
+                                text: "👤 " + ag;
+                                color: ag == ExplorerBridge.active-agent ? Palette.primary : Palette.text-dim;
+                                font-size: 9px * Personas.font-scale;
+                                font-weight: ag == ExplorerBridge.active-agent ? 700 : 400;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+
+                // Action row: new folder + host import + paste (paste shows only with a clipboard).
                 Rectangle {
                     height: 40px;
                     HorizontalLayout {
@@ -224,6 +261,11 @@ export component ExplorerView {
                             label: "+ Folder";
                             horizontal-stretch: 1;
                             clicked => { root.open-mkdir(); }
+                        }
+                        if ExplorerBridge.is-desktop-host && root.clip-path == "": ExpBtn {
+                            label: "⤒ Import";
+                            horizontal-stretch: 1;
+                            clicked => { root.import-open = true; }
                         }
                         if root.clip-path != "": ExpBtn {
                             label: (root.clip-mode == "cut" ? "Move ▸ " : "Paste ▸ ") + root.clip-name;
@@ -245,9 +287,8 @@ export component ExplorerView {
                     }
                 }
 
-                // "Use this drive" — adopt a plugged USB stick as an exo-workspace,
-                // no CLI. Full-width + plainly labelled for non-technical users.
-                Rectangle {
+                // "Use this drive" — hidden for unprivileged Guest profiles (`U3`).
+                if ExplorerBridge.usb-allowed: Rectangle {
                     height: 38px;
                     HorizontalLayout {
                         padding-left: 8px;
@@ -316,27 +357,30 @@ export component ExplorerView {
                                     font-size: 14px;
                                     vertical-alignment: center;
                                 }
-                                Text {
-                                    text: e.name;
-                                    color: e.path == root.clip-path && root.clip-mode == "cut"
-                                         ? Palette.text-dim : Palette.text;
-                                    font-size: 12px;
-                                    vertical-alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
                                     horizontal-stretch: 1;
-                                    overflow: elide;
+                                    Text {
+                                        text: e.name;
+                                        color: e.path == root.clip-path && root.clip-mode == "cut"
+                                             ? Palette.text-dim : Palette.text;
+                                        font-size: 12px * Personas.font-scale;
+                                        overflow: elide;
+                                    }
+                                    if e.pill != "": Text {
+                                        text: e.pill;
+                                        color: Palette.primary;
+                                        font-size: 9px * Personas.font-scale;
+                                        overflow: elide;
+                                    }
                                 }
                                 Text {
                                     text: e.size-label;
                                     color: Palette.text-dim;
-                                    font-size: 9px;
+                                    font-size: 9px * Personas.font-scale;
                                     vertical-alignment: center;
                                 }
-                                // Trailing affordance. A mounted exo-workspace stick
-                                // (a dir directly under media/) gets the eject ⏏; every
-                                // other entry gets the ⋮ action menu (rename/cut/copy/
-                                // delete). The row's own TouchArea handles nav/select;
-                                // these nested ones intercept.
-                                if root.current-path == "media" && e.kind == "dir": Rectangle {
+                                if ExplorerBridge.usb-allowed && root.current-path == "media" && e.kind == "dir": Rectangle {
                                     width: 24px;
                                     height: 24px;
                                     border-radius: Palette.radius;
@@ -411,9 +455,38 @@ export component ExplorerView {
                             }
                         }
 
+                        if ExplorerBridge.is-desktop-host && root.selected-path != "": ExpBtn {
+                            width: 78px;
+                            label: "⤓ Save";
+                            y: (parent.height - self.height) / 2;
+                            clicked => { ExplorerBridge.export-to-downloads(root.selected-path); }
+                        }
+
+                        if root.preview-kind == "audio": ExpBtn {
+                            width: 78px;
+                            label: "🎛 Audio";
+                            strong: true;
+                            y: (parent.height - self.height) / 2;
+                            clicked => { ExplorerBridge.open-in-app("audio-editor", root.selected-path); }
+                        }
+
+                        if root.preview-kind == "text": ExpBtn {
+                            width: 78px;
+                            label: "📝 Notes";
+                            y: (parent.height - self.height) / 2;
+                            clicked => { ExplorerBridge.open-in-app("notes", root.selected-path); }
+                        }
+
+                        if root.preview-kind == "image" || root.preview-kind == "video" || root.preview-kind == "audio": ExpBtn {
+                            width: 78px;
+                            label: "🖼 Studio";
+                            y: (parent.height - self.height) / 2;
+                            clicked => { ExplorerBridge.open-in-app("imagine", root.selected-path); }
+                        }
+
                         if root.can-attach: Rectangle {
-                            width: 104px;
-                            height: 30px;
+                            width: 92px;
+                            height: 28px;
                             border-radius: Palette.radius;
                             background: at-ta.has-hover ? Palette.primary : Palette.primary-dim;
                             border-width: 1px;
@@ -423,7 +496,7 @@ export component ExplorerView {
                             Text {
                                 text: "🖼 Attach";
                                 color: at-ta.has-hover ? Palette.on-primary : Palette.primary;
-                                font-size: 11px;
+                                font-size: 10px * Personas.font-scale;
                                 font-weight: 700;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
@@ -463,11 +536,140 @@ export component ExplorerView {
                     if root.preview-kind == "binary": Text {
                         text: "Binary file — no text preview.";
                         color: Palette.text-dim;
-                        font-size: 13px;
+                        font-size: 13px * Personas.font-scale;
                         width: parent.width;
                         height: parent.height;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+
+                    // Inline Video & Audio preview player (`U3`, `UB-04`)
+                    if root.preview-kind == "video" || root.preview-kind == "audio": VerticalLayout {
+                        padding: 12px;
+                        spacing: 10px;
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: Palette.radius;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            clip: true;
+
+                            if root.preview-kind == "video" && MediaBridge.active-surface == "explorer" && MediaBridge.has-video: Image {
+                                width: 100%;
+                                height: 100%;
+                                source: MediaBridge.video-frame;
+                                image-fit: contain;
+                            }
+
+                            if root.preview-kind == "audio" || !(MediaBridge.active-surface == "explorer" && MediaBridge.has-video): VerticalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                Text {
+                                    text: root.preview-kind == "video" ? "🎬" : "🎵";
+                                    font-size: 40px;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: MediaBridge.active-surface == "explorer" && MediaBridge.state == "loading"
+                                        ? "Loading media stream…"
+                                        : root.selected-name;
+                                    color: Palette.text-bright;
+                                    font-size: 12px * Personas.font-scale;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        // Inline media transport & scrubber
+                        Rectangle {
+                            height: 44px;
+                            border-radius: Palette.radius;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: Palette.border;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+
+                                Rectangle {
+                                    width: 34px;
+                                    height: 28px;
+                                    border-radius: Palette.radius;
+                                    background: mp-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                                    border-width: 1px;
+                                    border-color: Palette.primary;
+                                    y: (parent.height - self.height) / 2;
+                                    mp-ta := TouchArea { clicked => { MediaBridge.toggle-explorer-media(); } }
+                                    Text {
+                                        text: (MediaBridge.active-surface == "explorer" && MediaBridge.state == "playing") ? "⏸" : "▶";
+                                        color: mp-ta.has-hover ? Palette.on-primary : Palette.primary;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    width: 30px;
+                                    height: 28px;
+                                    border-radius: Palette.radius;
+                                    background: ms-ta.has-hover ? Palette.error : Palette.surface-hi;
+                                    border-width: 1px;
+                                    border-color: Palette.border;
+                                    y: (parent.height - self.height) / 2;
+                                    ms-ta := TouchArea { clicked => { MediaBridge.stop-explorer-media(); } }
+                                    Text {
+                                        text: "⏹";
+                                        color: ms-ta.has-hover ? #ffffff : Palette.text;
+                                        font-size: 11px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        width: parent.width;
+                                        height: 6px;
+                                        border-radius: 3px;
+                                        background: Palette.bg;
+                                        border-width: 1px;
+                                        border-color: Palette.border;
+                                        Rectangle {
+                                            width: parent.width * clamp(MediaBridge.active-surface == "explorer" ? MediaBridge.progress : 0.0, 0.0, 1.0);
+                                            height: parent.height;
+                                            border-radius: 3px;
+                                            background: Palette.primary;
+                                        }
+                                    }
+                                    TouchArea {
+                                        clicked => {
+                                            if (self.width > 1px) {
+                                                MediaBridge.seek-explorer-media(clamp(self.mouse-x / self.width, 0.0, 1.0));
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: MediaBridge.active-surface == "explorer" ? MediaBridge.time-label : "0:00 / 0:00";
+                                    color: Palette.text-dim;
+                                    font-size: 10px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                     }
 
                     // ScrollView (not Flickable): drag-able scrollbar for long
@@ -909,6 +1111,86 @@ export component ExplorerView {
                         clicked => {
                             if (!root.drive-busy) {
                                 root.drive-prep(root.drive-selected-dev, root.drive-name, "format");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Desktop Host Import Overlay (`⤒ Import`, `U3`) ──────────────────────
+    if root.import-open: Rectangle {
+        background: #000000bb;
+        TouchArea { clicked => { root.import-open = false; } }
+
+        Rectangle {
+            width: 360px;
+            height: imp-col.preferred-height + 28px;
+            background: Palette.surface;
+            border-radius: Palette.radius-lg;
+            border-width: 1px;
+            border-color: Palette.border-hi;
+            drop-shadow-blur: Palette.effects-high ? 24px : 0px;
+            drop-shadow-color: #000000aa;
+
+            imp-col := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                Text {
+                    text: "Import file from host";
+                    color: Palette.text-bright;
+                    font-size: 14px * Personas.font-scale;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Enter a local host file path (e.g. ~/Downloads/clip.mp4) to upload into the current workspace folder.";
+                    color: Palette.text-dim;
+                    font-size: 10px * Personas.font-scale;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                Rectangle {
+                    height: 30px;
+                    border-radius: Palette.radius;
+                    background: Palette.bg;
+                    border-width: 1px;
+                    border-color: impf.has-focus ? Palette.primary : Palette.border;
+                    clip: true;
+                    impf := TextInput {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        single-line: true;
+                        font-size: 11px * Personas.font-scale;
+                        color: Palette.text;
+                        text <=> root.import-path;
+                        init => { self.focus(); }
+                        accepted => {
+                            if (root.import-path != "") {
+                                ExplorerBridge.import-host-file(root.import-path);
+                                root.import-open = false;
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    ExpBtn {
+                        label: "CANCEL";
+                        horizontal-stretch: 1;
+                        clicked => { root.import-open = false; }
+                    }
+                    ExpBtn {
+                        label: "IMPORT";
+                        strong: root.import-path != "";
+                        horizontal-stretch: 1;
+                        clicked => {
+                            if (root.import-path != "") {
+                                ExplorerBridge.import-host-file(root.import-path);
+                                root.import-open = false;
                             }
                         }
                     }

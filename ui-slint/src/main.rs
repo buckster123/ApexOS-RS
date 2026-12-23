@@ -13,6 +13,7 @@ mod ctx;
 mod face_gl;
 mod feedback;
 mod limits;
+mod media_player;
 mod sessions;
 mod settings;
 mod shell;
@@ -28,6 +29,7 @@ pub(crate) use crate::chat::*;
 pub(crate) use crate::ctx::*;
 pub(crate) use crate::feedback::*;
 pub(crate) use crate::limits::*;
+pub(crate) use crate::media_player::*;
 pub(crate) use crate::sessions::*;
 pub(crate) use crate::settings::*;
 pub(crate) use crate::shell::*;
@@ -427,6 +429,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let sf = ui.window().scale_factor();
                         let win = ui.window().size();
                         let g = ui.global::<FaceGl>();
+                        let bg_col = ui.global::<Palette>().get_bg();
+                        let bg_rgb = [
+                            bg_col.red() as f32 / 255.0,
+                            bg_col.green() as f32 / 255.0,
+                            bg_col.blue() as f32 / 255.0,
+                        ];
                         let a = g.get_accent();
                         let expr = face_gl::FaceExpr {
                             accent: [
@@ -458,11 +466,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             g.get_y() * sf,
                             g.get_w() * sf,
                             g.get_h() * sf,
+                            bg_rgb,
                             &expr,
                         );
                     }
                 }
                 slint::RenderingState::RenderingTeardown => {
+                    media_player_kill_all();
+                    imagine_player_kill();
                     if let Some(mut f) = face_gl.take() {
                         f.destroy();
                     }
@@ -517,7 +528,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `run()` return Err — previously `?` propagated it as a bare exit-1 with no
     // message (the "render gremlin"), dropping the kiosk with zero diagnostics.
     // Log the full error so the cause is captured; systemd still restarts us.
-    if let Err(e) = ui.run() {
+    let run_res = ui.run();
+    media_player_kill_all();
+    imagine_player_kill();
+    if let Err(e) = run_res {
         eprintln!("[ui-slint] FATAL: Slint event loop exited with error: {e:?}");
         return Err(e.into());
     }

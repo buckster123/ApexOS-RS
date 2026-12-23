@@ -28,6 +28,7 @@ export component FaceView {
     in property <int>    tick: 0;
     in property <string> gaze: "center";
     in property <float>  intensity: 0.7;
+    in property <bool>   screensaver-mode: false;
 
     // Per-state accent — carries most of the emotional read.
     property <color> accent:
@@ -232,6 +233,17 @@ export component FaceView {
                 }
             }
 
+            // Double-click / tap in chromeless kiosk screensaver mode (`U3`, `UB-15`).
+            TouchArea {
+                clicked => {
+                    if (root.screensaver-mode) {
+                        FaceGl.screensaver = false;
+                    } else {
+                        FaceGl.toggle-screensaver();
+                    }
+                }
+            }
+
             // Head diameter from the smaller stage axis.
             property <length> hd: min(self.width, self.height) - 56px;
 
@@ -343,13 +355,14 @@ export component FaceView {
             }
         }
 
-        // ── Status footer ─────────────────────────────────────────────────
-        Rectangle {
+        // ── Status footer (hidden in chromeless screensaver mode) ────────
+        if !root.screensaver-mode: Rectangle {
             height: 48px;
             background: Palette.surface;
             Rectangle { y: 0px; height: 1px; background: Palette.border; }
             HorizontalLayout {
-                alignment: center;
+                padding-left: 14px;
+                padding-right: 12px;
                 spacing: 10px;
                 Rectangle {
                     width: 10px;
@@ -365,6 +378,24 @@ export component FaceView {
                     font-weight: 700;
                     letter-spacing: 2px;
                     vertical-alignment: center;
+                    horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 30px;
+                    height: 26px;
+                    border-radius: Palette.radius;
+                    background: fs-ta.has-hover ? Palette.primary-dim : Palette.surface-hi;
+                    border-width: 1px;
+                    border-color: fs-ta.has-hover ? Palette.primary : Palette.border;
+                    y: (parent.height - self.height) / 2;
+                    fs-ta := TouchArea { clicked => { FaceGl.screensaver = true; } }
+                    Text {
+                        text: "⛶";
+                        color: fs-ta.has-hover ? Palette.primary : Palette.text-dim;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }

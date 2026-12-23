@@ -1,40 +1,32 @@
+import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
-import { SketchStroke } from "../types.slint";
+import { Personas } from "../personas.slint";
+import { SketchStroke, SketchBridge } from "../types.slint";
 
-// ── SketchpadView (🎨) ──────────────────────────────────────────────────────
-//
-// A freehand drawing canvas. Slint can't mutate arrays, so Rust owns the
-// strokes: pointer-down/move/up are routed back as callbacks, Rust accumulates
-// points and rebuilds each stroke's SVG `commands`, and we render one Path per
-// stroke (viewbox == canvas pixels → 1:1). "Send 👁" posts the strokes to
-// /api/sketch (rasterised server-side) so APEX can view the drawing via the
-// sketch_snapshot tool.
-//
-// preferred/min height 0 so the parent VerticalLayout sizes us via stretch.
+// ── SketchpadView (🎨) — Normalized `0..1` Coords, Undo, Eraser & BG Image (`U3`, `UB-14`) ──
 
 export component SketchpadView {
     preferred-height: 0px;
     min-height: 0px;
 
     in property <[SketchStroke]> strokes;
-    in property <int> active-color;   // index into the swatch row
+    in property <int> active-color;   // index into swatch row
     in property <int> active-width;   // 0 = thin, 1 = thick
-    in property <int> active-tool;    // 0 freehand · 1 line · 2 rect · 3 ellipse
+    in property <int> active-tool;    // 0 freehand · 1 line · 2 rect · 3 ellipse · 4 eraser
 
-    callback down(float, float);      // canvas-px x, y
-    callback move(float, float);
+    property <bool> bg-picker-open: false;
+
+    callback down(float, float);          // normalized 0..1 x, y
+    callback move(float, float);          // normalized 0..1 x, y
     callback up();
     callback clear();
-    callback send(float, float);      // canvas px width, height
-    callback report-canvas(float, float); // canvas px w, h → Rust (agent draw scaling)
+    callback send(float, float);          // canvas px width, height
+    callback report-canvas(float, float); // canvas px w, h
     callback set-color(int);
     callback set-width(int);
     callback set-tool(int);
 
-    // Tool glyphs — index mirrors active-tool / the Rust SKETCH_TOOL map.
-    property <[string]> tool-glyphs: ["✎", "╱", "▭", "◯"];
-
-    // Swatch palette — must mirror the Rust index→colour map.
+    property <[string]> tool-glyphs: ["✎", "╱", "▭", "◯", "⌫"];
     property <[color]> swatches: [#e6e6eb, #00d4ff, #eab308, #39ff14, #ef4444];
 
     VerticalLayout {
@@ -43,32 +35,82 @@ export component SketchpadView {
             height: 48px;
             background: Palette.surface;
             HorizontalLayout {
-                padding-left: 20px;
+                padding-left: 16px;
                 padding-right: 12px;
-                spacing: 8px;
+                spacing: 6px;
 
                 Text {
                     text: "SKETCHPAD";
                     color: Palette.text-dim;
-                    font-size: 9px;
+                    font-size: 9px * Personas.font-scale;
                     letter-spacing: 2px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
 
+                // Background image loader (`U3`)
                 Rectangle {
-                    width: 64px;
+                    width: SketchBridge.has-bg-image ? 82px : 72px;
                     height: 28px;
                     border-radius: Palette.radius;
-                    background: clear-ta.has-hover ? rgba(239,68,68,0.2) : Palette.surface-hi;
+                    background: SketchBridge.has-bg-image
+                        ? Palette.primary-dim
+                        : (bg-ta.has-hover ? Palette.surface-hi : Palette.bg);
                     border-width: 1px;
-                    border-color: rgba(239,68,68,0.5);
+                    border-color: SketchBridge.has-bg-image ? Palette.primary : Palette.border;
+                    y: (parent.height - self.height) / 2;
+                    bg-ta := TouchArea {
+                        clicked => {
+                            SketchBridge.refresh-bg-candidates();
+                            root.bg-picker-open = true;
+                        }
+                    }
+                    Text {
+                        text: SketchBridge.has-bg-image ? "🖼 BG ✓" : "🖼 BG";
+                        color: SketchBridge.has-bg-image ? Palette.primary : Palette.text;
+                        font-size: 9px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Undo (`↶`, `U3`)
+                Rectangle {
+                    width: 62px;
+                    height: 28px;
+                    border-radius: Palette.radius;
+                    background: undo-ta.has-hover && SketchBridge.can-undo ? Palette.primary-dim : Palette.surface-hi;
+                    border-width: 1px;
+                    border-color: SketchBridge.can-undo ? Palette.border-hi : Palette.border;
+                    opacity: SketchBridge.can-undo ? 1.0 : 0.45;
+                    y: (parent.height - self.height) / 2;
+                    undo-ta := TouchArea {
+                        clicked => { if (SketchBridge.can-undo) { SketchBridge.undo(); } }
+                    }
+                    Text {
+                        text: "↶ UNDO";
+                        color: SketchBridge.can-undo ? Palette.text-bright : Palette.text-dim;
+                        font-size: 9px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 62px;
+                    height: 28px;
+                    border-radius: Palette.radius;
+                    background: clear-ta.has-hover ? Palette.error : Palette.surface-hi;
+                    border-width: 1px;
+                    border-color: Palette.error;
                     y: (parent.height - self.height) / 2;
                     clear-ta := TouchArea { clicked => { root.clear(); } }
                     Text {
                         text: "CLEAR";
-                        color: #ef4444;
-                        font-size: 9px;
+                        color: clear-ta.has-hover ? #ffffff : Palette.error;
+                        font-size: 9px * Personas.font-scale;
                         font-weight: 700;
                         letter-spacing: 1px;
                         horizontal-alignment: center;
@@ -77,13 +119,12 @@ export component SketchpadView {
                 }
 
                 Rectangle {
-                    width: 96px;
+                    width: 92px;
                     height: 28px;
                     border-radius: Palette.radius;
                     background: send-ta.has-hover ? Palette.primary : Palette.primary-dim;
                     border-width: 1px;
                     border-color: Palette.primary;
-                    animate background { duration: 150ms; }
                     y: (parent.height - self.height) / 2;
                     send-ta := TouchArea {
                         clicked => { root.send(canvas.width / 1px, canvas.height / 1px); }
@@ -91,7 +132,7 @@ export component SketchpadView {
                     Text {
                         text: "SEND 👁";
                         color: send-ta.has-hover ? Palette.on-primary : Palette.primary;
-                        font-size: 10px;
+                        font-size: 10px * Personas.font-scale;
                         font-weight: 700;
                         letter-spacing: 1px;
                         horizontal-alignment: center;
@@ -103,62 +144,60 @@ export component SketchpadView {
 
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── Canvas ──────────────────────────────────────────────────────────
+        // ── Normalized `0..1` Canvas (`UB-14` resize-proof `viewbox: 1000x1000`) ──
         canvas := Rectangle {
             vertical-stretch: 1;
-            background: #0d0f18;   // mirrors the gateway's default sketch bg
+            background: #0d0f18;
             clip: true;
 
-            // NB: no `changed width/height` trackers here — registering them
-            // evaluates canvas geometry mid-layout and closes a binding cycle
-            // through the parent layout cache ("Recursion detected" panic on
-            // the desktop/winit shell). The canvas size is reported from EVENT
-            // context instead (pointer-down below + the send button), which is
-            // exact whenever it matters: agent-driven `sketch_draw` scaling is
-            // the only consumer, and it composites onto a canvas the human is
-            // touching (or has just sent).
+            if SketchBridge.has-bg-image: Image {
+                width: 100%;
+                height: 100%;
+                source: SketchBridge.bg-image;
+                image-fit: contain;
+            }
 
-            // Empty-state hint.
-            if root.strokes.length == 0: Text {
-                text: "Draw with the mouse, then SEND 👁 to show APEX.";
+            if root.strokes.length == 0 && !SketchBridge.has-bg-image: Text {
+                text: "Draw freely (resize-safe!) or load a 🖼 BG image, then SEND 👁 to show APEX.";
                 color: Palette.text-dim;
-                font-size: 13px;
+                font-size: 12px * Personas.font-scale;
                 horizontal-alignment: center;
                 vertical-alignment: center;
                 width: parent.width - 40px;
                 wrap: word-wrap;
             }
 
-            // One Path per stroke; viewbox == canvas pixels → identity mapping.
             for s in root.strokes: Path {
                 width: 100%;
                 height: 100%;
                 viewbox-x: 0;
                 viewbox-y: 0;
-                viewbox-width: canvas.width / 1px;
-                viewbox-height: canvas.height / 1px;
+                viewbox-width: 1000;
+                viewbox-height: 1000;
                 commands: s.commands;
                 stroke: s.color;
                 stroke-width: s.width * 1px;
                 fill: transparent;
             }
 
-            // Transparent capture layer on top.
             draw-ta := TouchArea {
                 pointer-event(e) => {
                     if (e.kind == PointerEventKind.down) {
-                        // Event context — safe to read geometry (unlike a
-                        // `changed` tracker); keeps SKETCH_CANVAS exact for
-                        // agent-stroke scaling.
                         root.report-canvas(canvas.width / 1px, canvas.height / 1px);
-                        root.down(self.mouse-x / 1px, self.mouse-y / 1px);
+                        root.down(
+                            clamp(self.mouse-x / max(canvas.width, 1px), 0.0, 1.0),
+                            clamp(self.mouse-y / max(canvas.height, 1px), 0.0, 1.0)
+                        );
                     } else if (e.kind == PointerEventKind.up) {
                         root.up();
                     }
                 }
                 moved => {
                     if (self.pressed) {
-                        root.move(self.mouse-x / 1px, self.mouse-y / 1px);
+                        root.move(
+                            clamp(self.mouse-x / max(canvas.width, 1px), 0.0, 1.0),
+                            clamp(self.mouse-y / max(canvas.height, 1px), 0.0, 1.0)
+                        );
                     }
                 }
             }
@@ -166,7 +205,7 @@ export component SketchpadView {
 
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── Tool row (shapes) ────────────────────────────────────────────────
+        // ── Tool row (shapes + eraser) ───────────────────────────────────
         Rectangle {
             height: 44px;
             background: Palette.surface;
@@ -184,22 +223,29 @@ export component SketchpadView {
                     border-width: 1px;
                     border-color: i == root.active-tool ? Palette.primary : Palette.border;
                     y: (parent.height - self.height) / 2;
-                    animate background { duration: 120ms; }
                     TouchArea { clicked => { root.set-tool(i); } }
                     Text {
                         text: g;
-                        color: i == root.active-tool ? Palette.text-bright : Palette.text-dim;
-                        font-size: 15px;
+                        color: i == root.active-tool ? Palette.primary : Palette.text-dim;
+                        font-size: 14px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
+                }
+
+                if SketchBridge.has-bg-image: Text {
+                    text: "BG: " + SketchBridge.bg-image-name;
+                    color: Palette.text-dim;
+                    font-size: 10px * Personas.font-scale;
+                    vertical-alignment: center;
+                    overflow: elide;
                 }
             }
         }
 
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── Tool footer ─────────────────────────────────────────────────────
+        // ── Swatches & Stroke Width ──────────────────────────────────────
         Rectangle {
             height: 52px;
             background: Palette.surface;
@@ -209,7 +255,6 @@ export component SketchpadView {
                 spacing: 10px;
                 alignment: start;
 
-                // Colour swatches.
                 for c[i] in root.swatches: Rectangle {
                     width: 28px;
                     height: 28px;
@@ -218,13 +263,11 @@ export component SketchpadView {
                     border-width: i == root.active-color ? 3px : 1px;
                     border-color: i == root.active-color ? Palette.text-bright : Palette.border;
                     y: (parent.height - self.height) / 2;
-                    animate border-width { duration: 120ms; }
                     TouchArea { clicked => { root.set-color(i); } }
                 }
 
                 Rectangle { width: 12px; }
 
-                // Width toggle.
                 Rectangle {
                     width: 44px;
                     height: 28px;
@@ -234,10 +277,7 @@ export component SketchpadView {
                     border-color: root.active-width == 0 ? Palette.primary : Palette.border;
                     y: (parent.height - self.height) / 2;
                     TouchArea { clicked => { root.set-width(0); } }
-                    Rectangle {
-                        width: 18px; height: 3px; border-radius: 1.5px;
-                        background: Palette.text;
-                    }
+                    Rectangle { width: 18px; height: 3px; border-radius: 1.5px; background: Palette.text; }
                 }
                 Rectangle {
                     width: 44px;
@@ -248,9 +288,105 @@ export component SketchpadView {
                     border-color: root.active-width == 1 ? Palette.primary : Palette.border;
                     y: (parent.height - self.height) / 2;
                     TouchArea { clicked => { root.set-width(1); } }
-                    Rectangle {
-                        width: 18px; height: 7px; border-radius: 3.5px;
-                        background: Palette.text;
+                    Rectangle { width: 18px; height: 7px; border-radius: 3.5px; background: Palette.text; }
+                }
+            }
+        }
+    }
+
+    // ── Workspace Background Image Picker Overlay ────────────────────────
+    if root.bg-picker-open: Rectangle {
+        background: #000000bb;
+        TouchArea { clicked => { root.bg-picker-open = false; } }
+
+        Rectangle {
+            width: min(360px, parent.width - 24px);
+            height: min(340px, parent.height - 24px);
+            background: Palette.surface;
+            border-radius: Palette.radius-lg;
+            border-width: 1px;
+            border-color: Palette.border-hi;
+            drop-shadow-blur: Palette.effects-high ? 24px : 0px;
+            drop-shadow-color: #000000aa;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    Text {
+                        text: "Load Workspace Background";
+                        color: Palette.text-bright;
+                        font-size: 13px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    if SketchBridge.has-bg-image: Rectangle {
+                        width: 72px;
+                        height: 26px;
+                        border-radius: Palette.radius;
+                        background: clrbg-ta.has-hover ? Palette.error : Palette.bg;
+                        border-width: 1px;
+                        border-color: Palette.error;
+                        clrbg-ta := TouchArea {
+                            clicked => {
+                                SketchBridge.clear-bg-image();
+                                root.bg-picker-open = false;
+                            }
+                        }
+                        Text {
+                            text: "Clear BG";
+                            color: clrbg-ta.has-hover ? #ffffff : Palette.error;
+                            font-size: 9px * Personas.font-scale;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    viewport-width: self.visible-width;
+                    viewport-height: bg-list.preferred-height;
+
+                    bg-list := VerticalLayout {
+                        spacing: 4px;
+                        alignment: start;
+
+                        if SketchBridge.bg-candidates.length == 0: Text {
+                            text: "No workspace images found yet.";
+                            color: Palette.text-dim;
+                            font-size: 11px * Personas.font-scale;
+                            horizontal-alignment: center;
+                        }
+
+                        for img in SketchBridge.bg-candidates: Rectangle {
+                            height: 32px;
+                            border-radius: Palette.radius;
+                            background: img-ta.has-hover ? Palette.surface-hi : Palette.bg;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            img-ta := TouchArea {
+                                clicked => {
+                                    SketchBridge.load-bg-image(img.path, img.name);
+                                    root.bg-picker-open = false;
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: "🖼  " + img.path;
+                                    color: Palette.text;
+                                    font-size: 11px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
                     }
                 }
             }
