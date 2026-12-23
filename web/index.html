@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="apex">
+<html lang="en" data-theme="cyber-aurum">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0d0f18">
+  <meta name="theme-color" content="#090b10">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -49,7 +49,7 @@
     </div>
   </div>
 
-  <!-- ── Chat app ─────────────────────────────────────────────────────────── -->
+  <!-- ── Chat & Headless Cockpit v2 ───────────────────────────────────────── -->
   <div id="app" class="app hidden">
     <header class="topbar">
       <div class="topbar-id">
@@ -58,18 +58,23 @@
         <span id="vast-pill" class="vast-pill hidden" title="Active Vast.ai GPU rental"></span>
       </div>
       <div class="topbar-actions">
+        <button id="autonomy-btn" class="hidden" title="Autonomy, Mandalas &amp; Hadron">☸</button>
+        <button id="mesh-btn" title="ApexNET Mesh, USB Courier &amp; Cerebro">🛰</button>
         <button id="sessions-btn" title="Sessions">🕘</button>
         <button id="files-btn" title="Files">📁</button>
         <button id="settings-btn" class="hidden" title="Node Settings">⚙</button>
-        <button id="new-btn" title="New chat">＋ New</button>
+        <button id="new-btn" title="New chat">＋</button>
         <button id="logout-btn" title="Log out">⏻</button>
       </div>
     </header>
 
     <main id="messages" class="messages"></main>
 
+    <div id="attach-bar" class="attach-bar hidden"></div>
+
     <footer class="composer">
       <button id="cancel-btn" class="cancel-btn hidden" title="Stop the current turn">■</button>
+      <label id="img-btn" class="voice-btn" title="Attach image or camera photo">🖼<input id="img-input" type="file" accept="image/*" multiple hidden></label>
       <button id="mic-btn" class="voice-btn" title="Record (speech to text)">🎤</button>
       <textarea id="input" rows="1" placeholder="Message your agent…" autocomplete="off" autocapitalize="sentences"></textarea>
       <button id="tts-btn" class="voice-btn" title="Speak replies">🔊</button>
@@ -77,22 +82,33 @@
     </footer>
   </div>
 
-  <!-- ── Files (phone-handoff: browse / upload / download the workspace) ───── -->
+  <!-- ── Files (phone-handoff: browse / preview / mkdir / rename / delete / upload / download) ── -->
   <div id="files" class="files hidden">
     <header class="files-bar">
       <button id="files-up" title="Up a folder">↑</button>
       <div id="files-path" class="files-path">workspace</div>
+      <button id="files-mkdir" title="New folder">＋📁</button>
       <button id="files-refresh" title="Refresh">⟳</button>
       <button id="files-close" title="Close">✕</button>
     </header>
     <div id="files-msg" class="files-msg hidden"></div>
+    <div id="file-preview" class="file-preview hidden">
+      <div class="file-preview-head">
+        <span id="file-preview-title" class="file-preview-title"></span>
+        <div class="sess-actions">
+          <button id="file-preview-copy" class="sess-btn hidden" type="button">Copy</button>
+          <button id="file-preview-close" class="sess-btn" type="button">Close</button>
+        </div>
+      </div>
+      <div id="file-preview-body" class="file-preview-body"></div>
+    </div>
     <div id="files-list" class="files-list"></div>
     <footer class="files-actions">
       <label class="upload-btn" id="upload-label">⤒ Upload a file<input id="files-upload" type="file" hidden></label>
     </footer>
   </div>
 
-  <!-- ── Sessions Drawer (headless cockpit parity) ────────────────────────── -->
+  <!-- ── Sessions Drawer (64-bit worker-safe) ─────────────────────────────── -->
   <div id="sessions-panel" class="files hidden">
     <header class="files-bar">
       <div class="files-path">Sessions</div>
@@ -103,7 +119,29 @@
     <div id="sessions-list" class="files-list"></div>
   </div>
 
-  <!-- ── Owner-Gated Node Settings Sheet (headless cockpit parity) ────────── -->
+  <!-- ── Autonomy Drawer (`☸`: Fabrica, Mandalas, Schedules, Approvals, Hadron) ── -->
+  <div id="autonomy-panel" class="files hidden">
+    <header class="files-bar">
+      <div class="files-path">☸ Autonomy, Fabrica &amp; Hadron</div>
+      <button id="autonomy-refresh" title="Refresh">⟳</button>
+      <button id="autonomy-close" title="Close">✕</button>
+    </header>
+    <div id="autonomy-msg" class="files-msg hidden"></div>
+    <div id="autonomy-body" class="settings-body"></div>
+  </div>
+
+  <!-- ── Mesh / ApexNET / USB Courier / Cerebro Sheet (`🛰`) ──────────────── -->
+  <div id="mesh-panel" class="files hidden">
+    <header class="files-bar">
+      <div class="files-path">🛰 ApexNET, USB Courier &amp; Exo-Brain</div>
+      <button id="mesh-refresh" title="Refresh">⟳</button>
+      <button id="mesh-close" title="Close">✕</button>
+    </header>
+    <div id="mesh-msg" class="files-msg hidden"></div>
+    <div id="mesh-body" class="settings-body"></div>
+  </div>
+
+  <!-- ── Owner-Gated Node Settings Sheet ──────────────────────────────────── -->
   <div id="settings-panel" class="files hidden">
     <header class="files-bar">
       <div class="files-path">Node Settings</div>
@@ -179,6 +217,7 @@
     </div>
   </div>
 
+  <script src="/lib/cockpit.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

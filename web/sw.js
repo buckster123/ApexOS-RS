@@ -2,8 +2,16 @@
 // Network-first (cache: 'no-store') for the app shell so an apexos-update deploy
 // shows up immediately when online, with CacheStorage as the offline fallback.
 // API + WS endpoints are never intercepted (network-only).
-const CACHE = 'apexos-web-v2';
-const SHELL = ['/', '/index.html', '/style.css', '/app.js', '/manifest.json', '/icon.svg'];
+const CACHE = 'apexos-web-v3';
+const SHELL = [
+  '/',
+  '/index.html',
+  '/style.css',
+  '/lib/cockpit.js',
+  '/app.js',
+  '/manifest.json',
+  '/icon.svg',
+];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(

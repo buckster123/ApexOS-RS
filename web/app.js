@@ -1,19 +1,16 @@
-/* ApexOS web/PWA client — login (3e session-token auth) + streaming chat + tool
-   cards + inline approvals + headless Sessions & Owner-gated Node Settings over
-   the agentd WS/REST contract. Vanilla JS, zero build.
-
-   Wire contract (see docs/agentd-protocol.md):
-   - Auth: GET /api/auth/profiles (ungated) → POST /api/auth/login {user_id,pin}
-     → {token}. The token is the Bearer for gated REST + `?token=` on the WS.
-   - WS: on connect the gateway pushes a provisional {type:session_init, session_id, history};
-     when resuming a session we send {type:hello, resume_session} and skip the provisional
-     frame so reconnects preserve active transcripts and pending tool approvals (H-24).
-*/
+/* ApexOS web/PWA Cockpit v2 (`U8`) — login (3e session-token auth), streaming
+   chat + Gemini thought drawers + Copy-Code + per-bubble TTS (`🔊`), LAN-HTTP
+   camera/photo vision attachments (`🖼`), inline approvals, 64-bit-safe Sessions
+   (`UB-21`), Files (preview / mkdir / rename / delete / upload / download-ticket),
+   `☸` Autonomy Drawer (Fabrica, Mandalas, Workers, Schedules, Hadron),
+   `🛰` 4-Tier ApexNET / USB Courier / Cerebro Sheet, and Owner Node Settings.
+   Vanilla JS, zero build step. */
 'use strict';
 
 const $ = (id) => document.getElementById(id);
 const TOKEN_KEY = 'apexos_token';
 const SESSION_KEY = 'apexos_session_id';
+const Cockpit = window.ApexCockpit;
 
 const getToken = () => localStorage.getItem(TOKEN_KEY) || '';
 const setToken = (t) => localStorage.setItem(TOKEN_KEY, t);
@@ -30,6 +27,13 @@ const setSavedSession = (id) => {
 const clearSavedSession = () => {
   try { sessionStorage.removeItem(SESSION_KEY); } catch (_) {}
 };
+
+// Persistent HTMLAudioElement unlocked on user gesture so iOS Safari allows
+// async `turn_complete` TTS playback without autoplay rejection (`U8`).
+const ttsAudio = typeof Audio !== 'undefined' ? new Audio() : null;
+if (ttsAudio) ttsAudio.playsInline = true;
+const SILENT_WAV_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
 
 // ── REST helper ──────────────────────────────────────────────────────────────
 async function api(path, opts = {}) {
@@ -48,8 +52,9 @@ const S = {
   role: 'user',
   isOwner: false,
   busy: false,
-  openBubble: null,          // the assistant text node currently streaming, or null
+  openBubble: null,          // the assistant bubble currently streaming, or null
   tools: new Map(),          // call_id → tool card element
+  pendingImages: [],         // [{name, mediaType, b64, dataUrl}] (`U8`)
   reconnectMs: 1000,
   reconnectTimer: null,
   closing: false,            // true while logging out — suppresses reconnect
@@ -57,17 +62,34 @@ const S = {
   pinUser: null,             // {id,name} mid-PIN-entry
   pinBuf: '',
   tts: false,                // speak agent replies (client-side playback)
-  audio: null,               // active HTMLAudioElement for TTS
+  ttsUnlocked: false,        // iOS Safari persistent-<audio> gesture unlock
   audioUrl: null,            // active ObjectURL for TTS
   gotAgentText: false,       // did this turn produce agent text (→ worth speaking)?
   recording: false,          // mic capture in progress
   abortRec: false,           // true when logout aborts an active recording
   rec: null,                 // MediaRecorder
   recStream: null,           // MediaStream
+  previewCopyText: '',       // active text preview buffer in Files
   cfgBackend: 'gemini',
   cfgVoiceTts: 'auto',
   cfgVoiceStt: 'auto',
 };
+
+function unlockTtsAudio() {
+  if (!ttsAudio || S.ttsUnlocked) return;
+  try {
+    ttsAudio.src = SILENT_WAV_URI;
+    const p = ttsAudio.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        ttsAudio.pause();
+        S.ttsUnlocked = true;
+      }).catch(() => {});
+    } else {
+      S.ttsUnlocked = true;
+    }
+  } catch (_) {}
+}
 
 function clearReconnectTimer() {
   if (S.reconnectTimer != null) {
@@ -77,9 +99,8 @@ function clearReconnectTimer() {
 }
 
 function stopAudio() {
-  if (S.audio) {
-    try { S.audio.pause(); } catch (_) {}
-    S.audio = null;
+  if (ttsAudio) {
+    try { ttsAudio.pause(); } catch (_) {}
   }
   if (S.audioUrl) {
     try { URL.revokeObjectURL(S.audioUrl); } catch (_) {}
@@ -104,6 +125,8 @@ function stopRecording(abort) {
 function closeAllOverlays() {
   $('files').classList.add('hidden');
   $('sessions-panel').classList.add('hidden');
+  $('autonomy-panel').classList.add('hidden');
+  $('mesh-panel').classList.add('hidden');
   $('settings-panel').classList.add('hidden');
 }
 
@@ -126,7 +149,6 @@ async function boot() {
           applyMe(me);
           return enterApp();
         }
-        // Admin token on a gated node returns 200 with {user_id: null}.
         if (me && me.user_id === null) {
           S.role = 'owner';
           S.isOwner = true;
@@ -157,6 +179,7 @@ async function refreshMe() {
     if (r.ok) applyMe(await r.json());
   } catch (_) {}
   $('settings-btn').classList.toggle('hidden', !S.isOwner);
+  $('autonomy-btn').classList.toggle('hidden', !S.isOwner);
   $('agent-name').textContent = S.agentId || 'APEX';
 }
 
@@ -176,7 +199,7 @@ async function showLogin() {
   showProfiles();
   let data;
   try {
-    const r = await fetch('/api/auth/profiles'); // UNgated — no token yet
+    const r = await fetch('/api/auth/profiles');
     data = await r.json();
   } catch (_) {
     $('login-err').textContent = 'Cannot reach this node. Check the connection.';
@@ -201,8 +224,6 @@ async function showLogin() {
   $('profiles').classList.remove('hidden');
   renderProfiles(users);
 
-  // Default-profile auto-skip (slice 3e): suppressed right after an explicit
-  // logout so an open default_user does not trap the browser in an auto-relogin loop (M-21).
   const def = data && data.default_user;
   if (def && !S.justLoggedOut) {
     const u = users.find((x) => x.id === def);
@@ -398,7 +419,6 @@ function connect() {
     opened = true;
     S.reconnectMs = 1000;
     setConn('live');
-    // Resume the active session across mobile screen-locks & transient drops (H-24).
     const resumeRaw = S.sessionId != null ? String(S.sessionId) : getSavedSession();
     if (resumeRaw != null && /^[0-9]+$/.test(resumeRaw)) {
       S.skipInitialInit = true;
@@ -411,15 +431,10 @@ function connect() {
   ws.onmessage = (ev) => {
     const raw = typeof ev.data === 'string' ? ev.data : '';
     let m;
-    try { m = JSON.parse(raw); } catch (_) { return; }
-    // Preserve exact 64-bit integer digits before IEEE-754 double rounding (C-09).
-    if (m && m.type === 'approval_pending') {
-      const nm = /"nonce"\s*:\s*([0-9]+)/.exec(raw);
-      if (nm) m._rawNonce = nm[1];
-    }
-    if (m && m.type === 'session_init') {
-      const sm = /"session_id"\s*:\s*([0-9]+)/.exec(raw);
-      if (sm) m._rawSessionId = sm[1];
+    try {
+      m = Cockpit ? Cockpit.parseJsonPreserving64Bit(raw) : JSON.parse(raw);
+    } catch (_) {
+      return;
     }
     onEvent(m);
   };
@@ -458,13 +473,11 @@ function send(obj) {
 function onEvent(m) {
   switch (m.type) {
     case 'session_init': {
-      // Skip the server's pre-hello provisional session_init when ws.onopen
-      // immediately requested hello{resume_session} (H-24).
       if (S.skipInitialInit) {
         S.skipInitialInit = false;
         break;
       }
-      const sid = m._rawSessionId || String(m.session_id);
+      const sid = String(m.session_id);
       S.sessionId = sid;
       setSavedSession(sid);
       clearMessages();
@@ -490,8 +503,9 @@ function onEvent(m) {
       updateToolCard(m.call, m.output);
       break;
     case 'approval_pending':
-      addApprovalCard(m.call, m._rawNonce != null ? m._rawNonce : m.nonce);
+      addApprovalCard(m.call, m.nonce);
       setBusy(true);
+      if (!$('autonomy-panel').classList.contains('hidden')) loadAutonomy();
       break;
     case 'turn_complete':
       closeBubble();
@@ -503,6 +517,16 @@ function onEvent(m) {
       closeBubble();
       if (m.message) sysLine(m.message, true);
       setBusy(false);
+      break;
+    case 'goal_state_changed':
+    case 'worker_state_changed':
+    case 'task_batch_done':
+      if (!$('autonomy-panel').classList.contains('hidden')) loadAutonomy();
+      break;
+    case 'mesh_message':
+    case 'mesh_node_status':
+    case 'mesh_memory_shared':
+      if (!$('mesh-panel').classList.contains('hidden')) loadMesh();
       break;
     case 'vast_instance_launched': {
       const rate = typeof m.cost_per_hr === 'number' ? ` · $${m.cost_per_hr.toFixed(2)}/hr` : '';
@@ -532,10 +556,32 @@ function clearMessages() { messagesEl().innerHTML = ''; S.openBubble = null; S.t
 function atBottom() { const m = messagesEl(); return m.scrollHeight - m.scrollTop - m.clientHeight < 80; }
 function scroll(force) { const m = messagesEl(); if (force || atBottom()) m.scrollTop = m.scrollHeight; }
 
+function attachSpeakButton(bubble) {
+  if (!bubble || bubble._hasSpeakBtn) return;
+  const text = (bubble._raw || '').trim();
+  if (!text) return;
+  bubble._hasSpeakBtn = true;
+  const foot = document.createElement('div');
+  foot.className = 'msg-foot';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'msg-speak-btn';
+  btn.textContent = '🔊 Speak';
+  btn.title = 'Play TTS for this message';
+  btn.onclick = () => {
+    unlockTtsAudio();
+    speakWeb((bubble._raw || '').trim());
+  };
+  foot.appendChild(btn);
+  bubble.appendChild(foot);
+}
+
 function closeBubble() {
   if (S.openBubble) {
-    S.openBubble.classList.remove('streaming');
+    const finished = S.openBubble;
+    finished.classList.remove('streaming');
     S.openBubble = null;
+    attachSpeakButton(finished);
   }
   const last = messagesEl().lastElementChild;
   if (last && last.classList && last.classList.contains('thinking')) {
@@ -549,7 +595,7 @@ async function hydratePendingApprovals(sid) {
   try {
     const r = await api('/api/approvals/pending?session=' + encodeURIComponent(String(sid)));
     if (!r.ok) return;
-    const j = await r.json();
+    const j = Cockpit ? Cockpit.parseJsonPreserving64Bit(await r.text()) : await r.json();
     const list = (j && j.approvals) || [];
     if (!list.length) return;
     for (const a of list) {
@@ -609,13 +655,16 @@ function appendThinking(delta) {
 }
 
 function toolIcon(name) {
+  if (/hadron/i.test(name)) return '⚛️';
+  if (/astro/i.test(name)) return '🔭';
+  if (/imaginarium|imagine/i.test(name)) return '🖼️';
   if (/read|list|cat|grep|search|recall|get/i.test(name)) return '📄';
   if (/write|edit|create|save|append/i.test(name)) return '✏️';
   if (/run|exec|command|shell|bash/i.test(name)) return '⚙️';
   if (/git/i.test(name)) return '🔱';
   if (/http|fetch|web|curl/i.test(name)) return '🌐';
   if (/face|sketch|display/i.test(name)) return '🎨';
-  if (/mesh|agent|spawn|peer/i.test(name)) return '🛰️';
+  if (/mesh|agent|spawn|peer|mandala|worker/i.test(name)) return '🛰️';
   return '🔧';
 }
 
@@ -680,7 +729,6 @@ function sendApproval(actionId, granted, nonceVal) {
 function addApprovalCard(call, nonce) {
   closeBubble();
   const key = String(call.id);
-  // Upgrade any existing tool_requested card in place instead of duplicating it (H-24).
   let card = S.tools.get(key);
   if (!card) {
     card = buildToolCard(call);
@@ -715,9 +763,6 @@ function sysLine(text, isErr) {
   messagesEl().appendChild(d); scroll(false);
 }
 
-// History replay from session_init (Vec<Message>; ContentBlock tagged by `type`).
-// Preserves thinking blocks and applies subsequent user tool_result blocks so failed
-// historical tools show red `error` + output instead of false green `done` (M-21).
 function replayHistory(history) {
   for (const msg of history) {
     const blocks = msg.content || [];
@@ -729,7 +774,7 @@ function replayHistory(history) {
       }
       const text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim();
       if (text) userMsg(text);
-      for (const b of blocks) if (b.type === 'image') renderImage(b);
+      for (const b of blocks) if (b.type === 'image') renderImage(b, true);
     } else if (msg.role === 'assistant') {
       for (const b of blocks) {
         if (b.type === 'thinking' && (b.thinking || '').trim()) {
@@ -738,6 +783,7 @@ function replayHistory(history) {
           const d = document.createElement('div'); d.className = 'msg agent';
           d._raw = b.text;
           renderMarkdownInto(d, b.text);
+          attachSpeakButton(d);
           messagesEl().appendChild(d);
         } else if (b.type === 'tool_use') {
           addToolCard({ id: b.id, tool: b.name, args: b.input }, 'running');
@@ -749,28 +795,59 @@ function replayHistory(history) {
   scroll(true);
 }
 
-function renderImage(b) {
+function renderImage(b, alignUser) {
   const mime = (b && b.media_type) || '';
   const data = (b && b.data) || '';
-  // Strict raster MIME + base64 allowlist — rejects SVG/script data: URIs (L-12).
   if (!/^image\/(png|jpeg|jpg|gif|webp|bmp)$/i.test(mime)) return;
   if (!data || !/^[A-Za-z0-9+/=\s]+$/.test(data)) return;
   const img = document.createElement('img');
   img.src = `data:${mime};base64,${data.replace(/\s+/g, '')}`;
-  img.style.cssText = 'max-width:88%;border-radius:10px;margin:0 0 12px;display:block;';
+  img.style.cssText = alignUser
+    ? 'max-width:72%;max-height:260px;border-radius:10px;margin:0 0 12px auto;display:block;border:1px solid var(--border-hi);'
+    : 'max-width:88%;border-radius:10px;margin:0 0 12px;display:block;';
   messagesEl().appendChild(img);
 }
 
-// ── XSS-safe markdown-lite: escapes everything via textContent, then renders ``` fences
-//    and `inline code`. Anything else stays literal pre-wrapped text.
+// ── XSS-safe markdown-lite with 1-tap Copy Code buttons (`U8`) ────────────────
 function renderMarkdownInto(el, raw) {
   el.innerHTML = '';
   const parts = raw.split(/```/);
   parts.forEach((part, i) => {
     if (i % 2 === 1) {
-      const pre = document.createElement('pre'); const code = document.createElement('code');
-      code.textContent = part.replace(/^[^\n]*\n/, (m) => (/^\w+\n$/.test(m) ? '' : m));
-      pre.appendChild(code); el.appendChild(pre);
+      let lang = 'code';
+      const bodyText = part.replace(/^([^\n]*)\n/, (m, l) => {
+        const clean = (l || '').trim();
+        if (/^[A-Za-z0-9_+-]{1,24}$/.test(clean)) {
+          lang = clean;
+          return '';
+        }
+        return m;
+      });
+      const wrap = document.createElement('div');
+      wrap.className = 'code-wrap';
+      const head = document.createElement('div');
+      head.className = 'code-head';
+      const langEl = document.createElement('span');
+      langEl.textContent = lang;
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'code-copy-btn';
+      copyBtn.textContent = 'Copy';
+      copyBtn.onclick = async () => {
+        const ok = Cockpit ? await Cockpit.copyTextSafe(bodyText) : false;
+        copyBtn.textContent = ok ? 'Copied ✓' : 'Failed';
+        setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1600);
+      };
+      head.appendChild(langEl);
+      head.appendChild(copyBtn);
+
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = bodyText;
+      pre.appendChild(code);
+      wrap.appendChild(head);
+      wrap.appendChild(pre);
+      el.appendChild(wrap);
     } else {
       const segs = part.split(/`/);
       segs.forEach((seg, j) => {
@@ -788,7 +865,7 @@ function pretty(v) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  Actions + Voice
+//  Actions, Vision Attachments (`🖼`) + Voice (`🔊` / `🎤`)
 // ════════════════════════════════════════════════════════════════════════════
 function setBusy(b) {
   S.busy = b;
@@ -799,11 +876,76 @@ function setBusy(b) {
 }
 function setConn(cls) { const d = $('conn-dot'); d.className = 'dot ' + (cls === 'live' ? 'live' : 'off'); }
 
+function renderAttachBar() {
+  const bar = $('attach-bar');
+  bar.textContent = '';
+  if (!S.pendingImages.length) {
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  S.pendingImages.forEach((item, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'attach-chip';
+    const im = document.createElement('img');
+    im.src = item.dataUrl;
+    const nm = document.createElement('span');
+    nm.textContent = item.name;
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.textContent = '✕';
+    rm.title = 'Remove image';
+    rm.onclick = () => {
+      S.pendingImages.splice(idx, 1);
+      renderAttachBar();
+    };
+    chip.appendChild(im);
+    chip.appendChild(nm);
+    chip.appendChild(rm);
+    bar.appendChild(chip);
+  });
+}
+
+async function handlePickedImages(fileList) {
+  if (!fileList || !fileList.length || !Cockpit) return;
+  for (const f of Array.from(fileList)) {
+    if (S.pendingImages.length >= 8) {
+      sysLine('Maximum 8 images per prompt reached.', true);
+      break;
+    }
+    try {
+      const att = await Cockpit.prepareImageAttachment(f);
+      if (att && att.b64) S.pendingImages.push(att);
+    } catch (e) {
+      sysLine('Image attach failed: ' + (e && e.message ? e.message : 'invalid image'), true);
+    }
+  }
+  renderAttachBar();
+}
+
 function sendPrompt() {
-  const ta = $('input'); const text = ta.value.trim();
-  if (!text || S.busy) return;
+  unlockTtsAudio();
+  const ta = $('input');
+  let text = ta.value.trim();
+  const hasImgs = S.pendingImages.length > 0;
+  if ((!text && !hasImgs) || S.busy) return;
+  if (!text && hasImgs) text = 'Please inspect the attached image(s).';
+
   userMsg(text);
-  send({ type: 'user_prompt', text });
+  const outboundImages = [];
+  for (const att of S.pendingImages) {
+    renderImage({ media_type: att.mediaType, data: att.b64 }, true);
+    outboundImages.push({ b64: att.b64 });
+  }
+  scroll(true);
+
+  if (outboundImages.length) {
+    send({ type: 'user_prompt', text, images: outboundImages });
+  } else {
+    send({ type: 'user_prompt', text });
+  }
+  S.pendingImages = [];
+  renderAttachBar();
   ta.value = ''; ta.style.height = 'auto';
   S.gotAgentText = false;
   setBusy(true);
@@ -815,9 +957,8 @@ function lastAgentText() {
   return last ? (last._raw || last.textContent || '').trim() : '';
 }
 
-// Fetch synthesized audio from /api/tts and play it in the browser (M-22).
 async function speakWeb(text) {
-  if (!text) return;
+  if (!text || !ttsAudio) return;
   stopAudio();
   try {
     const r = await api('/api/tts', { method: 'POST', body: JSON.stringify({ text }) });
@@ -830,20 +971,22 @@ async function speakWeb(text) {
     const blob = await r.blob();
     if (!blob.size) return;
     const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    S.audio = audio;
     S.audioUrl = url;
     const cleanup = () => {
-      if (S.audioUrl === url) { URL.revokeObjectURL(url); S.audioUrl = null; S.audio = null; }
-      else { try { URL.revokeObjectURL(url); } catch (_) {} }
+      if (S.audioUrl === url) {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+        S.audioUrl = null;
+      }
     };
-    audio.onended = cleanup;
-    audio.onerror = cleanup;
-    await audio.play();
+    ttsAudio.onended = cleanup;
+    ttsAudio.onerror = cleanup;
+    ttsAudio.src = url;
+    await ttsAudio.play();
   } catch (_) { /* autoplay blocked until user gesture */ }
 }
 
 function toggleTts() {
+  unlockTtsAudio();
   S.tts = !S.tts;
   if (!S.tts) stopAudio();
   updateVoiceUI();
@@ -852,7 +995,6 @@ function toggleTts() {
 const micAvailable = () =>
   window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
 
-// Record the mic (MediaRecorder → webm) and POST to /api/transcribe → prompt (M-22).
 async function micToggle() {
   if (S.recording) { stopRecording(false); return; }
   let stream;
@@ -935,7 +1077,10 @@ async function logout() {
   clearSavedSession();
   S.sessionId = null;
   S.isOwner = false;
+  S.pendingImages = [];
+  renderAttachBar();
   $('settings-btn').classList.add('hidden');
+  $('autonomy-btn').classList.add('hidden');
   clearMessages();
   if (tok) {
     try {
@@ -950,16 +1095,27 @@ async function logout() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  Files (phone-handoff: browse / upload / single-use download ticket H-24)
+//  Files (browse / preview / mkdir / rename / delete / upload / download H-24)
 // ════════════════════════════════════════════════════════════════════════════
 let filesPath = '';
 
 function openFiles() {
   closeAllOverlays();
+  closeFilePreview();
   $('files').classList.remove('hidden');
   loadDir('');
 }
-function closeFiles() { $('files').classList.add('hidden'); }
+function closeFiles() {
+  closeFilePreview();
+  $('files').classList.add('hidden');
+}
+
+function closeFilePreview() {
+  S.previewCopyText = '';
+  $('file-preview').classList.add('hidden');
+  $('file-preview-body').textContent = '';
+  $('file-preview-copy').classList.add('hidden');
+}
 
 function filesMsg(t, isErr) {
   const el = $('files-msg');
@@ -986,17 +1142,23 @@ function fileIcon(ext) {
   return '📄';
 }
 
+async function mintDownloadUrl(path) {
+  const r = await api('/api/workspace/download-ticket', { method: 'POST', body: '{}' });
+  const data = r.ok ? await r.json() : null;
+  if (!data || !data.ok || !data.ticket) return null;
+  return '/api/workspace/download?path=' + encodeURIComponent(path) + '&ticket=' + encodeURIComponent(data.ticket);
+}
+
 async function downloadFile(path, name) {
   filesMsg('');
   try {
-    const r = await api('/api/workspace/download-ticket', { method: 'POST', body: '{}' });
-    const data = r.ok ? await r.json() : null;
-    if (!data || !data.ok || !data.ticket) {
+    const url = await mintDownloadUrl(path);
+    if (!url) {
       filesMsg('Download failed: could not mint download ticket.', true);
       return;
     }
     const a = document.createElement('a');
-    a.href = '/api/workspace/download?path=' + encodeURIComponent(path) + '&ticket=' + encodeURIComponent(data.ticket);
+    a.href = url;
     a.setAttribute('download', name || 'download');
     a.style.display = 'none';
     document.body.appendChild(a);
@@ -1004,6 +1166,127 @@ async function downloadFile(path, name) {
     a.remove();
   } catch (_) {
     filesMsg('Download failed — node unreachable.', true);
+  }
+}
+
+async function previewFile(entry) {
+  const ext = String(entry.ext || '').toLowerCase();
+  const box = $('file-preview');
+  const body = $('file-preview-body');
+  const copyBtn = $('file-preview-copy');
+  $('file-preview-title').textContent = entry.path;
+  body.textContent = 'Loading preview…';
+  copyBtn.classList.add('hidden');
+  S.previewCopyText = '';
+  box.classList.remove('hidden');
+
+  try {
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)) {
+      const url = await mintDownloadUrl(entry.path);
+      body.textContent = '';
+      if (!url) { body.textContent = 'Could not mint preview ticket.'; return; }
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = entry.name;
+      body.appendChild(img);
+      return;
+    }
+    if (['mp4', 'webm', 'mov'].includes(ext)) {
+      const url = await mintDownloadUrl(entry.path);
+      body.textContent = '';
+      if (!url) { body.textContent = 'Could not mint media ticket.'; return; }
+      const vid = document.createElement('video');
+      vid.controls = true;
+      vid.playsInline = true;
+      vid.src = url;
+      body.appendChild(vid);
+      return;
+    }
+    if (['mp3', 'wav', 'ogg', 'flac', 'm4a'].includes(ext)) {
+      const url = await mintDownloadUrl(entry.path);
+      body.textContent = '';
+      if (!url) { body.textContent = 'Could not mint audio ticket.'; return; }
+      const aud = document.createElement('audio');
+      aud.controls = true;
+      aud.src = url;
+      body.appendChild(aud);
+      return;
+    }
+
+    const r = await api('/api/workspace/read?path=' + encodeURIComponent(entry.path));
+    const j = r.ok ? await r.json() : null;
+    body.textContent = '';
+    if (!j || j.error) {
+      body.textContent = (j && j.error) || 'Preview unavailable.';
+      return;
+    }
+    if (j.binary) {
+      body.textContent = 'Binary file — tap ⤓ to download.';
+      return;
+    }
+    const pre = document.createElement('pre');
+    pre.textContent = j.content + (j.truncated ? '\n\n… [truncated at 256 KB]' : '');
+    body.appendChild(pre);
+    S.previewCopyText = j.content || '';
+    copyBtn.classList.remove('hidden');
+  } catch (_) {
+    body.textContent = 'Preview failed — node unreachable.';
+  }
+}
+
+async function createFolder() {
+  const name = window.prompt('New folder name:');
+  if (!name || !name.trim()) return;
+  const target = (filesPath === '' ? '' : filesPath + '/') + name.trim();
+  try {
+    const r = await api('/api/workspace/mkdir', {
+      method: 'POST',
+      body: JSON.stringify({ path: target }),
+    });
+    const j = await r.json();
+    if (r.ok && j && j.ok) loadDir(filesPath);
+    else filesMsg('mkdir failed: ' + ((j && j.error) || r.status), true);
+  } catch (_) {
+    filesMsg('mkdir failed — node unreachable.', true);
+  }
+}
+
+async function renameWorkspaceEntry(entry) {
+  const next = window.prompt(`Rename "${entry.name}" to:`, entry.name);
+  if (!next || !next.trim() || next.trim() === entry.name) return;
+  try {
+    const r = await api('/api/workspace/rename', {
+      method: 'POST',
+      body: JSON.stringify({ path: entry.path, name: next.trim() }),
+    });
+    const j = await r.json();
+    if (r.ok && j && j.ok) {
+      closeFilePreview();
+      loadDir(filesPath);
+    } else {
+      filesMsg('Rename failed: ' + ((j && j.error) || r.status), true);
+    }
+  } catch (_) {
+    filesMsg('Rename failed — node unreachable.', true);
+  }
+}
+
+async function deleteWorkspaceEntry(entry) {
+  if (!window.confirm(`Delete "${entry.path}"?`)) return;
+  try {
+    const r = await api('/api/workspace/delete', {
+      method: 'POST',
+      body: JSON.stringify({ path: entry.path }),
+    });
+    const j = await r.json();
+    if (r.ok && j && j.ok) {
+      closeFilePreview();
+      loadDir(filesPath);
+    } else {
+      filesMsg('Delete failed: ' + ((j && j.error) || r.status), true);
+    }
+  } catch (_) {
+    filesMsg('Delete failed — node unreachable.', true);
   }
 }
 
@@ -1029,21 +1312,38 @@ async function loadDir(path) {
     const nm = document.createElement('span'); nm.className = 'file-name'; nm.textContent = e.name;
     const sz = document.createElement('span'); sz.className = 'file-size'; sz.textContent = isDir ? '' : humanSize(e.size);
     row.appendChild(icn); row.appendChild(nm); row.appendChild(sz);
+
     if (isDir) {
-      row.onclick = () => loadDir(e.path);
+      nm.onclick = () => { closeFilePreview(); loadDir(e.path); };
+      icn.onclick = nm.onclick;
     } else {
+      nm.onclick = () => previewFile(e);
       const dl = document.createElement('button');
       dl.type = 'button';
-      dl.className = 'file-dl'; dl.textContent = '⤓'; dl.title = 'Download';
+      dl.className = 'file-dl primary'; dl.textContent = '⤓'; dl.title = 'Download';
       dl.onclick = () => downloadFile(e.path, e.name);
       row.appendChild(dl);
     }
+
+    const ren = document.createElement('button');
+    ren.type = 'button';
+    ren.className = 'file-dl'; ren.textContent = '✎'; ren.title = 'Rename';
+    ren.onclick = () => renameWorkspaceEntry(e);
+    row.appendChild(ren);
+
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'file-dl danger'; del.textContent = '🗑'; del.title = 'Delete';
+    del.onclick = () => deleteWorkspaceEntry(e);
+    row.appendChild(del);
+
     list.appendChild(row);
   }
 }
 
 function filesUp() {
   if (filesPath === '') return;
+  closeFilePreview();
   const i = filesPath.lastIndexOf('/');
   loadDir(i >= 0 ? filesPath.slice(0, i) : '');
 }
@@ -1072,7 +1372,7 @@ async function uploadFile(file) {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  Sessions Drawer (headless cockpit parity)
+//  Sessions Drawer (`UB-21` 64-bit worker `session_id` preservation)
 // ════════════════════════════════════════════════════════════════════════════
 function sessionsMsg(t, isErr) {
   const el = $('sessions-msg');
@@ -1102,7 +1402,7 @@ function relTime(epochSecs) {
 function switchSession(rawId) {
   const idStr = String(rawId);
   if (!/^[0-9]+$/.test(idStr)) return;
-  closeSessions();
+  closeAllOverlays();
   if (S.busy) send({ type: 'user_cancel' });
   S.skipInitialInit = false;
   setSavedSession(idStr);
@@ -1162,7 +1462,9 @@ async function loadSessions() {
     const r = await api('/api/sessions');
     if (!r.ok) { sessionsMsg('Failed to load sessions (HTTP ' + r.status + ').', true); return; }
     const raw = await r.text();
-    const items = JSON.parse(raw);
+    // UB-21: Parse with 64-bit string preservation so `1 << 62` Fabrica worker
+    // `session_id`s never lose their low digits to IEEE-754 double rounding!
+    const items = Cockpit ? Cockpit.parseJsonPreserving64Bit(raw) : JSON.parse(raw);
     sessionsMsg('');
     if (!Array.isArray(items) || !items.length) {
       sessionsMsg('No persisted sessions yet.');
@@ -1171,6 +1473,7 @@ async function loadSessions() {
     for (const s of items) {
       const idStr = String(s.session_id);
       const isRoot = idStr === '0';
+      const isWorker = Cockpit && Cockpit.isWorkerSessionId(idStr);
       const active = String(S.sessionId) === idStr;
       const row = document.createElement('div');
       row.className = 'sess-row' + (active ? ' active' : '');
@@ -1179,10 +1482,12 @@ async function loadSessions() {
       main.className = 'sess-main';
       const idEl = document.createElement('span');
       idEl.className = 'sess-id';
-      idEl.textContent = isRoot ? '#0 (root)' : ('#' + idStr);
+      idEl.textContent = isRoot
+        ? '#0 (root)'
+        : (isWorker ? `⚙ w…${idStr.slice(-6)}` : ('#' + idStr));
       const prev = document.createElement('span');
       prev.className = 'sess-preview';
-      prev.textContent = (s.preview || '').trim() || '(no user prompt)';
+      prev.textContent = (s.title || s.preview || '').trim() || '(no user prompt)';
       const meta = document.createElement('span');
       meta.className = 'sess-meta';
       meta.textContent = `${s.message_count || 0} msg · ${relTime(s.last_active)}`;
@@ -1227,7 +1532,60 @@ async function loadSessions() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-//  Owner-Gated Node Settings Sheet (headless cockpit parity)
+//  Autonomy (`☸`) & Mesh / ApexNET / USB Courier (`🛰`) Drawers (`U8`)
+// ════════════════════════════════════════════════════════════════════════════
+function autonomyMsg(t, isErr) {
+  const el = $('autonomy-msg');
+  if (!t) { el.classList.add('hidden'); el.classList.remove('err'); el.textContent = ''; return; }
+  el.classList.remove('hidden');
+  el.classList.toggle('err', !!isErr);
+  el.textContent = t;
+}
+
+function loadAutonomy() {
+  if (!Cockpit) return;
+  Cockpit.renderAutonomyDrawer({
+    api,
+    setMsg: autonomyMsg,
+    switchSession,
+    rewriteLoopbackHost,
+  });
+}
+
+function openAutonomy() {
+  if (!S.isOwner) return;
+  closeAllOverlays();
+  $('autonomy-panel').classList.remove('hidden');
+  loadAutonomy();
+}
+function closeAutonomy() { $('autonomy-panel').classList.add('hidden'); }
+
+function meshMsg(t, isErr) {
+  const el = $('mesh-msg');
+  if (!t) { el.classList.add('hidden'); el.classList.remove('err'); el.textContent = ''; return; }
+  el.classList.remove('hidden');
+  el.classList.toggle('err', !!isErr);
+  el.textContent = t;
+}
+
+function loadMesh() {
+  if (!Cockpit) return;
+  Cockpit.renderMeshDrawer({
+    api,
+    setMsg: meshMsg,
+    switchSession,
+  });
+}
+
+function openMesh() {
+  closeAllOverlays();
+  $('mesh-panel').classList.remove('hidden');
+  loadMesh();
+}
+function closeMesh() { $('mesh-panel').classList.add('hidden'); }
+
+// ════════════════════════════════════════════════════════════════════════════
+//  Owner-Gated Node Settings Sheet
 // ════════════════════════════════════════════════════════════════════════════
 const BACKEND_CHIPS = [
   { id: 'gemini', label: 'Gemini' },
@@ -1503,14 +1861,12 @@ async function saveSoul() {
 //  UI Wiring
 // ════════════════════════════════════════════════════════════════════════════
 function wireUI() {
-  // PIN keypad
   document.querySelectorAll('#pinpad .keys button').forEach((b) => {
     b.onclick = () => pinKey(b.dataset.k);
   });
   $('pin-cancel').onclick = () => { S.pinUser = null; S.pinBuf = ''; showProfiles(); $('login-err').textContent = ''; };
   $('setup-go').onclick = claimNode;
 
-  // Composer (with !e.isComposing IME guard — L-12)
   const ta = $('input');
   ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 140) + 'px'; });
   ta.addEventListener('keydown', (e) => {
@@ -1524,7 +1880,11 @@ function wireUI() {
   $('new-btn').onclick = newChat;
   $('logout-btn').onclick = logout;
 
-  // Voice
+  // Vision attachments (`🖼`) + Voice (`🔊` / `🎤`)
+  $('img-input').onchange = (e) => {
+    handlePickedImages(e.target.files);
+    e.target.value = '';
+  };
   $('tts-btn').onclick = toggleTts;
   if (micAvailable()) $('mic-btn').onclick = micToggle;
   else $('mic-btn').classList.add('hidden');
@@ -1533,13 +1893,29 @@ function wireUI() {
   $('files-btn').onclick = openFiles;
   $('files-close').onclick = closeFiles;
   $('files-up').onclick = filesUp;
+  $('files-mkdir').onclick = createFolder;
   $('files-refresh').onclick = () => loadDir(filesPath);
   $('files-upload').onchange = (e) => { const f = e.target.files[0]; uploadFile(f); e.target.value = ''; };
+  $('file-preview-close').onclick = closeFilePreview;
+  $('file-preview-copy').onclick = async () => {
+    if (!Cockpit || !S.previewCopyText) return;
+    const ok = await Cockpit.copyTextSafe(S.previewCopyText);
+    $('file-preview-copy').textContent = ok ? 'Copied ✓' : 'Failed';
+    setTimeout(() => { $('file-preview-copy').textContent = 'Copy'; }, 1500);
+  };
 
   // Sessions Drawer
   $('sessions-btn').onclick = openSessions;
   $('sessions-close').onclick = closeSessions;
   $('sessions-refresh').onclick = loadSessions;
+
+  // Autonomy (`☸`) & Mesh (`🛰`) Drawers
+  $('autonomy-btn').onclick = openAutonomy;
+  $('autonomy-close').onclick = closeAutonomy;
+  $('autonomy-refresh').onclick = loadAutonomy;
+  $('mesh-btn').onclick = openMesh;
+  $('mesh-close').onclick = closeMesh;
+  $('mesh-refresh').onclick = loadMesh;
 
   // Owner Settings Sheet
   $('settings-btn').onclick = openSettings;
@@ -1552,7 +1928,6 @@ function wireUI() {
   $('cfg-key-save').onclick = saveApiKey;
   $('cfg-soul-save').onclick = saveSoul;
 
-  // Hardware keyboard PIN entry on desktop
   document.addEventListener('keydown', (e) => {
     if ($('pinpad').classList.contains('hidden') || $('login').classList.contains('hidden')) return;
     if (/^[0-9]$/.test(e.key)) pinKey(e.key);
