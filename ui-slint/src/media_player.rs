@@ -78,7 +78,7 @@ fn media_procs() -> &'static Mutex<Vec<tokio::process::Child>> {
     MEDIA_PROCS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-type MediaEofHook = Box<dyn Fn(&AppWindow, MediaSurface)>;
+type MediaEofHook = Rc<dyn Fn(&AppWindow, MediaSurface)>;
 
 thread_local! {
     static ACTIVE_MEDIA: UiCell<Option<ActiveSession>> = const { UiCell::new(None) };
@@ -89,7 +89,7 @@ thread_local! {
 /// Register a UI-thread EOF listener (e.g. `Sonus` auto-advance / clear `now-playing`).
 pub(crate) fn set_media_eof_hook(f: impl Fn(&AppWindow, MediaSurface) + 'static) {
     EOF_HOOK.with(|h| {
-        *h.borrow_mut(UiThread::current()) = Some(Box::new(f));
+        *h.borrow_mut(UiThread::current()) = Some(Rc::new(f));
     });
 }
 
@@ -658,11 +658,9 @@ fn tick_active_media(ui: &AppWindow, _rt: &tokio::runtime::Handle) {
             let d = format_media_clock(dur_s);
             mb.set_time_label(format!("{d} / {d}").into());
         }
-        EOF_HOOK.with(|h| {
-            if let Some(cb) = h.borrow(ut).as_ref() {
-                cb(ui, surface);
-            }
-        });
+        if let Some(cb) = EOF_HOOK.with(|h| h.borrow(ut).clone()) {
+            cb(ui, surface);
+        }
     }
 }
 

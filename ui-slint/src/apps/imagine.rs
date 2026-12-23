@@ -696,13 +696,11 @@ pub(crate) fn apply_imaginarium_follow_along(
     job_id: Option<String>,
     is_review: bool,
 ) {
-    WINDOWS.with(|w| {
-        if let Some(model) = w.borrow(UiThread::current()).as_ref() {
-            if wm_index_by_kind(model, AppKind::Imagine).is_none() {
-                agent_open_window(ui, model, AppKind::Imagine, false);
-            }
+    if let Some(model) = WINDOWS.with(|w| w.borrow(UiThread::current()).clone()) {
+        if wm_index_by_kind(&model, AppKind::Imagine).is_none() {
+            agent_open_window(ui, &model, AppKind::Imagine, false);
         }
-    });
+    }
     ui.invoke_refresh_imagine();
     if is_review {
         ui.set_imagine_gen_mode("forge".into());

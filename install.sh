@@ -1163,15 +1163,31 @@ remove_build_swap() {
   BUILD_SWAP=""
 }
 trap remove_build_swap EXIT
-ensure_build_swap() {                                   # $1 = desired DISK-BACKED swap (KB)
-  local need_kb=$1 have_kb sz_mb free_mb
-  # Count only disk-backed swap. zram counts toward SwapTotal but lives in the very
-  # RAM it's supposed to relieve (~⅓–½ of its nominal size stays resident as
-  # compressed pages) — apex2's 2 GB zram let the old total-swap check under-size
-  # the file and the 07-31 update OOMed with the guard active.
-  have_kb=$(awk '$1 !~ /^\/dev\/zram/ && NR > 1 {s += $3} END {print s + 0}' /proc/swaps 2>/dev/null || echo 0)
-  [[ "$have_kb" -ge "$need_kb" ]] && { info "Disk-backed swap ($((have_kb / 1024)) MB) already sufficient for the build"; return 0; }
-  sz_mb=$(( (need_kb - have_kb) / 1024 + 256 ))
+ensure_build_swap() {                                   # $1 = desired AVAILABLE non-zram headroom (KB; default 10 GiB)
+  local need_kb=${1:-10485760} avail_ram_kb free_swap_kb have_kb deficit_kb sz_mb free_mb
+  # Measure real AVAILABLE headroom against whatever is already taken:
+  #   MemAvailable (/proc/meminfo) + free disk-backed swap (Size - Used in /proc/swaps).
+  # Ignore /dev/zram*: zram lives inside the very RAM it relieves (~⅓–½ stays resident
+  # as compressed pages), so counting zram under-sizes the file on 2–4 GB boards.
+  avail_ram_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+  free_swap_kb=$(awk '$1 !~ /^\/dev\/zram/ && NR > 1 {s += ($3 - $4)} END {print (s > 0 ? s : 0)}' /proc/swaps 2>/dev/null || echo 0)
+  have_kb=$(( avail_ram_kb + free_swap_kb ))
+  if [[ "$have_kb" -ge "$need_kb" ]]; then
+    info "Available build headroom ($((have_kb / 1024)) MB = $((avail_ram_kb / 1024)) MB free RAM + $((free_swap_kb / 1024)) MB free disk swap) meets $((need_kb / 1024)) MB target"
+    return 0
+  fi
+  # If a smaller temporary build swapfile is already active, tear it down cleanly before resizing.
+  if [[ -n "$BUILD_SWAP" ]] || grep -q "^/var/tmp/apexos-build-swap[[:space:]]" /proc/swaps 2>/dev/null; then
+    sudo swapoff /var/tmp/apexos-build-swap 2>/dev/null || true
+    sudo rm -f /var/tmp/apexos-build-swap 2>/dev/null || true
+    BUILD_SWAP=""
+    avail_ram_kb=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    free_swap_kb=$(awk '$1 !~ /^\/dev\/zram/ && NR > 1 {s += ($3 - $4)} END {print (s > 0 ? s : 0)}' /proc/swaps 2>/dev/null || echo 0)
+    have_kb=$(( avail_ram_kb + free_swap_kb ))
+    [[ "$have_kb" -ge "$need_kb" ]] && return 0
+  fi
+  deficit_kb=$(( need_kb - have_kb ))
+  sz_mb=$(( (deficit_kb + 1023) / 1024 + 256 ))
   # Never fill the disk for swap: keep ≥2 GB free; under 512 MB of allocatable
   # swap isn't worth the disk pressure — skip and let the build take its chances.
   free_mb=$(df -Pm /var/tmp 2>/dev/null | awk 'NR==2{print $4}')
@@ -1185,7 +1201,7 @@ ensure_build_swap() {                                   # $1 = desired DISK-BACK
   fi
   BUILD_SWAP="/var/tmp/apexos-build-swap"
   sudo rm -f "$BUILD_SWAP" 2>/dev/null || true
-  warn "Adding ${sz_mb} MB temporary build swap ($BUILD_SWAP) — removed when the build finishes"
+  warn "Adding ${sz_mb} MB temporary build swap ($BUILD_SWAP) so free RAM ($((avail_ram_kb / 1024)) MB) + disk swap reaches ~$((need_kb / 1024)) MB — removed when the build finishes"
   if ! sudo fallocate -l "${sz_mb}M" "$BUILD_SWAP" 2>/dev/null; then
     sudo dd if=/dev/zero of="$BUILD_SWAP" bs=1M count="$sz_mb" status=none 2>/dev/null \
       || { warn "Could not allocate build swap (low disk?) — continuing without it"; BUILD_SWAP=""; return 0; }
@@ -1198,48 +1214,51 @@ ensure_build_swap() {                                   # $1 = desired DISK-BACK
 }
 
 # Low-memory build guard. The ui-slint compile (the single heaviest unit in the workspace)
-# peaks well past available RAM on a small device — on a 4 GB Pi the kernel OOM-killer
-# SIGKILLs rustc (signal 9), so a UI node fails *every* UI-touching update. We bound peak
-# compiler memory three ways — fewer parallel jobs, opt-level 2 (the big lever: opt-3
-# inlining on the ~5k-line unit is the real hog), LTO off — AND top up swap so the build
-# can only be slowed, never killed. High-RAM and headless (no ui-slint) builds are untouched.
+# peaks well past available RAM on sub-4 GB / 4 GB boards — without 10 GiB of combined
+# available RAM + disk swap, the kernel OOM-killer SIGKILLs rustc (signal 9). We bound peak
+# compiler memory (-j1/-j2, opt-level 2, LTO off, codegen-units 16) AND top up temporary
+# disk swap so available non-zram headroom hits 10 GiB (10485760 KB) against whatever is
+# already taken (e.g. 5 GiB available -> grabs ~5.25 GiB swap -> ~10.25 GiB usable).
+BUILD_HEADROOM_KB=10485760
 BUILD_ENV=()
 RAM_KB=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
 if [[ "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]] && { ! $NO_UI || [[ "$RAM_KB" -lt 4718592 ]]; }; then
   BUILD_JOBS=2
   [[ "$RAM_KB" -lt 4718592 ]] && BUILD_JOBS=1                          # ≤ 4 GiB (incl. headless Pis, M-23) → serialize
-  warn "Low-RAM node ($((RAM_KB / 1024)) MB) — build capped: -j$BUILD_JOBS, opt-level 2, LTO off"
+  warn "Low-RAM node ($((RAM_KB / 1024)) MB) — build capped: -j$BUILD_JOBS, opt-level 2, LTO off, 10 GiB headroom target"
   BUILD_ENV=(
     CARGO_BUILD_JOBS="$BUILD_JOBS"
     CARGO_PROFILE_RELEASE_OPT_LEVEL=2
     CARGO_PROFILE_RELEASE_LTO=off
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
   )
-  ensure_build_swap 6291456
+  ensure_build_swap "$BUILD_HEADROOM_KB"
 else
   AVAIL_KB=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
-  if ! $NO_UI && [[ "$AVAIL_KB" -gt 0 && "$AVAIL_KB" -lt 10485760 ]]; then   # < 10 GiB available
-    warn "Only $((AVAIL_KB / 1024)) MB RAM available at build start (release build peaks ~10 GB) — topping up build swap"
-    ensure_build_swap 6291456
+  if ! $NO_UI && [[ "$AVAIL_KB" -gt 0 && "$AVAIL_KB" -lt "$BUILD_HEADROOM_KB" ]]; then
+    ensure_build_swap "$BUILD_HEADROOM_KB"
   fi
 fi
 
 # Shared sibling build helper (H-26a, M-23): applies low-RAM bounds on 1-6 GB nodes,
+# re-ensures 10 GiB available build headroom (even if remove_build_swap ran earlier),
 # captures the real cargo exit status via PIPESTATUS[0] (never swallowed by grep || true),
 # and verifies the target binary exists after a clean compile.
 run_sibling_cargo_build() { # $1=label $2=grep_regex $3...=cargo args
   local label="$1" filter="$2"; shift 2
   local sib_env=("${BUILD_ENV[@]}")
-  if [[ ${#sib_env[@]} -eq 0 && "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]]; then
-    local sjobs=2
-    [[ "$RAM_KB" -lt 4718592 ]] && sjobs=1
-    sib_env=(
-      CARGO_BUILD_JOBS="$sjobs"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-      CARGO_PROFILE_RELEASE_LTO=off
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-    )
-    ensure_build_swap 4194304
+  if [[ "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]]; then
+    if [[ ${#sib_env[@]} -eq 0 ]]; then
+      local sjobs=2
+      [[ "$RAM_KB" -lt 4718592 ]] && sjobs=1
+      sib_env=(
+        CARGO_BUILD_JOBS="$sjobs"
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+        CARGO_PROFILE_RELEASE_LTO=off
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+      )
+    fi
+    ensure_build_swap "$BUILD_HEADROOM_KB"
   fi
   local slog
   slog=$(mktemp "/tmp/apexos-${label}-build.XXXXXX.log")
@@ -1336,17 +1355,19 @@ cerebro_provision() {
   fi
 
   local CC_BUILD_ENV=("${BUILD_ENV[@]}")
-  if [[ ${#CC_BUILD_ENV[@]} -eq 0 && "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]]; then
-    local cc_jobs=2
-    [[ "$RAM_KB" -lt 4718592 ]] && cc_jobs=1
-    warn "Low-RAM node ($((RAM_KB / 1024)) MB) — capping CerebroCortex-RS build (-j$cc_jobs, opt-level 2, LTO off)"
-    CC_BUILD_ENV=(
-      CARGO_BUILD_JOBS="$cc_jobs"
-      CARGO_PROFILE_RELEASE_OPT_LEVEL=2
-      CARGO_PROFILE_RELEASE_LTO=off
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
-    )
-    ensure_build_swap 4194304
+  if [[ "$RAM_KB" -gt 0 && "$RAM_KB" -lt 6291456 ]]; then
+    if [[ ${#CC_BUILD_ENV[@]} -eq 0 ]]; then
+      local cc_jobs=2
+      [[ "$RAM_KB" -lt 4718592 ]] && cc_jobs=1
+      warn "Low-RAM node ($((RAM_KB / 1024)) MB) — capping CerebroCortex-RS build (-j$cc_jobs, opt-level 2, LTO off)"
+      CC_BUILD_ENV=(
+        CARGO_BUILD_JOBS="$cc_jobs"
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=2
+        CARGO_PROFILE_RELEASE_LTO=off
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+      )
+    fi
+    ensure_build_swap "$BUILD_HEADROOM_KB"
   fi
 
   local cc_log

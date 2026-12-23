@@ -2131,4 +2131,25 @@ mod u7_hadron_and_astro_ui_tests {
         assert!(astro_follow_along_detected("astro_space_weather"));
         assert!(!astro_follow_along_detected("hadron_poll"));
     }
+
+    #[test]
+    fn uicell_clone_before_if_let_avoids_rust2021_else_reborrow_panic() {
+        use crate::{UiCell, UiThread};
+        use std::rc::Rc;
+
+        thread_local! {
+            static LAZY_SLOT: UiCell<Option<Rc<Vec<i32>>>> = const { UiCell::new(None) };
+        }
+        let ut = UiThread::current();
+        for round in 0..2 {
+            let existing = LAZY_SLOT.with(|c| c.borrow(ut).clone());
+            if let Some(rc) = existing {
+                assert_eq!(*rc, vec![1, 2, 3]);
+                assert_eq!(round, 1);
+            } else {
+                assert_eq!(round, 0);
+                LAZY_SLOT.with(|c| *c.borrow_mut(ut) = Some(Rc::new(vec![1, 2, 3])));
+            }
+        }
+    }
 }

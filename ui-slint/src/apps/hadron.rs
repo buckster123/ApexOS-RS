@@ -531,13 +531,11 @@ pub(crate) fn hadron_follow_along_run_id(
 }
 
 pub(crate) fn apply_hadron_follow_along(ui: &AppWindow, run_id: Option<String>) {
-    WINDOWS.with(|w| {
-        if let Some(model) = w.borrow(UiThread::current()).as_ref() {
-            if wm_index_by_kind(model, AppKind::Hadron).is_none() {
-                agent_open_window(ui, model, AppKind::Hadron, false);
-            }
+    if let Some(model) = WINDOWS.with(|w| w.borrow(UiThread::current()).clone()) {
+        if wm_index_by_kind(&model, AppKind::Hadron).is_none() {
+            agent_open_window(ui, &model, AppKind::Hadron, false);
         }
-    });
+    }
     let hb = ui.global::<HadronBridge>();
     if let Some(rid) = run_id {
         hb.invoke_select_run(rid.into());
