@@ -1,7 +1,7 @@
 import { Palette, Theme } from "palette.slint";
 import { Personas } from "personas.slint";
 import { Win98 } from "components/win98.slint";
-import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, MediaBridge, ExplorerBridge, NotesBridge, SketchBridge, CalcBridge, ImaginariumBridge, ImaginariumChoiceItem, ImaginariumLayerItem, ImaginariumReviewRow, ImaginariumReviewCandidate, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ImageItem, ExplorerEntry, UsbCandidate, FaceGl, UserDef, AgentDef, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, BoardCard, MandalaRow } from "types.slint";
+import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, MediaBridge, ExplorerBridge, NotesBridge, SketchBridge, CalcBridge, ImaginariumBridge, ImaginariumChoiceItem, ImaginariumLayerItem, ImaginariumReviewRow, ImaginariumReviewCandidate, VtSpanItem, VtRowItem, TerminalBridge, TelemetryBridge, ColonySurfaceItem, ColonyBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ImageItem, ExplorerEntry, UsbCandidate, FaceGl, UserDef, AgentDef, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, BoardCard, MandalaRow } from "types.slint";
 import { FaceView } from "components/face_view.slint";
 import { PersonaPicker, FirstBootWizard } from "components/persona_picker.slint";
 import { IdentityWizard } from "components/identity_wizard.slint";
@@ -13,7 +13,7 @@ import { StartMenu, Win98StartMenu } from "components/start_menu.slint";
 import { NotifCenter } from "components/notif_center.slint";
 import { AppWindowFrame } from "components/app_window_frame.slint";
 
-export { Palette, Theme, Personas, MessageItem, SysStats, SessionItem, ModelItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, Notifications, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, MediaBridge, ExplorerBridge, NotesBridge, SketchBridge, CalcBridge, ImaginariumBridge, ImaginariumChoiceItem, ImaginariumLayerItem, ImaginariumReviewRow, ImaginariumReviewCandidate, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, FaceGl, ReaderBlock, ReaderLink, BoardCard, MandalaRow }
+export { Palette, Theme, Personas, MessageItem, SysStats, SessionItem, ModelItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, Notifications, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, MediaBridge, ExplorerBridge, NotesBridge, SketchBridge, CalcBridge, ImaginariumBridge, ImaginariumChoiceItem, ImaginariumLayerItem, ImaginariumReviewRow, ImaginariumReviewCandidate, VtSpanItem, VtRowItem, TerminalBridge, TelemetryBridge, ColonySurfaceItem, ColonyBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, FaceGl, ReaderBlock, ReaderLink, BoardCard, MandalaRow }
 
 export component AppWindow inherits Window {
     title: "ApexOS";
@@ -526,6 +526,43 @@ export component AppWindow inherits Window {
                         font-size: 11px;
                         vertical-alignment: center;
                         animate color { duration: 300ms; }
+                    }
+                }
+            }
+
+            // ── Unmistakable Vast.ai Cloud GPU Spend / Tunnel-Lost Banner (`UB-19`) ──
+            if TelemetryBridge.vast-state != "idle" && TelemetryBridge.vast-banner != "": Rectangle {
+                height: 28px;
+                background: TelemetryBridge.vast-state == "tunnel-lost" ? #7f1d1d : #451a03;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: TelemetryBridge.vast-state == "tunnel-lost" ? Palette.error : Palette.warning;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.launch-app(9); }
+                }
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    Text {
+                        text: TelemetryBridge.vast-banner;
+                        color: TelemetryBridge.vast-state == "tunnel-lost" ? #fecaca : #fde68a;
+                        font-size: 11px * Personas.font-scale;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "INSPECT ⚡ ›";
+                        color: TelemetryBridge.vast-state == "tunnel-lost" ? #fca5a5 : #fbbf24;
+                        font-size: 10px * Personas.font-scale;
+                        font-weight: 700;
+                        letter-spacing: 1px;
+                        vertical-alignment: center;
                     }
                 }
             }

@@ -24,8 +24,8 @@ pub(crate) const MODELS_VIEW_CAP: usize = 60;
 pub(crate) const OCCIPITAL_MAX_BLOCKS: usize = 400;
 /// Maximum decoded RGBA poster thumbnails cached in `IMAGINE_THUMBS` (`UB-05`, `H-22`).
 pub(crate) const MAX_IMAGINE_THUMBS: usize = 64;
-/// Maximum bytes buffered in the legacy text terminal scrollback.
-pub(crate) const TERM_BUF_CAP: usize = 60_000;
+/// Maximum scrollback rows retained in the pure-Rust `VtGrid` primary terminal buffer (`U5`).
+pub(crate) const VT_SCROLLBACK_CAP: usize = 500;
 
 /// Adaptive-UI (`ui_*`) maximum windows arranged in one `ui_arrange` verb.
 pub(crate) const ARRANGE_MAX: usize = 6;

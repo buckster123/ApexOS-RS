@@ -340,7 +340,45 @@ function enterApp() {
   $('agent-name').textContent = S.agentId || 'APEX';
   clearMessages();
   refreshMe();
+  refreshVastBanner();
   connect();
+}
+
+function setVastBanner(kind, text) {
+  const pill = $('vast-pill');
+  if (!pill) return;
+  if (!kind || kind === 'idle' || !text) {
+    pill.textContent = '';
+    pill.classList.add('hidden');
+    pill.classList.remove('lost');
+    return;
+  }
+  pill.textContent = text;
+  pill.classList.remove('hidden');
+  pill.classList.toggle('lost', kind === 'lost');
+}
+
+async function refreshVastBanner() {
+  try {
+    const r = await api('/api/telemetry');
+    if (!r.ok) return;
+    const j = await r.json();
+    const v = j && j.vast;
+    if (!v || !v.status || v.status === 'idle') {
+      setVastBanner('idle', '');
+      return;
+    }
+    const rate = typeof v.cost_per_hr === 'number' && v.cost_per_hr > 0
+      ? ` · $${v.cost_per_hr.toFixed(2)}/hr` : '';
+    const rec = v.recipe ? ` (${v.recipe})` : '';
+    if (v.status === 'launching') {
+      setVastBanner('active', `⚡ Vast Booting${rec}${rate}`);
+    } else if (v.status === 'destroying') {
+      setVastBanner('active', `⚡ Vast Destroying${rec}`);
+    } else {
+      setVastBanner('active', `⚡ Vast GPU${rec}${rate}`);
+    }
+  } catch (_) {}
 }
 
 function connect() {
@@ -465,6 +503,22 @@ function onEvent(m) {
       closeBubble();
       if (m.message) sysLine(m.message, true);
       setBusy(false);
+      break;
+    case 'vast_instance_launched': {
+      const rate = typeof m.cost_per_hr === 'number' ? ` · $${m.cost_per_hr.toFixed(2)}/hr` : '';
+      const rec = m.recipe ? ` (${m.recipe})` : '';
+      setVastBanner('active', `⚡ Vast GPU${rec}${rate}`);
+      break;
+    }
+    case 'vast_instance_ready':
+      refreshVastBanner();
+      break;
+    case 'vast_instance_destroyed':
+      setVastBanner('idle', '');
+      break;
+    case 'vast_tunnel_lost':
+      setVastBanner('lost', '⚠ Vast Tunnel Lost! GPU still billing');
+      sysLine('⚠ Vast.ai SSH tunnel lost — check or destroy active GPU instance!', true);
       break;
     default: break;
   }

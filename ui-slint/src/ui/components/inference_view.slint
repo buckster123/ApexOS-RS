@@ -1,15 +1,35 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
-import { ModelItem, Usage } from "../types.slint";
+import { Personas } from "../personas.slint";
+import { ModelItem, Usage, TelemetryBridge } from "../types.slint";
 
-// ── InferenceView (⚡) ─────────────────────────────────────────────────────────
-//
-// The inference backend at a glance: which backend serves the agent + its base
-// URL (/api/backend), plus a quick model switcher (/api/models + the shared
-// set-model callback). A focused fast-swap panel — the full editor lives in
-// Settings; this is the "what's running right now" view for the mesh.
-//
-// preferred/min height 0 so the parent VerticalLayout sizes us via stretch.
+component BackendChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    callback clicked;
+
+    height: 24px;
+    width: lbl.preferred-width + 16px;
+    border-radius: Palette.radius-sm;
+    background: root.active ? Palette.primary-dim : (ta.has-hover ? Palette.surface-hi : Palette.surface);
+    border-width: 1px;
+    border-color: root.active ? Palette.primary : Palette.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    lbl := Text {
+        text: root.label;
+        color: root.active ? Palette.primary : Palette.text-dim;
+        font-size: 10px * Personas.font-scale;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// ── InferenceView (`⚡`, `U5`, `UB-19`, `UB-20`) ───────────────────────────────
 
 export component InferenceView {
     preferred-height: 0px;
@@ -27,17 +47,17 @@ export component InferenceView {
     VerticalLayout {
         // ── Header ────────────────────────────────────────────────────────
         Rectangle {
-            height: 48px;
+            height: 44px;
             background: Palette.surface;
 
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 14px;
+                padding-left: 16px;
+                padding-right: 12px;
 
                 Text {
-                    text: "INFERENCE";
+                    text: "INFERENCE & CACHE BANK";
                     color: Palette.text-dim;
-                    font-size: 9px;
+                    font-size: 9px * Personas.font-scale;
                     letter-spacing: 2px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
@@ -45,19 +65,20 @@ export component InferenceView {
 
                 Rectangle {
                     width: 72px;
-                    height: 28px;
+                    height: 26px;
                     border-radius: Palette.radius;
-                    background: Palette.surface-hi;
+                    background: ref-ta.has-hover ? Palette.surface-hi : Palette.bg;
                     border-width: 1px;
                     border-color: Palette.border;
                     y: (parent.height - self.height) / 2;
 
-                    TouchArea { clicked => { root.refresh(); } }
+                    ref-ta := TouchArea { mouse-cursor: pointer; clicked => { root.refresh(); } }
 
                     Text {
-                        text: "REFRESH";
-                        color: Palette.text-dim;
-                        font-size: 9px;
+                        text: "⟳ REFRESH";
+                        color: Palette.text-bright;
+                        font-size: 9px * Personas.font-scale;
+                        font-weight: 700;
                         letter-spacing: 1px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -68,52 +89,87 @@ export component InferenceView {
 
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── Backend info card ────────────────────────────────────────────────
+        // Vast.ai GPU Spend / Tunnel-Lost Card (`UB-19`)
+        if TelemetryBridge.vast-state != "idle" && TelemetryBridge.vast-banner != "": Rectangle {
+            height: 32px;
+            background: TelemetryBridge.vast-state == "tunnel-lost" ? #7f1d1d : #451a03;
+            Text {
+                x: 16px;
+                width: parent.width - 32px;
+                height: parent.height;
+                text: TelemetryBridge.vast-banner;
+                color: TelemetryBridge.vast-state == "tunnel-lost" ? #fecaca : #fde68a;
+                font-size: 11px * Personas.font-scale;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // ── Backend Switcher & Base URL Card ──────────────────────────────
         Rectangle {
-            height: card.preferred-height + 24px;
+            height: card.preferred-height + 20px;
             background: Palette.bg;
 
-            card := HorizontalLayout {
-                padding: 16px;
-                spacing: 24px;
+            card := VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 8px;
 
-                VerticalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: "BACKEND";
-                        color: Palette.text-dim;
-                        font-size: 8px;
-                        letter-spacing: 1.5px;
+                HorizontalLayout {
+                    spacing: 16px;
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "ACTIVE BACKEND";
+                            color: Palette.text-dim;
+                            font-size: 8px * Personas.font-scale;
+                            letter-spacing: 1.5px;
+                        }
+                        Text {
+                            text: root.backend;
+                            color: Palette.primary;
+                            font-size: 15px * Personas.font-scale;
+                            font-weight: 700;
+                        }
                     }
-                    Text {
-                        text: root.backend;
-                        color: Palette.primary;
-                        font-size: 16px;
-                        font-weight: 700;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: "ENDPOINT";
+                            color: Palette.text-dim;
+                            font-size: 8px * Personas.font-scale;
+                            letter-spacing: 1.5px;
+                        }
+                        Text {
+                            text: root.backend == "anthropic" ? "api.anthropic.com"
+                                : root.backend == "gemini" ? "generativelanguage.googleapis.com/v1beta"
+                                : root.base-url == "" ? "(default)" : root.base-url;
+                            color: Palette.text;
+                            font-size: 11px * Personas.font-scale;
+                            overflow: elide;
+                        }
                     }
                 }
 
-                VerticalLayout {
-                    spacing: 4px;
-                    horizontal-stretch: 1;
-                    Text {
-                        text: "BASE URL";
-                        color: Palette.text-dim;
-                        font-size: 8px;
-                        letter-spacing: 1.5px;
-                    }
-                    // The stored OAI base URL rides along in the persisted config even
-                    // while the anthropic backend is active — showing it there reads as
-                    // "anthropic via localhost:11434". Anthropic always talks to its own
-                    // API host, so say that instead.
-                    Text {
-                        text: root.backend == "anthropic" ? "api.anthropic.com"
-                            : root.backend == "gemini" ? "generativelanguage.googleapis.com/v1beta"
-                            : root.base-url == "" ? "(default)" : root.base-url;
-                        color: Palette.text;
-                        font-size: 12px;
-                        overflow: elide;
-                        vertical-alignment: center;
+                ScrollView {
+                    height: 28px;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        for b in ["gemini", "apexrouter", "anthropic", "openrouter", "xai", "ollama"]: BackendChip {
+                            label: b;
+                            active: root.backend == b;
+                            clicked => {
+                                if (root.backend != b) {
+                                    TelemetryBridge.switch-inference-backend(b);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -121,22 +177,23 @@ export component InferenceView {
 
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── Cache bank / tokenomics ──────────────────────────────────────────
-        // Fed by GET /api/usage (cumulative since daemon boot). The headline is the
-        // hit rate + dollars the prompt cache has banked vs re-sending every prefix.
+        // ── Cache Bank / Per-Turn Provider Tokenomics (`UB-20`) ───────────
         Rectangle {
-            height: bank.preferred-height + 24px;
+            height: bank.preferred-height + 20px;
             background: Palette.bg;
 
             bank := VerticalLayout {
-                padding: 16px;
-                spacing: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 10px;
 
                 HorizontalLayout {
                     Text {
-                        text: "CACHE BANK";
+                        text: "CACHE BANK (PER-PROVIDER)";
                         color: Palette.text-dim;
-                        font-size: 8px;
+                        font-size: 8px * Personas.font-scale;
                         letter-spacing: 1.5px;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -144,62 +201,64 @@ export component InferenceView {
                     Text {
                         text: root.usage.turns == "" ? "—" : root.usage.turns + " turns";
                         color: Palette.text-dim;
-                        font-size: 10px;
+                        font-size: 10px * Personas.font-scale;
                         vertical-alignment: center;
                     }
                 }
 
-                // Three headline tiles: hit rate · saved · spent.
                 HorizontalLayout {
                     spacing: 10px;
 
                     Rectangle {
                         horizontal-stretch: 1;
-                        height: 58px;
+                        height: 54px;
                         border-radius: Palette.radius;
                         background: Palette.surface;
                         border-width: 1px;
                         border-color: Palette.border;
                         VerticalLayout {
-                            padding: 8px; spacing: 2px; alignment: center;
-                            Text { text: root.usage.hit-rate == "" ? "—" : root.usage.hit-rate; color: Palette.primary; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
-                            Text { text: "from cache"; color: Palette.text-dim; font-size: 8px; horizontal-alignment: center; }
+                            padding: 6px; spacing: 2px; alignment: center;
+                            Text { text: root.usage.hit-rate == "" ? "—" : root.usage.hit-rate; color: Palette.primary; font-size: 17px * Personas.font-scale; font-weight: 700; horizontal-alignment: center; }
+                            Text { text: "cache hit"; color: Palette.text-dim; font-size: 8px * Personas.font-scale; horizontal-alignment: center; }
                         }
                     }
 
                     Rectangle {
                         horizontal-stretch: 1;
-                        height: 58px;
+                        height: 54px;
                         border-radius: Palette.radius;
                         background: Palette.surface;
                         border-width: 1px;
                         border-color: Palette.border;
                         VerticalLayout {
-                            padding: 8px; spacing: 2px; alignment: center;
-                            Text { text: root.usage.saved == "" ? "—" : root.usage.saved; color: #34d399; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
-                            Text { text: "saved"; color: Palette.text-dim; font-size: 8px; horizontal-alignment: center; }
+                            padding: 6px; spacing: 2px; alignment: center;
+                            Text { text: root.usage.saved == "" ? "—" : root.usage.saved; color: #34d399; font-size: 17px * Personas.font-scale; font-weight: 700; horizontal-alignment: center; }
+                            Text { text: "saved"; color: Palette.text-dim; font-size: 8px * Personas.font-scale; horizontal-alignment: center; }
                         }
                     }
 
                     Rectangle {
                         horizontal-stretch: 1;
-                        height: 58px;
+                        height: 54px;
                         border-radius: Palette.radius;
                         background: Palette.surface;
                         border-width: 1px;
                         border-color: Palette.border;
                         VerticalLayout {
-                            padding: 8px; spacing: 2px; alignment: center;
-                            Text { text: root.usage.spent == "" ? "—" : root.usage.spent; color: Palette.text; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
-                            Text { text: "spent"; color: Palette.text-dim; font-size: 8px; horizontal-alignment: center; }
+                            padding: 6px; spacing: 2px; alignment: center;
+                            Text { text: root.usage.spent == "" ? "—" : root.usage.spent; color: Palette.text-bright; font-size: 17px * Personas.font-scale; font-weight: 700; horizontal-alignment: center; }
+                            Text { text: "cumulative"; color: Palette.text-dim; font-size: 8px * Personas.font-scale; horizontal-alignment: center; }
                         }
                     }
                 }
 
                 Text {
-                    text: root.usage.banked == "" ? "Tokenomics populate after the first turn." : root.usage.banked + " tokens banked  ·  " + root.usage.detail;
+                    text: root.usage.banked == ""
+                        ? "Tokenomics populate after the first turn."
+                        : root.usage.banked + " tokens banked · " + root.usage.detail
+                          + (TelemetryBridge.thinking-tokens-label != "" ? " · " + TelemetryBridge.thinking-tokens-label : "");
                     color: Palette.text-dim;
-                    font-size: 10px;
+                    font-size: 10px * Personas.font-scale;
                     wrap: word-wrap;
                 }
             }
@@ -207,9 +266,7 @@ export component InferenceView {
 
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ── Model switcher ───────────────────────────────────────────────────
-        // ScrollView (not Flickable): drag-able scrollbar — linuxkms has no
-        // scroll-wheel events on the kiosk.
+        // ── Model switcher ────────────────────────────────────────────────
         ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -222,21 +279,21 @@ export component InferenceView {
                 alignment: start;
 
                 if root.models.length == 0: Text {
-                    text: "Tap REFRESH to load models…";
+                    text: "Tap REFRESH to load models for " + root.backend + "…";
                     color: Palette.text-dim;
-                    font-size: 13px;
+                    font-size: 12px * Personas.font-scale;
                     horizontal-alignment: center;
                 }
 
                 for m in root.models: Rectangle {
-                    height: 44px;
+                    height: 40px;
                     border-radius: Palette.radius;
                     background: m.model-id == root.current-model ? Palette.surface-hi : Palette.surface;
                     border-width: 1px;
                     border-color: m.model-id == root.current-model ? Palette.primary : Palette.border;
-                    animate border-color { duration: 200ms; }
 
                     TouchArea {
+                        mouse-cursor: pointer;
                         clicked => {
                             if m.model-id != root.current-model { root.set-model(m.model-id); }
                         }
@@ -256,16 +313,17 @@ export component InferenceView {
                         Text {
                             text: m.model-name == "" ? m.model-id : m.model-name;
                             color: m.model-id == root.current-model ? Palette.text-bright : Palette.text;
-                            font-size: 12px;
+                            font-size: 12px * Personas.font-scale;
                             font-weight: m.model-id == root.current-model ? 700 : 400;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
+                            overflow: elide;
                         }
 
                         if m.model-id == root.current-model: Text {
                             text: "ACTIVE";
                             color: Palette.primary;
-                            font-size: 9px;
+                            font-size: 9px * Personas.font-scale;
                             font-weight: 700;
                             letter-spacing: 1px;
                             vertical-alignment: center;

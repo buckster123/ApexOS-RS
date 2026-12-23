@@ -1666,3 +1666,91 @@ mod u4_imaginarium_studio_mk2_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod u5_vt_grid_and_telemetry_tests {
+    use crate::{encode_slint_key, format_cerebro_telemetry, format_vast_telemetry, VtGrid};
+
+    #[test]
+    fn vt_grid_handles_cr_overwrite_utf8_splits_dec_graphics_and_alt_screen() {
+        let mut grid = VtGrid::new(6, 30);
+        // 1. `\r` progress bar overwrites in place instead of appending garbage lines.
+        grid.feed(b"Building [##    ] 33%\rBuilding [######] 100%\r\n");
+        assert!(grid.plain_text().contains("Building [######] 100%"));
+        assert!(!grid.plain_text().contains("33%"));
+
+        // 2. Multi-byte UTF-8 box-drawing char (`━` = E2 94 81) split across two WS chunks.
+        grid.feed(&[0xE2, 0x94]);
+        grid.feed(&[0x81, b'\r', b'\n']);
+        assert!(grid.plain_text().contains('━'));
+
+        // 3. DEC Special Graphics (`ESC ( 0`) box-drawing + `ESC ( B` restore.
+        grid.feed(b"\x1b(0lqqk\x1b(B\r\n");
+        assert!(grid.plain_text().contains("┌──┐"));
+
+        // 4. SGR 24-bit TrueColor span + alternate screen (`?1049h` / `?1049l`) restore.
+        grid.feed(b"\x1b[?1049h\x1b[2J\x1b[1;1H\x1b[1;38;2;245;158;11;48;5;234mHADRON TOP\x1b[0m");
+        assert!(grid.is_alt_screen());
+        let rows = grid.render_rows((226, 232, 240), (9, 11, 16), (245, 158, 11), 24);
+        assert!(!rows.is_empty());
+        assert!(rows[0].iter().any(|s| s.text.contains("HADRON") && s.bold));
+        let hadron_span = rows[0].iter().find(|s| s.text.contains("HADRON")).unwrap();
+        assert_eq!(hadron_span.fg, (245, 158, 11));
+        assert!(hadron_span.has_bg);
+
+        // Leave alternate screen -> primary buffer returns intact!
+        grid.feed(b"\x1b[?1049l");
+        assert!(!grid.is_alt_screen());
+        assert!(grid.plain_text().contains("Building [######] 100%"));
+        assert!(!grid.plain_text().contains("HADRON TOP"));
+    }
+
+    #[test]
+    fn vt_encode_slint_key_handles_ctrl_alt_arrows_and_ignores_bare_modifiers() {
+        assert_eq!(encode_slint_key("c", true, false, false), vec![0x03]);
+        assert_eq!(encode_slint_key("d", true, false, false), vec![0x04]);
+        assert_eq!(encode_slint_key("x", false, true, false), b"\x1bx".to_vec());
+        assert_eq!(
+            encode_slint_key("\u{F700}", false, false, false),
+            b"\x1b[A".to_vec()
+        );
+        assert_eq!(
+            encode_slint_key("\u{F700}", false, false, true),
+            b"\x1bOA".to_vec()
+        );
+        // Bare Shift / Ctrl modifier PUA codepoints emit zero bytes.
+        assert!(encode_slint_key("\u{F710}", false, false, false).is_empty());
+    }
+
+    #[test]
+    fn u5_vast_and_cerebro_telemetry_formatters_render_honest_states() {
+        let idle = serde_json::json!({ "status": "idle" });
+        assert_eq!(format_vast_telemetry(&idle), ("idle".into(), String::new()));
+
+        let ready = serde_json::json!({
+            "status": "ready",
+            "recipe": "vllm-qwen3-32b",
+            "cost_per_hr": 0.48
+        });
+        let (st, banner) = format_vast_telemetry(&ready);
+        assert_eq!(st, "ready");
+        assert!(banner.contains("vllm-qwen3-32b"));
+        assert!(banner.contains("$0.48/hr"));
+
+        let cerebro = serde_json::json!({
+            "online": true,
+            "total_memories": 1420,
+            "total_links": 3890,
+            "embed_model": "BAAI/bge-small-en-v1.5",
+            "jepa": { "enabled": true, "step_count": 312, "maturity_gamma": 0.84, "last_surprise_z": 2.41 },
+            "l5": { "enabled": true, "btsp_memories": 19, "nascent_spines": 7, "mature_rem_spines": 12, "rpe_alerts": 2 },
+            "topology": { "enabled": true, "max_dim": 4, "four_simplices": 6, "unconed_cavities": 1 }
+        });
+        let (ok, head, jepa, l5, topo) = format_cerebro_telemetry(&cerebro);
+        assert!(ok);
+        assert!(head.contains("1420 memories") && head.contains("bge-small-en-v1.5"));
+        assert!(jepa.contains("312 steps") && jepa.contains("z 2.41"));
+        assert!(l5.contains("19 BTSP") && l5.contains("2 RPE"));
+        assert!(topo.contains("6 4-simplices") && topo.contains("1 cavities"));
+    }
+}

@@ -703,6 +703,8 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/notes/rename", post(notes_rename_handler))
         .route("/api/sketch", post(sketch_save_handler))
         .route("/api/sketch/latest", get(sketch_latest_handler))
+        .route("/api/telemetry", get(telemetry_handler))
+        .route("/api/colony/surfaces", get(colony_surfaces_handler))
         .route("/api/auth/logout", post(auth_logout_handler))
         .route("/api/auth/me", get(auth_me_handler))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
@@ -2385,57 +2387,18 @@ async fn set_session_rag_handler(
     }))
 }
 
-/// Approximate multi-provider input/output price in $ per million tokens, by backend
-/// and model family (`M-05`). Pricing drifts — this is a labelled estimate for the
-/// tokenomics readout, not billing. Local inference (`ollama` / `vllm`) reports $0.
-fn model_pricing(backend: &str, model: &str) -> (f64, f64) {
-    if matches!(backend, "ollama" | "vllm") {
-        return (0.0, 0.0);
-    }
-    let m = model.to_ascii_lowercase();
-    if m.contains("gemini-2.5-flash-lite") {
-        (0.10, 0.40)
-    } else if m.contains("gemini-2.5-flash") || m.contains("gemini-3-flash") {
-        (0.30, 2.50)
-    } else if m.contains("gemini-2.5-pro") || m.contains("gemini-3") {
-        (1.25, 10.0)
-    } else if m.contains("grok-4") || m.contains("grok-3") {
-        (3.0, 15.0)
-    } else if m.contains("haiku") {
-        (1.0, 5.0)
-    } else if m.contains("sonnet") {
-        (3.0, 15.0)
-    } else if m.contains("fable") || m.contains("mythos") {
-        (10.0, 50.0)
-    } else {
-        (3.0, 15.0)
-    }
-}
-
-/// Cumulative token + cache accounting since daemon boot, plus the "cache bank"
-/// economics: what caching has saved vs re-sending every prefix at full price. The
-/// $ figures are an estimate at the *current* model's price (usage may span models).
+/// Cumulative token + cache accounting since daemon boot (`UB-20`, `U5`).
+/// Spend and uncached baseline are accumulated per-turn against each turn's actual
+/// `(backend, model)` and cache multiplier, so switching to local `ollama` never
+/// wipes prior cloud spend to `$0.00`.
 async fn get_usage_handler(State(state): State<GatewayState>) -> impl IntoResponse {
     let u = apexos_agent::usage::snapshot();
     let backend = state.backend.read().await.clone();
     let model = state.model.read().await.clone();
-    let (in_price, out_price) = model_pricing(&backend, &model);
-    let m = 1_000_000.0_f64;
-
-    // Anthropic input billing tiers: full × input, 1.25× × cache-creation, 0.1× × cache-read.
-    let spent = (u.input_tokens as f64
-        + u.cache_creation_tokens as f64 * 1.25
-        + u.cache_read_tokens as f64 * 0.10)
-        / m
-        * in_price
-        + u.output_tokens as f64 / m * out_price;
-    // Baseline if caching were off: every input token (incl. what's now cached) at full price.
-    let uncached = u.total_input() as f64 / m * in_price + u.output_tokens as f64 / m * out_price;
-    let saved = uncached - spent;
-    // The "cache bank": net input-token-equivalents kept off the bill (reads at 0.9× discount
-    // minus the 0.25× write premium). The headline number for the cache-banking insight.
-    let banked_tokens =
-        (u.cache_read_tokens as f64 * 0.90) - (u.cache_creation_tokens as f64 * 0.25);
+    let (in_price, out_price) = apexos_agent::usage::model_pricing(&backend, &model);
+    let spent = u.spent_usd();
+    let uncached = u.uncached_usd();
+    let saved = u.saved_usd();
 
     Json(serde_json::json!({
         "turns": u.turns,
@@ -2444,12 +2407,18 @@ async fn get_usage_handler(State(state): State<GatewayState>) -> impl IntoRespon
             "cache_read":     u.cache_read_tokens,
             "cache_creation": u.cache_creation_tokens,
             "output":         u.output_tokens,
+            "thinking":       u.thinking_tokens,
             "total_input":    u.total_input(),
         },
         "cache_hit_rate": u.cache_hit_rate(),
-        "banked_tokens":  banked_tokens.round() as i64,
+        "banked_tokens":  u.banked_tokens_net,
+        "backend": backend,
         "model": model,
-        "pricing": { "input_per_mtok": in_price, "output_per_mtok": out_price, "note": "approximate, current model" },
+        "pricing": {
+            "input_per_mtok": in_price,
+            "output_per_mtok": out_price,
+            "note": "accumulated per-turn by active provider/model"
+        },
         "cost_usd": { "spent": spent, "uncached_baseline": uncached, "saved": saved },
     }))
 }
@@ -5677,9 +5646,43 @@ mod voice_plan_tests {
     }
 }
 
-// ── PTY terminal ─────────────────────────────────────────────────────────────
+// ── PTY terminal (`UB-13`, `U5`) ─────────────────────────────────────────────
 
-async fn terminal_ws_handler(ws: WebSocketUpgrade, headers: axum::http::HeaderMap) -> Response {
+/// Build the scrubbed environment for `/terminal-ws` PTY shells (`UB-13`).
+/// Never inherits `AGENTD_TOKEN`, LLM API keys, `IMAGINARIUM_TOKEN`, or `CEREBRO_API_TOKEN`.
+fn build_pty_env(home_hint: Option<String>, user_hint: Option<String>) -> Vec<(String, String)> {
+    let home = home_hint
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/var/lib/agentd".to_string());
+    let mut path_parts = vec![
+        format!("{home}/.cargo/bin"),
+        format!("{home}/.local/bin"),
+        "/usr/local/sbin".to_string(),
+        "/usr/local/bin".to_string(),
+        "/usr/sbin".to_string(),
+        "/usr/bin".to_string(),
+        "/sbin".to_string(),
+        "/bin".to_string(),
+    ];
+    path_parts.dedup();
+    let mut env = vec![
+        ("TERM".to_string(), "xterm-256color".to_string()),
+        ("COLORTERM".to_string(), "truecolor".to_string()),
+        ("LANG".to_string(), "C.UTF-8".to_string()),
+        ("HOME".to_string(), home),
+        ("PATH".to_string(), path_parts.join(":")),
+    ];
+    if let Some(u) = user_hint.filter(|s| !s.trim().is_empty()) {
+        env.push(("USER".to_string(), u));
+    }
+    env
+}
+
+async fn terminal_ws_handler(
+    State(state): State<GatewayState>,
+    ws: WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
+) -> Response {
     if !ws_origin_allowed(&headers) {
         return (
             StatusCode::FORBIDDEN,
@@ -5687,10 +5690,12 @@ async fn terminal_ws_handler(ws: WebSocketUpgrade, headers: axum::http::HeaderMa
         )
             .into_response();
     }
-    ws.on_upgrade(handle_terminal_ws).into_response()
+    let workspace = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+    ws.on_upgrade(move |sock| handle_terminal_ws(sock, workspace))
+        .into_response()
 }
 
-unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
+unsafe fn open_pty_session(workspace: &std::path::Path) -> Option<(i32, i32, std::process::Child)> {
     use std::os::unix::io::FromRawFd;
     use std::os::unix::process::CommandExt;
 
@@ -5726,14 +5731,19 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
     }
 
     let mut cmd = std::process::Command::new("/bin/bash");
-    cmd.env("TERM", "xterm-256color")
-        .env(
-            "HOME",
-            std::env::var("HOME").unwrap_or_else(|_| "/root".into()),
-        )
+    // UB-13: wipe daemon secrets (`AGENTD_TOKEN`, provider API keys, sibling tokens)
+    // before spawning the interactive PTY shell.
+    cmd.env_clear()
+        .envs(build_pty_env(
+            std::env::var("HOME").ok(),
+            std::env::var("USER").ok(),
+        ))
         .stdin(std::process::Stdio::from_raw_fd(slave_fd))
         .stdout(std::process::Stdio::from_raw_fd(slave_out))
         .stderr(std::process::Stdio::from_raw_fd(slave_err));
+    if workspace.is_dir() {
+        cmd.current_dir(workspace);
+    }
 
     // post-fork pre-exec: new session + controlling terminal via fd 0 (stdin = slave)
     cmd.pre_exec(|| unsafe {
@@ -5755,8 +5765,6 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
     let mw = libc::dup(master_fd);
     libc::close(master_fd);
     if mr < 0 || mw < 0 {
-        // dup failed: reap the bash child and close whichever fd did succeed,
-        // so we don't leak a zombie process or a file descriptor.
         if mr >= 0 {
             libc::close(mr);
         }
@@ -5772,14 +5780,19 @@ unsafe fn open_pty_session() -> Option<(i32, i32, std::process::Child)> {
     Some((mr, mw, child))
 }
 
-async fn handle_terminal_ws(socket: WebSocket) {
-    let (mr, mw, mut child) = match unsafe { open_pty_session() } {
+async fn handle_terminal_ws(socket: WebSocket, workspace: std::path::PathBuf) {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let (mr, mw, mut child) = match unsafe { open_pty_session(&workspace) } {
         Some(t) => t,
         None => return,
     };
 
-    // Separate fd for resize ioctls so mw can be moved into the writer thread
-    let mw_resize = unsafe { libc::dup(mw) };
+    // Wrap `mw_resize` in an RAII `OwnedFd` (`UB-13`) so `ws_read.abort()` when the
+    // PTY exits first NEVER leaks the duplicate master file descriptor!
+    let mw_resize_raw = unsafe { libc::dup(mw) };
+    let mw_resize_fd: Option<OwnedFd> =
+        (mw_resize_raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(mw_resize_raw) });
 
     let (from_pty_tx, mut from_pty_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(64);
     let (to_pty_tx, to_pty_rx) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -5805,9 +5818,6 @@ async fn handle_terminal_ws(socket: WebSocket) {
 
     std::thread::spawn(move || {
         for data in to_pty_rx {
-            // Write the WHOLE buffer: a single libc::write can short-write (esp. a
-            // large paste exceeding the PTY buffer) or be interrupted (EINTR). The
-            // old discarded result silently truncated input. Loop until flushed.
             let mut off = 0;
             while off < data.len() {
                 let n = unsafe { libc::write(mw, data[off..].as_ptr() as _, data.len() - off) };
@@ -5816,9 +5826,9 @@ async fn handle_terminal_ws(socket: WebSocket) {
                 } else if n < 0
                     && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR)
                 {
-                    continue; // interrupted before writing — retry
+                    continue;
                 } else {
-                    break; // real error (e.g. EIO on PTY close) or 0 — stop
+                    break;
                 }
             }
         }
@@ -5838,22 +5848,27 @@ async fn handle_terminal_ws(socket: WebSocket) {
     });
 
     let mut ws_read = tokio::spawn(async move {
+        let _owned_resize = &mw_resize_fd;
         while let Some(Ok(msg)) = stream.next().await {
             match msg {
                 Message::Text(text) => {
                     if text.starts_with('{') {
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
                             if val["type"].as_str() == Some("resize") {
-                                let cols = val["cols"].as_u64().unwrap_or(80) as libc::c_ushort;
-                                let rows = val["rows"].as_u64().unwrap_or(24) as libc::c_ushort;
-                                unsafe {
-                                    let ws = libc::winsize {
-                                        ws_col: cols,
-                                        ws_row: rows,
-                                        ws_xpixel: 0,
-                                        ws_ypixel: 0,
-                                    };
-                                    libc::ioctl(mw_resize, libc::TIOCSWINSZ as _, &ws);
+                                if let Some(ref fd) = mw_resize_fd {
+                                    let cols = val["cols"].as_u64().unwrap_or(80).clamp(10, 400)
+                                        as libc::c_ushort;
+                                    let rows = val["rows"].as_u64().unwrap_or(24).clamp(4, 200)
+                                        as libc::c_ushort;
+                                    unsafe {
+                                        let ws = libc::winsize {
+                                            ws_col: cols,
+                                            ws_row: rows,
+                                            ws_xpixel: 0,
+                                            ws_ypixel: 0,
+                                        };
+                                        libc::ioctl(fd.as_raw_fd(), libc::TIOCSWINSZ as _, &ws);
+                                    }
                                 }
                                 continue;
                             }
@@ -5867,9 +5882,6 @@ async fn handle_terminal_ws(socket: WebSocket) {
                 Message::Close(_) => break,
                 _ => {}
             }
-        }
-        unsafe {
-            libc::close(mw_resize);
         }
         drop(to_pty_tx);
     });
@@ -10846,5 +10858,429 @@ mod u3_notes_and_sketch_tests {
         let bytes = decode_base64_standard("aGVsbG8gd29ybGQ=").expect("valid b64");
         assert_eq!(bytes, b"hello world");
         assert!(decode_base64_standard("bad!chars").is_none());
+    }
+}
+
+// ── Pure-Rust Node Telemetry (`GET /api/telemetry`, `UB-07`, `UB-19`) & Colony Hub (`U5`) ──
+
+fn parse_proc_loadavg_pct(raw: &str, nproc: usize) -> f32 {
+    let load_1m: f32 = raw
+        .split_whitespace()
+        .next()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.0);
+    let cores = (nproc.max(1)) as f32;
+    (load_1m / cores * 100.0).clamp(0.0, 100.0)
+}
+
+fn parse_proc_meminfo_pct(raw: &str) -> (f32, u64, u64) {
+    let mut total_kb: u64 = 0;
+    let mut avail_kb: u64 = 0;
+    let mut free_kb: u64 = 0;
+    for line in raw.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else { continue };
+        let Some(val) = parts.next().and_then(|v| v.parse::<u64>().ok()) else {
+            continue;
+        };
+        match key {
+            "MemTotal:" => total_kb = val,
+            "MemAvailable:" => avail_kb = val,
+            "MemFree:" => free_kb = val,
+            _ => {}
+        }
+    }
+    if total_kb == 0 {
+        return (0.0, 0, 0);
+    }
+    let effective_avail = if avail_kb > 0 { avail_kb } else { free_kb };
+    let used_kb = total_kb.saturating_sub(effective_avail);
+    let pct = (used_kb as f64 / total_kb as f64 * 100.0).clamp(0.0, 100.0) as f32;
+    (pct, used_kb * 1024, total_kb * 1024)
+}
+
+fn read_sysfs_cpu_temp_c() -> Option<f32> {
+    for zone in 0..8 {
+        let p = format!("/sys/class/thermal/thermal_zone{zone}/temp");
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if let Ok(raw) = s.trim().parse::<f32>() {
+                let c = if raw > 250.0 { raw / 1000.0 } else { raw };
+                if (1.0..135.0).contains(&c) {
+                    return Some((c * 10.0).round() / 10.0);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn summarize_cerebro_stats_json(v: &serde_json::Value) -> serde_json::Value {
+    let total_memories = v["total_memories"].as_i64().unwrap_or(0);
+    let total_links = v["total_links"].as_i64().unwrap_or(0);
+
+    let jepa = &v["jepa"];
+    let jepa_enabled = jepa["enabled"].as_bool().unwrap_or(true);
+    let jepa_gamma = jepa["maturity_gamma"].as_f64().unwrap_or(0.0);
+    let jepa_surprise_z = jepa["last_surprise_z"].as_f64();
+    let first_model = jepa["models"].as_array().and_then(|a| a.first());
+    let jepa_steps: i64 = jepa["models"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .map(|m| m["step_count"].as_i64().unwrap_or(0))
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    let embed_model = first_model
+        .and_then(|m| m["embed_model_id"].as_str())
+        .unwrap_or("");
+
+    let l5 = &v["l5"];
+    let l5_enabled = l5["enabled"].as_bool().unwrap_or(true);
+    let l5_nascent = l5["nascent_spines"].as_i64().unwrap_or(0);
+    let l5_mature = l5["mature_rem_spines"].as_i64().unwrap_or(0);
+    let l5_btsp = l5["btsp_memories"].as_i64().unwrap_or(0);
+    let l5_rpe = l5["rpe_alerts"].as_i64().unwrap_or(0);
+
+    let topo = &v["topology"];
+    let topo_enabled = topo["enabled"].as_bool().unwrap_or(false);
+    let topo_edges = topo["structural_edges"].as_i64().unwrap_or(0);
+    let topo_max_dim = topo["max_dim"].as_i64().unwrap_or(0);
+    let topo_cavities = topo["unconed_cavities"].as_i64().unwrap_or(0);
+    let topo_4simplices = topo["simplex_counts"]
+        .as_array()
+        .and_then(|a| a.get(4))
+        .and_then(|n| n.as_i64())
+        .unwrap_or(0);
+
+    serde_json::json!({
+        "online": true,
+        "total_memories": total_memories,
+        "total_links": total_links,
+        "embed_model": embed_model,
+        "jepa": {
+            "enabled": jepa_enabled,
+            "step_count": jepa_steps,
+            "maturity_gamma": jepa_gamma,
+            "last_surprise_z": jepa_surprise_z,
+        },
+        "l5": {
+            "enabled": l5_enabled,
+            "btsp_memories": l5_btsp,
+            "nascent_spines": l5_nascent,
+            "mature_rem_spines": l5_mature,
+            "rpe_alerts": l5_rpe,
+        },
+        "topology": {
+            "enabled": topo_enabled,
+            "structural_edges": topo_edges,
+            "max_dim": topo_max_dim,
+            "four_simplices": topo_4simplices,
+            "unconed_cavities": topo_cavities,
+        }
+    })
+}
+
+async fn fetch_cached_cerebro_telemetry(agentd_token: &str) -> serde_json::Value {
+    static CACHE: std::sync::OnceLock<
+        tokio::sync::Mutex<Option<(std::time::Instant, serde_json::Value)>>,
+    > = std::sync::OnceLock::new();
+    let cell = CACHE.get_or_init(|| tokio::sync::Mutex::new(None));
+    {
+        let guard = cell.lock().await;
+        if let Some((ts, ref val)) = *guard {
+            if ts.elapsed() < std::time::Duration::from_secs(8) {
+                return val.clone();
+            }
+        }
+    }
+
+    let (url, token) = cerebro_reach_from(
+        std::env::var("CEREBRO_WEB_URL").ok(),
+        std::env::var("CEREBRO_API_TOKEN").ok(),
+        agentd_token,
+    );
+    let fetched = async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(600))
+            .build()
+            .ok()?;
+        let mut req = client.get(format!("{url}/stats"));
+        if !token.is_empty() {
+            req = req.bearer_auth(&token);
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let doc = resp.json::<serde_json::Value>().await.ok()?;
+        Some(summarize_cerebro_stats_json(&doc))
+    }
+    .await
+    .unwrap_or_else(|| serde_json::json!({ "online": false }));
+
+    let mut guard = cell.lock().await;
+    *guard = Some((std::time::Instant::now(), fetched.clone()));
+    fetched
+}
+
+/// GET /api/telemetry (`user_gated`, `UB-07`, `UB-19`) — pure-Rust system, Vast.ai,
+/// and CerebroCortex-RS telemetry without forking a single shell subprocess.
+async fn telemetry_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let nproc = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
+    let cpu_pct = std::fs::read_to_string("/proc/loadavg")
+        .map(|s| parse_proc_loadavg_pct(&s, nproc))
+        .unwrap_or(0.0);
+    let (ram_pct, ram_used_bytes, ram_total_bytes) = std::fs::read_to_string("/proc/meminfo")
+        .map(|s| parse_proc_meminfo_pct(&s))
+        .unwrap_or((0.0, 0, 0));
+    let ws_path = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+    let (disk_pct, disk_free_bytes, disk_total_bytes) =
+        match statvfs_bytes(&ws_path).or_else(|| statvfs_bytes(std::path::Path::new("/"))) {
+            Some((free, total)) if total > 0 => {
+                let used = total.saturating_sub(free);
+                let pct = (used as f64 / total as f64 * 100.0).clamp(0.0, 100.0) as f32;
+                (pct, free, total)
+            }
+            _ => (0.0, 0, 0),
+        };
+    let cpu_temp_c = read_sysfs_cpu_temp_c();
+    let uptime_s: u64 = std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+        .map(|f| f.max(0.0) as u64)
+        .unwrap_or(0);
+
+    let backend = state.backend.read().await.clone();
+    let model = state.model.read().await.clone();
+
+    let vs = &state.vast_state;
+    let vast_inst = vs.instance.read().await.clone();
+    let vast_phase = vs.phase.read().await.clone();
+    let vast_status = match &vast_phase {
+        VastPhase::Idle => "idle",
+        VastPhase::Launching { .. } => "launching",
+        VastPhase::Ready => "ready",
+        VastPhase::Destroying => "destroying",
+    };
+    let vast_json = serde_json::json!({
+        "status": vast_status,
+        "launch_phase": match &vast_phase {
+            VastPhase::Launching { phase } => phase.as_str(),
+            _ => "",
+        },
+        "instance_id": vast_inst.as_ref().map(|i| i.id.as_str()).unwrap_or(""),
+        "recipe": vast_inst.as_ref().map(|i| i.recipe.as_str()).unwrap_or(""),
+        "cost_per_hr": vast_inst.as_ref().map(|i| i.cost_per_hr).unwrap_or(0.0),
+        "local_port": vast_inst.as_ref().map(|i| i.local_port).unwrap_or(0),
+    });
+
+    let cerebro = fetch_cached_cerebro_telemetry(state.api_token.as_str()).await;
+
+    Json(serde_json::json!({
+        "ok": true,
+        "cpu_pct": cpu_pct,
+        "ram_pct": ram_pct,
+        "ram_used_bytes": ram_used_bytes,
+        "ram_total_bytes": ram_total_bytes,
+        "disk_pct": disk_pct,
+        "disk_free_bytes": disk_free_bytes,
+        "disk_total_bytes": disk_total_bytes,
+        "cpu_temp_c": cpu_temp_c,
+        "nproc": nproc,
+        "uptime_s": uptime_s,
+        "backend": backend,
+        "model": model,
+        "vast": vast_json,
+        "cerebro": cerebro,
+    }))
+}
+
+async fn probe_loopback_port(port: u16) -> bool {
+    tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    .map(|r| r.is_ok())
+    .unwrap_or(false)
+}
+
+/// GET /api/colony/surfaces (`user_gated`, `U5`, `CHARTER.md` `D17`) — parallel 250ms
+/// loopback probes across all registered local Colony web & API observatories.
+async fn colony_surfaces_handler() -> impl IntoResponse {
+    const REGISTRY: &[(&str, &str, &str, u16, &str, &str)] = &[
+        (
+            "lucida",
+            "🧠",
+            "Lucida · CerebroCortex",
+            8765,
+            "/",
+            "3D cognitive memory graph, Micro-JEPA, Layer-5 & Topology observatory",
+        ),
+        (
+            "imaginarium",
+            "🖼",
+            "Imaginarium Studio",
+            8791,
+            "/",
+            "Multi-provider media studio, Audio Forge Mk2 & 60fps WGSL Visual Forge",
+        ),
+        (
+            "screening",
+            "🎬",
+            "Screening Room LAN",
+            8792,
+            "/#/reviews",
+            "Co-Op v2 LAN A/B candidate review & live VJ stage",
+        ),
+        (
+            "prefrontal",
+            "🗂",
+            "Prefrontal Garden",
+            7320,
+            "/",
+            "Project garden index, health dashboard & cross-repo search",
+        ),
+        (
+            "hadron",
+            "⚛",
+            "Hadron 3D Synchrotron",
+            7520,
+            "/",
+            "Autonomous cybernetic particle collider & Matter × Antimatter 3D visualizer",
+        ),
+        (
+            "astro",
+            "🔭",
+            "ApexAstro Discovery HUD",
+            7420,
+            "/",
+            "Fink/ZTF cutouts, TESS lightcurves, Nordic aurora & NASA DSN telemetry",
+        ),
+        (
+            "sensorhead",
+            "👁",
+            "SensorHead Telemetry",
+            8080,
+            "/",
+            "External BME688 air-quality & MLX90640 32×24 thermal camera service",
+        ),
+        (
+            "neuralsymphony",
+            "🎼",
+            "NeuralSymphony",
+            7664,
+            "/",
+            "Live cognitive memory-graph sonification & ambient audio engine",
+        ),
+        (
+            "apexrouter",
+            "⚡",
+            "ApexRouter Gateway",
+            8888,
+            "/v1/models",
+            "Local OpenAI-compatible multi-model router & inference gateway",
+        ),
+    ];
+
+    let probes = REGISTRY
+        .iter()
+        .map(|&(_, _, _, port, _, _)| probe_loopback_port(port));
+    let states = futures_util::future::join_all(probes).await;
+
+    let surfaces: Vec<serde_json::Value> = REGISTRY
+        .iter()
+        .zip(states)
+        .map(|(&(id, glyph, name, port, path, desc), online)| {
+            serde_json::json!({
+                "id": id,
+                "glyph": glyph,
+                "name": name,
+                "port": port,
+                "path": path,
+                "online": online,
+                "description": desc,
+            })
+        })
+        .collect();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "surfaces": surfaces,
+    }))
+}
+
+#[cfg(test)]
+mod u5_telemetry_pty_tests {
+    use super::*;
+
+    #[test]
+    fn build_pty_env_never_leaks_daemon_secrets_ub13() {
+        let env = build_pty_env(Some("/home/andre".into()), Some("andre".into()));
+        let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"TERM"));
+        assert!(keys.contains(&"COLORTERM"));
+        assert!(keys.contains(&"PATH"));
+        assert!(!keys.contains(&"AGENTD_TOKEN"));
+        assert!(!keys.contains(&"GEMINI_API_KEY"));
+        assert!(!keys.contains(&"ANTHROPIC_API_KEY"));
+        assert!(!keys.contains(&"IMAGINARIUM_TOKEN"));
+        assert!(!keys.contains(&"CEREBRO_API_TOKEN"));
+    }
+
+    #[test]
+    fn parse_proc_loadavg_and_meminfo_compute_accurate_percentages_ub07() {
+        assert!((parse_proc_loadavg_pct("3.00 1.50 0.80 2/412 9999\n", 12) - 25.0).abs() < 0.01);
+        assert_eq!(parse_proc_loadavg_pct("99.0 1.0 1.0 1/1 1", 4), 100.0);
+
+        let mem = "\
+MemTotal:       16000000 kB
+MemFree:         2000000 kB
+MemAvailable:    4000000 kB
+Buffers:          500000 kB
+";
+        let (pct, used_b, total_b) = parse_proc_meminfo_pct(mem);
+        assert!((pct - 75.0).abs() < 0.01);
+        assert_eq!(used_b, 12_000_000 * 1024);
+        assert_eq!(total_b, 16_000_000 * 1024);
+    }
+
+    #[test]
+    fn summarize_cerebro_stats_extracts_jepa_l5_and_topology_vitals() {
+        let raw = serde_json::json!({
+            "total_memories": 512,
+            "total_links": 1420,
+            "jepa": {
+                "enabled": true,
+                "maturity_gamma": 0.642,
+                "last_surprise_z": 1.85,
+                "models": [{ "embed_model_id": "BAAI/bge-small-en-v1.5", "step_count": 290 }]
+            },
+            "l5": {
+                "enabled": true,
+                "btsp_memories": 9,
+                "nascent_spines": 31,
+                "mature_rem_spines": 14,
+                "rpe_alerts": 2
+            },
+            "topology": {
+                "enabled": true,
+                "structural_edges": 680,
+                "max_dim": 4,
+                "simplex_counts": [512, 680, 120, 28, 5],
+                "unconed_cavities": 3
+            }
+        });
+        let s = summarize_cerebro_stats_json(&raw);
+        assert_eq!(s["online"], true);
+        assert_eq!(s["total_memories"], 512);
+        assert_eq!(s["jepa"]["step_count"], 290);
+        assert_eq!(s["l5"]["btsp_memories"], 9);
+        assert_eq!(s["topology"]["four_simplices"], 5);
+        assert_eq!(s["topology"]["unconed_cavities"], 3);
     }
 }

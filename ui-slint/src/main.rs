@@ -21,6 +21,7 @@ mod shell;
 mod tests;
 mod ui_thread;
 mod voice;
+mod vt_grid;
 mod ws;
 
 pub(crate) use crate::apps::*;
@@ -35,6 +36,7 @@ pub(crate) use crate::settings::*;
 pub(crate) use crate::shell::*;
 pub(crate) use crate::ui_thread::*;
 pub(crate) use crate::voice::*;
+pub(crate) use crate::vt_grid::*;
 pub(crate) use crate::ws::*;
 
 use std::rc::Rc;
@@ -220,7 +222,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     WINDOWS.with(|w| *w.borrow_mut(ut) = Some(windows.clone()));
     seed_windows_when_area_live(ui.as_weak(), windows.clone(), 0);
 
-    let term_url = wire_terminal(&ui);
+    let term_url = wire_terminal(&ui, rt.handle());
     wire_window_manager(&ui, &windows, rt.handle(), term_url);
 
     let state = Arc::new(Mutex::new(AppState::default()));
@@ -325,6 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = uw_cb.upgrade() {
                     ui.set_web_cerebro_url(url.into());
+                    ui.global::<ColonyBridge>().invoke_refresh_surfaces();
                 }
             })
             .ok();
@@ -474,6 +477,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 slint::RenderingState::RenderingTeardown => {
                     media_player_kill_all();
                     imagine_player_kill();
+                    kill_terminal_ws();
                     if let Some(mut f) = face_gl.take() {
                         f.destroy();
                     }
@@ -531,6 +535,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let run_res = ui.run();
     media_player_kill_all();
     imagine_player_kill();
+    kill_terminal_ws();
     if let Err(e) = run_res {
         eprintln!("[ui-slint] FATAL: Slint event loop exited with error: {e:?}");
         return Err(e.into());
