@@ -115,6 +115,7 @@ thread_local! {
         UiCell::new(HashMap::new());
     pub(crate) static LAST_CAPTION_TAP: UiScalar<Option<(i32, u128, f32, f32)>> =
         const { UiScalar::new(None) };
+    pub(crate) static LAST_FACE_TAP_MS: UiScalar<Option<u128>> = const { UiScalar::new(None) };
 }
 
 static CAPTION_TAP_EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -513,16 +514,27 @@ pub(crate) fn face_window_topmost() -> bool {
     })
 }
 
-/// Gate raw `AfterRendering` GL face drawing strictly on Desktop mode, topmost
-/// non-minimised Face window, and no modal overlays (`H-22`).
+/// Gate raw `AfterRendering` GL face drawing strictly on no modal overlays
+/// (`!power_modal_open && !first_boot`, `UB-15`), and either chromeless kiosk
+/// screensaver mode OR topmost non-minimised Face window (Desktop) / active Focus Face.
 pub(crate) fn face_gl_should_draw(ui: &AppWindow) -> bool {
-    ui.get_shell_mode() == ShellMode::Desktop
-        && !ui.get_start_menu_open()
-        && !ui.get_notif_center_open()
-        && !ui.get_image_picker_open()
-        && !ui.get_identity_wizard_open()
-        && !ui.get_persona_picker_open()
-        && face_window_topmost()
+    if ui.get_start_menu_open()
+        || ui.get_notif_center_open()
+        || ui.get_image_picker_open()
+        || ui.get_identity_wizard_open()
+        || ui.get_persona_picker_open()
+        || ui.get_power_modal_open()
+        || ui.get_first_boot()
+    {
+        return false;
+    }
+    if ui.global::<FaceGl>().get_screensaver() {
+        return true;
+    }
+    match ui.get_shell_mode() {
+        ShellMode::Desktop => face_window_topmost(),
+        ShellMode::Focus => ui.get_current_view() == kind_ordinal(AppKind::Face),
+    }
 }
 
 /// Move a window to the top of the z-order (end of the model) and mark it focused.
@@ -603,10 +615,13 @@ pub(crate) fn wm_launch(ui: &AppWindow, model: &Rc<slint::VecModel<WindowDesc>>,
 /// Apply an agent `ui_open` / `ui_close` / `ui_focus` verb (adaptive UI, Loop 6
 /// — docs/adaptive-ui.md). Slint thread only. Unknown or inapplicable targets
 /// are ignored, not errors — the UI is the last validator; the agent discovers
-/// True when the `Face` window is actually visible on screen (`UB-06b`).
+/// True when the `Face` view (windowed, Focus, or chromeless screensaver) is visible (`UB-06b`, `UB-15`).
 pub(crate) fn face_is_visible(ui: &AppWindow) -> bool {
-    if ui.get_shell_mode() != ShellMode::Desktop {
-        return false;
+    if ui.global::<FaceGl>().get_screensaver() {
+        return true;
+    }
+    if ui.get_shell_mode() == ShellMode::Focus {
+        return ui.get_current_view() == kind_ordinal(AppKind::Face);
     }
     let ut = UiThread::current();
     WINDOWS.with(|cell| {
@@ -618,6 +633,16 @@ pub(crate) fn face_is_visible(ui: &AppWindow) -> bool {
             .filter_map(|i| model.row_data(i))
             .any(|w| w.kind == AppKind::Face && !w.minimized)
     })
+}
+
+fn stop_app_media_on_close(ui: &AppWindow, kind: AppKind) {
+    match kind {
+        AppKind::Sonus => ui.invoke_stop_sonus(),
+        AppKind::AudioEditor => media_player_stop_surface(ui, MediaSurface::AudioEditor),
+        AppKind::Explorer => media_player_stop_surface(ui, MediaSurface::Explorer),
+        AppKind::Imagine => imagine_player_reset(ui, "idle"),
+        _ => {}
+    }
 }
 
 pub(crate) fn wire_window_manager(
@@ -636,6 +661,22 @@ pub(crate) fn wire_window_manager(
         });
     }
     {
+        let uw = ui.as_weak();
+        ui.global::<FaceGl>().on_toggle_screensaver(move || {
+            let Some(ui) = uw.upgrade() else { return };
+            let ut = UiThread::current();
+            let now = monotonic_ms();
+            let prev = LAST_FACE_TAP_MS.with(|t| t.get(ut));
+            if prev.is_some_and(|p| now.saturating_sub(p) <= DOUBLE_CLICK_MAX_MS) {
+                LAST_FACE_TAP_MS.with(|t| t.set(ut, None));
+                let cur = ui.global::<FaceGl>().get_screensaver();
+                ui.global::<FaceGl>().set_screensaver(!cur);
+            } else {
+                LAST_FACE_TAP_MS.with(|t| t.set(ut, Some(now)));
+            }
+        });
+    }
+    {
         let w = windows.clone();
         let uw = ui.as_weak();
         let rt_h_term = rt.clone();
@@ -643,6 +684,12 @@ pub(crate) fn wire_window_manager(
         ui.on_launch_app(move |ord| {
             if let Some(ui) = uw.upgrade() {
                 let kind = kind_from_ordinal(ord);
+                if ui.get_shell_mode() == ShellMode::Focus {
+                    let prev = ui.global::<ShellBridge>().get_focus_kind();
+                    if prev != kind {
+                        stop_app_media_on_close(&ui, prev);
+                    }
+                }
                 // Keep Focus-mode state in sync so 7" Focus kiosks can open all 22+ apps (`U1`).
                 ui.set_current_view(kind_ordinal(kind));
                 ui.global::<ShellBridge>().set_focus_kind(kind);
@@ -715,6 +762,7 @@ pub(crate) fn wire_window_manager(
                                 m.set(UiThread::current(), m.get(UiThread::current()) | bit)
                             });
                         }
+                        stop_app_media_on_close(&ui, d.kind);
                         PRE_SNAP_GEOM.with(|g| g.borrow_mut(UiThread::current()).remove(&id));
                         // Phase B: the row is about to vanish — capture its
                         // final shape so the next open wears it.

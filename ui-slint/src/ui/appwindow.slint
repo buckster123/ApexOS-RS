@@ -1,7 +1,8 @@
 import { Palette, Theme } from "palette.slint";
 import { Personas } from "personas.slint";
 import { Win98 } from "components/win98.slint";
-import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ImageItem, ExplorerEntry, UsbCandidate, FaceGl, UserDef, AgentDef, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, BoardCard, MandalaRow } from "types.slint";
+import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, MediaBridge, ExplorerBridge, NotesBridge, SketchBridge, CalcBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ImageItem, ExplorerEntry, UsbCandidate, FaceGl, UserDef, AgentDef, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, BoardCard, MandalaRow } from "types.slint";
+import { FaceView } from "components/face_view.slint";
 import { PersonaPicker, FirstBootWizard } from "components/persona_picker.slint";
 import { IdentityWizard } from "components/identity_wizard.slint";
 import { ImagePicker } from "components/image_picker.slint";
@@ -12,7 +13,7 @@ import { StartMenu, Win98StartMenu } from "components/start_menu.slint";
 import { NotifCenter } from "components/notif_center.slint";
 import { AppWindowFrame } from "components/app_window_frame.slint";
 
-export { Palette, Theme, Personas, MessageItem, SysStats, SessionItem, ModelItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, Notifications, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, FaceGl, ReaderBlock, ReaderLink, BoardCard, MandalaRow }
+export { Palette, Theme, Personas, MessageItem, SysStats, SessionItem, ModelItem, Usage, ToastItem, ToastKind, ShellMode, AppKind, WindowDesc, WmState, ShellBridge, AppCatalogItem, Notifications, AgentBridge, SessionsBridge, SettingsBridge, ReflexItem, MediaBridge, ExplorerBridge, NotesBridge, SketchBridge, CalcBridge, CouncilAgent, Persona, PersonaDef, ChromeKind, Clock, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, FaceGl, ReaderBlock, ReaderLink, BoardCard, MandalaRow }
 
 export component AppWindow inherits Window {
     title: "ApexOS";
@@ -339,6 +340,7 @@ export component AppWindow inherits Window {
 
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
+                if (FaceGl.screensaver)       { FaceGl.screensaver = false;       return EventResult.accept; }
                 if (root.image-picker-open)   { root.image-picker-open = false;   return EventResult.accept; }
                 if (root.persona-picker-open) { root.persona-picker-open = false; return EventResult.accept; }
                 if (root.start-menu-open)     { root.start-menu-open = false;     return EventResult.accept; }
@@ -1424,6 +1426,21 @@ export component AppWindow inherits Window {
             root.staged-image-path = path;
             root.staged-image-name = name;
             root.image-picker-open = false;
+        }
+    }
+
+    // ── Chromeless kiosk APEX Face screensaver (`U3`, `UB-15`) ────────
+    if FaceGl.screensaver && !root.power-modal-open && !root.first-boot && !root.identity-wizard-open: Rectangle {
+        x: 0px; y: 0px; width: parent.width; height: parent.height;
+        background: Palette.bg;
+        FaceView {
+            width: 100%;
+            height: 100%;
+            state: root.face-state;
+            tick: root.face-tick;
+            gaze: root.face-gaze;
+            intensity: root.face-intensity;
+            screensaver-mode: true;
         }
     }
 

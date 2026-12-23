@@ -18,6 +18,60 @@ pub(crate) fn approval_nonces() -> &'static Mutex<HashMap<String, u64>> {
 /// live `set_persona` frames (`G5` tier-2).
 pub(crate) static WS_TX: OnceLock<mpsc::UnboundedSender<String>> = OnceLock::new();
 
+/// Active workspace agent scope (`UB-16`, `U3`): follows `session_init.agent_id`
+/// unless pinned via `ExplorerBridge.select_workspace_agent`, stamping `x-apex-agent`
+/// across Explorer, Notes, Sketchpad, Audio Editor, and workspace image pickers.
+static WORKSPACE_AGENT: OnceLock<Mutex<(String, bool)>> = OnceLock::new();
+
+fn workspace_agent_cell() -> &'static Mutex<(String, bool)> {
+    WORKSPACE_AGENT.get_or_init(|| Mutex::new(("APEX".to_string(), false)))
+}
+
+pub(crate) fn active_workspace_agent() -> String {
+    workspace_agent_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .clone()
+}
+
+/// Update the active workspace agent from `session_init` unless manually pinned in Explorer.
+pub(crate) fn sync_session_workspace_agent(agent_id: &str) -> String {
+    let clean = agent_id.trim();
+    let mut guard = workspace_agent_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !clean.is_empty() && !guard.1 {
+        guard.0 = clean.to_string();
+    }
+    guard.0.clone()
+}
+
+/// Explicitly select a workspace agent scope from `ExplorerView` (`"APEX"` unpins to session/root).
+pub(crate) fn select_workspace_agent_override(agent_id: &str) -> String {
+    let clean = agent_id.trim();
+    let mut guard = workspace_agent_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if clean.is_empty() {
+        guard.1 = false;
+    } else {
+        guard.0 = clean.to_string();
+        guard.1 = !clean.eq_ignore_ascii_case("APEX");
+    }
+    guard.0.clone()
+}
+
+/// Attach `x-apex-agent` header to a workspace/notes/audio/sketch `RequestBuilder` (`UB-16`).
+pub(crate) fn with_ws_agent(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    let ag = active_workspace_agent();
+    if ag.is_empty() {
+        req
+    } else {
+        req.header("x-apex-agent", ag)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct AppState {
     pub(crate) session_id: Option<u64>,

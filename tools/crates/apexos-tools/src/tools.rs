@@ -1670,21 +1670,30 @@ fn write_file(args: &Value) -> Value {
 // dir the gateway's /api/notes routes (and the Notes UI app) read and write.
 // notes_append lets APEX leave the user a note without knowing the path.
 
-/// Reduce an arbitrary name to a safe `.md` filename: strip path components
-/// (defeats `../`), force a `.md` extension. None if nothing usable remains.
+/// Reduce an arbitrary name to a safe note filename inside `<workspace>/notes`:
+/// strips path components (defeats `../`), preserves `.md`, `.markdown`, and `.txt`
+/// extensions (`UB-12`), and defaults extensionless stems to `.md`.
 fn sanitize_note_name(name: &str) -> Option<String> {
-    let stem = Path::new(name.trim())
+    let raw = Path::new(name.trim())
         .file_name()
         .and_then(|s| s.to_str())?
         .trim();
-    if stem.is_empty() || stem == "." || stem == ".." {
+    if raw.is_empty() || raw == "." || raw == ".." || raw.contains('\0') {
         return None;
     }
-    let stem = stem.strip_suffix(".md").unwrap_or(stem);
-    if stem.is_empty() {
+    if let Some((stem, ext)) = raw.rsplit_once('.') {
+        if matches!(ext.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt") {
+            let clean_stem = stem.trim();
+            if clean_stem.is_empty() || clean_stem == "." || clean_stem == ".." {
+                return None;
+            }
+            return Some(format!("{clean_stem}.{ext}"));
+        }
+    }
+    if raw.starts_with('.') && raw.len() <= 1 {
         return None;
     }
-    Some(format!("{stem}.md"))
+    Some(format!("{raw}.md"))
 }
 
 fn notes_list() -> Value {
@@ -1698,8 +1707,9 @@ fn notes_list() -> Value {
                 let ext = Path::new(&entry.name)
                     .extension()
                     .and_then(|e| e.to_str())
-                    .unwrap_or("");
-                if matches!(ext, "md" | "markdown" | "txt") {
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if matches!(ext.as_str(), "md" | "markdown" | "txt") {
                     names.push(entry.name);
                 }
             }
@@ -4255,6 +4265,18 @@ mod tests {
         assert_eq!(sanitize_note_name("   "), None);
         assert_eq!(sanitize_note_name(".."), None);
         assert_eq!(sanitize_note_name(".md"), None);
+        assert_eq!(sanitize_note_name(".txt"), None);
+        assert_eq!(sanitize_note_name(".markdown"), None);
+        // UB-12: preserve `.txt` and `.markdown` extensions without doubling `.md`.
+        assert_eq!(sanitize_note_name("todo.txt").as_deref(), Some("todo.txt"));
+        assert_eq!(
+            sanitize_note_name("journal.markdown").as_deref(),
+            Some("journal.markdown")
+        );
+        assert_eq!(
+            sanitize_note_name("/abs/README.TXT").as_deref(),
+            Some("README.TXT")
+        );
     }
 
     #[test]

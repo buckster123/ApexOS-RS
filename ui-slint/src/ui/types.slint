@@ -220,6 +220,9 @@ export global FaceGl {
     in-out property <float>  head-pitch;   // chin lift (+proud) / drop (−sad)
     in-out property <float>  tear;         // 1 = a sliding teardrop (sad)
     in-out property <float>  cheek;        // cheek-raise / lower-lid squint (Duchenne, focus)
+    // ── Kiosk chromeless fullscreen screensaver (`U3`, `UB-15`) ─────────
+    in-out property <bool>   screensaver: false;
+    callback toggle-screensaver();
 }
 
 // ── Clock global (glowup G6.1) ──────────────────────────────────────────
@@ -381,6 +384,7 @@ export struct ExplorerEntry {
     path:       string,
     abs:        string,
     glyph:      string,   // icon (Rust maps dir/ext → emoji)
+    pill:       string,   // USB free-space / Tier-4 Courier badge (`U3`)
 }
 
 // One USB stick the "Use this drive" picker can adopt (GET /api/media/candidates).
@@ -475,4 +479,77 @@ export struct MessageItem {
     is-error: bool,           // turn error bubble (offers Retry)
     has-image: bool,          // inline image thumbnail (`ContentBlock::Image`)
     inline-image: image,
+}
+
+// Shared client-side media player transport (`U3`, `UB-04`) for Sonus, Audio Editor & Explorer.
+export global MediaBridge {
+    in-out property <string> active-surface: "";   // "sonus" | "audio-editor" | "explorer" | ""
+    in-out property <string> state: "idle";        // "idle" | "loading" | "playing" | "paused" | "ended" | "error"
+    in-out property <float>  progress: 0.0;        // 0.0..1.0
+    in-out property <string> time-label: "0:00 / 0:00";
+    in-out property <bool>   sonus-auto-advance: true;
+    in-out property <image>  video-frame;
+    in-out property <bool>   has-video: false;
+
+    callback toggle-sonus-pause();
+    callback seek-sonus(float);
+    callback step-sonus(int);                      // -1 prev, +1 next
+    callback toggle-sonus-auto();
+    callback play-editor(string);                  // workspace-relative path
+    callback toggle-editor-pause();
+    callback stop-editor();
+    callback seek-editor(float);
+    callback toggle-explorer-media();
+    callback stop-explorer-media();
+    callback seek-explorer-media(float);
+}
+
+// Explorer workspace switcher, USB permission, host import/export & cross-app handoff (`U3`, `UB-16`).
+export global ExplorerBridge {
+    in-out property <bool>     usb-allowed: true;
+    in-out property <string>   active-agent: "APEX";
+    in-out property <[string]> available-agents;
+    in-out property <bool>     is-desktop-host: false;
+
+    callback select-workspace-agent(string);
+    callback open-in-app(string, string);          // app slug, workspace-relative path
+    callback import-host-file(string);             // host path (~/... or /...)
+    callback export-to-downloads(string);          // workspace-relative path
+}
+
+// Notes dirty-edit guard, delete/rename & rendered Markdown preview (`U3`, `UB-12`).
+export global NotesBridge {
+    in-out property <bool>          dirty: false;
+    in-out property <bool>          preview-mode: false;
+    in-out property <[ReaderBlock]> preview-blocks;
+    in-out property <string>        pending-switch: "";
+    in-out property <string>        pending-label: "";
+
+    callback mark-dirty();
+    callback toggle-preview();
+    callback delete-note(string);
+    callback rename-note(string, string);          // old_name, new_name
+    callback confirm-discard();
+    callback confirm-save-and-switch();
+    callback cancel-switch();
+}
+
+// Sketchpad undo, background workspace image & normalized-coordinate bridge (`U3`, `UB-14`).
+export global SketchBridge {
+    in-out property <bool>        has-bg-image: false;
+    in-out property <image>       bg-image;
+    in-out property <string>      bg-image-name: "";
+    in-out property <bool>        can-undo: false;
+    in-out property <[ImageItem]> bg-candidates;
+
+    callback undo();
+    callback refresh-bg-candidates();
+    callback load-bg-image(string, string);        // workspace path, display name
+    callback clear-bg-image();
+}
+
+// Calculator expression tape & clipboard copy bridge (`U3`).
+export global CalcBridge {
+    in-out property <string> expression: "";
+    callback copy-display();
 }

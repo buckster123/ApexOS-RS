@@ -1361,3 +1361,107 @@ mod u2_chat_sessions_settings_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod u3_media_player_and_utilities_tests {
+    use crate::*;
+    use serde_json::json;
+
+    #[test]
+    fn ffprobe_media_parser_handles_audio_only_cover_art_and_video_ub04() {
+        // Audio-only WAV/MP3 with attached MJPEG album cover art must NOT be misclassified as video!
+        let audio_with_cover = json!({
+            "format": { "duration": "188.42" },
+            "streams": [
+                { "codec_type": "audio", "sample_rate": "44100" },
+                { "codec_type": "video", "width": 600, "height": 600, "disposition": { "attached_pic": 1 } }
+            ]
+        });
+        let p_audio = parse_ffprobe_media(&audio_with_cover);
+        assert!((p_audio.duration_s - 188.42).abs() < 0.01);
+        assert_eq!(p_audio.video_dims, None);
+        assert!(p_audio.has_audio);
+
+        // Real MP4 video+audio stream.
+        let muxed = json!({
+            "format": { "duration": "12.5" },
+            "streams": [
+                { "codec_type": "video", "width": 1280, "height": 720, "disposition": { "attached_pic": 0 } },
+                { "codec_type": "audio" }
+            ]
+        });
+        let p_vid = parse_ffprobe_media(&muxed);
+        assert_eq!(p_vid.video_dims, Some((1280, 720)));
+        assert!(p_vid.has_audio);
+        assert_eq!(format_media_clock(p_audio.duration_s), "3:08");
+        assert!((clamp_seek_offset(0.5, 100.0) - 50.0).abs() < 0.01);
+        assert_eq!(clamp_seek_offset(f32::NAN, 100.0), 0.0);
+    }
+
+    #[test]
+    fn sonus_playlist_navigation_wraps_manual_and_stops_at_eof() {
+        let list = vec![
+            "a.mp3".to_string(),
+            "b.mp3".to_string(),
+            "c.mp3".to_string(),
+        ];
+        assert_eq!(
+            next_sonus_track(&list, "a.mp3", 1, false).as_deref(),
+            Some("b.mp3")
+        );
+        assert_eq!(next_sonus_track(&list, "c.mp3", 1, false), None);
+        assert_eq!(
+            next_sonus_track(&list, "c.mp3", 1, true).as_deref(),
+            Some("a.mp3")
+        );
+        assert_eq!(
+            next_sonus_track(&list, "a.mp3", -1, true).as_deref(),
+            Some("c.mp3")
+        );
+    }
+
+    #[test]
+    fn explorer_usb_pill_tilde_and_download_collision_helpers() {
+        assert_eq!(
+            format_usb_pill(42 * 1024 * 1024 * 1024, 64 * 1024 * 1024 * 1024, true),
+            "42.00 GB free · 📦 Courier"
+        );
+        assert_eq!(format_usb_pill(0, 0, false), "");
+        assert_eq!(
+            expand_tilde_path(
+                "~/Downloads/test.wav",
+                Some(std::path::Path::new("/home/andre"))
+            ),
+            std::path::PathBuf::from("/home/andre/Downloads/test.wav")
+        );
+
+        let dir = std::env::temp_dir().join(format!("apexos_u3_dl_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let first = unique_download_dest(&dir, "clip.mp4");
+        assert_eq!(first, dir.join("clip.mp4"));
+        std::fs::write(&first, b"x").unwrap();
+        let second = unique_download_dest(&dir, "clip.mp4");
+        assert_eq!(second, dir.join("clip (1).mp4"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn calculator_backspace_and_expression_tape_work() {
+        let mut c = Calc::new();
+        assert_eq!(c.key("4"), "4");
+        assert_eq!(c.key("2"), "42");
+        assert_eq!(c.key("5"), "425");
+        assert_eq!(c.key("⌫"), "42");
+        assert_eq!(c.key("*"), "42");
+        assert_eq!(c.expression(), "42 ×");
+        assert_eq!(c.key("3"), "3");
+        assert_eq!(c.key("="), "126");
+        assert_eq!(c.expression(), "42 × 3 =");
+    }
+
+    #[test]
+    fn sketchpad_normalized_points_scale_cleanly_to_1000_viewbox_ub14() {
+        let cmds = sketch_norm_points_to_commands(&[(0.0, 0.0), (0.5, 0.25), (1.0, 1.0)]);
+        assert_eq!(cmds, "M 0 0 L 500 250 L 1000 1000");
+    }
+}
