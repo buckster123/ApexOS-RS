@@ -11,7 +11,10 @@ pub mod usage;
 pub use anthropic::AnthropicProvider;
 pub use cache::{CacheConfig, CacheTtl};
 pub use council::run_council;
-pub use gemini::{sanitize_schema_for_gemini, GeminiProvider};
+pub use gemini::{
+    get_gemini_thinking_level, normalize_thinking_level, sanitize_schema_for_gemini,
+    set_gemini_thinking_level, GeminiProvider,
+};
 pub use oai::{OaiKeyRing, OaiProvider};
 pub use provider::{Chunk, ChunkStream, Provider};
 pub use routing::RoutingProvider;

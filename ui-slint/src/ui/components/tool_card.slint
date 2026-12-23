@@ -1,5 +1,6 @@
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
+import { AgentBridge } from "../types.slint";
 
 // Tool call card — rendered in the chat stream for role == "tool".
 // States: running (spinner dots), done (checkmark), error (✗).
@@ -82,6 +83,36 @@ export component ToolCard {
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                             letter-spacing: root.tool-name != "" && Palette.scanlines ? 0.5px : 0px;
+                        }
+
+                        // Copy Tool JSON (`U2`)
+                        if root.can-expand: Rectangle {
+                            width: 48px;
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: Palette.radius-sm;
+                            background: cp-ta.has-hover ? Palette.surface-hi : transparent;
+                            border-width: 1px;
+                            border-color: Palette.border;
+                            cp-ta := TouchArea {
+                                clicked => {
+                                    AgentBridge.copy-text(
+                                        "{\"tool\":\"" + root.tool-name + "\",\"args\":"
+                                        + (root.tool-args == "" ? "{}" : root.tool-args)
+                                        + ",\"output\":"
+                                        + (root.tool-output == "" ? "\"\"" : root.tool-output)
+                                        + "}"
+                                    );
+                                }
+                            }
+                            Text {
+                                text: "⧉ JSON";
+                                color: cp-ta.has-hover ? Palette.primary : Palette.text-dim;
+                                font-size: 8px * Personas.font-scale;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
                         }
 
                         // Expand chevron (only when expandable + not gated)

@@ -1,27 +1,119 @@
 import { Palette, Theme } from "../palette.slint";
 import { Personas } from "../personas.slint";
+import { Persona, AgentBridge } from "../types.slint";
 
-// Single chat message bubble.
-// User messages: right-aligned, primary-tinted.
-// Agent messages: left-aligned, surface-tinted.
-// Streaming: shows a blinking block cursor.
-// Jarvis: agent bubble border glows with pulse passed from AppWindow.
+// Collapsible `💭 Thought` drawer (`UB-01`, `U2`) — streams Gemini `v1beta`
+// `thought` traces, Anthropic extended thinking, and OAI reasoning deltas.
+// Auto-expanded in `TechKid` (`HUD`), hidden in `Simple` (`Mom`), collapsed by default.
+export component ThoughtCard {
+    in property <string> text;
+    in property <bool>   streaming: false;
+    in property <length> max-bubble-width: 600px;
 
+    property <bool> toggled: false;
+    property <bool> default-open: Personas.current == Persona.tech-kid;
+    property <bool> expanded: root.toggled ? !root.default-open : root.default-open;
+
+    if !Personas.hide-tool-internals: HorizontalLayout {
+        alignment: start;
+        padding-top: 2px;
+        padding-bottom: 2px;
+
+        Rectangle {
+            max-width: root.max-bubble-width;
+            background: Palette.surface;
+            border-radius: Palette.radius;
+            border-width: 1px;
+            border-color: root.streaming ? Palette.primary : Palette.border;
+
+            VerticalLayout {
+                TouchArea {
+                    height: 28px;
+                    clicked => { root.toggled = !root.toggled; }
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+
+                        Text {
+                            text: root.streaming ? "💭 Thinking…" : "💭 Thought";
+                            color: root.streaming ? Palette.primary : Palette.text-dim;
+                            font-size: 11px * Personas.font-scale;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        Text {
+                            text: root.expanded ? "▲" : "▼";
+                            color: Palette.text-dim;
+                            font-size: 9px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                if root.expanded: VerticalLayout {
+                    Rectangle { height: 1px; background: Palette.border; }
+                    HorizontalLayout {
+                        padding: 10px;
+                        Text {
+                            text: root.text + (root.streaming ? "▊" : "");
+                            color: Palette.text-dim;
+                            font-size: 11px * Personas.font-scale;
+                            font-family: "monospace";
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component BubbleActionChip inherits Rectangle {
+    in property <string> label;
+    in property <bool>   accent: false;
+    callback clicked;
+
+    height: Palette.touch-mode ? 24px : 20px;
+    width: txt.preferred-width + 14px;
+    border-radius: Palette.radius-sm;
+    background: root.accent
+        ? (ta.has-hover ? Palette.primary : Palette.primary-dim)
+        : (ta.has-hover ? Palette.surface-hi : Palette.bg);
+    border-width: 1px;
+    border-color: root.accent ? Palette.primary : Palette.border;
+
+    ta := TouchArea { clicked => { root.clicked(); } }
+
+    txt := Text {
+        text: root.label;
+        color: root.accent
+            ? (ta.has-hover ? Palette.on-primary : Palette.primary)
+            : (ta.has-hover ? Palette.text-bright : Palette.text-dim);
+        font-size: 9px * Personas.font-scale;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Single chat message bubble (`U2`: inline image preview, code/message copy, & error retry).
 export component MessageBubble {
     in property <string> role;
     in property <string> text;
     in property <bool>   streaming: false;
-    in property <float>  glow-alpha: 0.0;   // 0–1, driven by AppWindow Timer
-    // Max bubble width, passed down from ChatView (which knows the row width
-    // top-down). Driving it from root.width here would form a binding loop.
+    in property <bool>   has-code: false;
+    in property <bool>   is-error: false;
+    in property <bool>   has-image: false;
+    in property <image>  inline-image;
+    in property <float>  glow-alpha: 0.0;
     in property <length> max-bubble-width: 600px;
 
     property <bool> is-user: root.role == "user";
 
-    // Pack the bubble to its side and let it hug its content (capped at ~78% of
-    // the row), instead of stretching full width — the classic user-right /
-    // agent-left chat layout. `alignment` makes the child take its preferred
-    // width; `max-width` bounds long messages so the Text wraps.
     HorizontalLayout {
         alignment: root.is-user ? end : start;
         padding-top:   3px;
@@ -29,32 +121,66 @@ export component MessageBubble {
 
         Rectangle {
             max-width: root.max-bubble-width;
-            background: root.is-user ? Palette.user-bubble : Palette.agent-bubble;
+            background: root.is-error ? rgba(251, 113, 133, 0.10)
+                      : (root.is-user ? Palette.user-bubble : Palette.agent-bubble);
             border-radius: Palette.radius-lg;
             border-width: 1px;
-            border-color: root.is-user
-                ? Palette.border
-                : (Palette.scanlines && root.streaming
-                    ? rgba(0, 212, 255, root.glow-alpha * 0.7 + 0.15)
-                    : Palette.border);
+            border-color: root.is-error ? Palette.error
+                : (root.is-user
+                    ? Palette.border
+                    : (Palette.scanlines && root.streaming
+                        ? rgba(0, 212, 255, root.glow-alpha * 0.7 + 0.15)
+                        : Palette.border));
             drop-shadow-blur:   Palette.effects-high && Palette.scanlines && root.streaming ? 8px : 0px;
             drop-shadow-color:  rgba(0, 212, 255, root.glow-alpha * 0.5);
             drop-shadow-offset-y: 0px;
 
             VerticalLayout {
                 padding-top:    10px;
-                padding-bottom: 10px;
+                padding-bottom: 8px;
                 padding-left:   14px;
                 padding-right:  14px;
+                spacing:        6px;
 
-                Text {
+                if root.has-image: Image {
+                    source: root.inline-image;
+                    max-width: min(320px, root.max-bubble-width - 28px);
+                    max-height: 220px;
+                    image-fit: contain;
+                    horizontal-alignment: left;
+                }
+
+                if root.text != "" || root.streaming: Text {
                     text: root.text + (root.streaming ? "▊" : "");
-                    color: root.is-user
-                        ? Palette.user-bubble-text
-                        : Palette.agent-bubble-text;
-                    // G5: persona base-size scaling (mom reads larger).
+                    color: root.is-error ? Palette.error
+                        : (root.is-user
+                            ? Palette.user-bubble-text
+                            : Palette.agent-bubble-text);
                     font-size: 13px * Personas.font-scale;
+                    font-family: root.has-code ? "monospace" : "";
                     wrap: word-wrap;
+                }
+
+                if !root.streaming && root.text != "": HorizontalLayout {
+                    spacing: 6px;
+                    alignment: root.is-user ? end : start;
+
+                    BubbleActionChip {
+                        label: "⧉ Copy";
+                        clicked => { AgentBridge.copy-text(root.text); }
+                    }
+
+                    if root.has-code: BubbleActionChip {
+                        label: "</> Code";
+                        accent: true;
+                        clicked => { AgentBridge.copy-code(root.text); }
+                    }
+
+                    if root.is-error: BubbleActionChip {
+                        label: "↻ Retry";
+                        accent: true;
+                        clicked => { AgentBridge.retry-last(); }
+                    }
                 }
             }
         }

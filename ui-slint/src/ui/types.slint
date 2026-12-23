@@ -134,7 +134,52 @@ export global AgentBridge {
     callback approve-tool(string);   // call_id
     callback reject-tool(string);    // call_id
     callback new-chat();             // start a fresh session (the "+ New" button)
-    in property <int> chat-scroll-tick: 0;
+    callback copy-text(string);      // copy full message or tool JSON (`U2`)
+    callback copy-code(string);      // copy extracted fenced code blocks (`U2`)
+    callback retry-last();           // re-send last user prompt after turn error (`U2`)
+    callback queue-prompt(string);   // stage type-ahead prompt while agent is busy (`U2`)
+    callback clear-queued-prompt();
+    in-out property <int> chat-scroll-tick: 0;
+    in-out property <int> chat-force-scroll-tick: 0;
+    in-out property <string> queued-prompt: "";
+}
+
+// One installed adaptive-UI reflex rule surfaced in Settings (`U2`).
+export struct ReflexItem {
+    on-ev:  string,
+    action: string,
+    app:    string,
+    fires:  int,
+}
+
+// SessionView search, archive filter, rename & unarchive bridge (`U2`).
+export global SessionsBridge {
+    in-out property <string> search-query: "";
+    in-out property <bool>   show-archived: false;
+    callback search(string);
+    callback toggle-archived(bool);
+    callback rename-session(string, string); // session_id, title
+    callback unarchive-session(string);      // session_id
+}
+
+// Categorized 6-tab SettingsView bridge (`U2`, `UB-10`).
+export global SettingsBridge {
+    in-out property <int>          active-tab: 0;
+    in-out property <int>          models-total-count: 0;
+    in-out property <string>       model-filter: "";
+    in-out property <string>       thinking-level: "auto";
+    in-out property <bool>         active-key-set: false;
+    in-out property <string>       active-provider-status: "";
+    in-out property <int>          rag-idle-gzip-days: 7;
+    in-out property <bool>         rag-never-delete: true;
+    in-out property <string>       update-health-summary: "Node daemon healthy";
+    in-out property <string>       update-last-event: "";
+    in-out property <[ReflexItem]> reflexes;
+
+    callback save-anthropic-key(string);
+    callback set-thinking-level(string);
+    callback set-session-rag(int, bool);
+    callback remove-reflex(string, string); // on_ev, app
 }
 
 // ── FaceGl global (Phase-2 GL face) ─────────────────────────────────────
@@ -245,8 +290,11 @@ export struct SessionItem {
     session-id:    string,   // full 64-bit u64 string (`M-19` — preserves `1 << 62` worker sessions)
     time-ago:      string,   // "2 min ago", "3 hr ago", etc.
     message-count: int,
-    preview:       string,   // first 80 chars of first user message
+    preview:       string,   // first 80 chars of first user message (or search snippet)
     selected:      bool,     // multi-select state (session management)
+    title:         string,   // optional human rename (`<id>.title`, `U2`)
+    badge-line:    string,   // agent / owner / worker / mesh / gzip summary (`U2`)
+    archived:      bool,
 }
 
 // ── App-parity Tier A: read/light-action viewers over existing agentd routes ──
@@ -410,7 +458,7 @@ export struct CutSegItem {
 }
 
 export struct MessageItem {
-    role: string,             // "user" | "agent" | "tool"
+    role: string,             // "user" | "agent" | "tool" | "thought" | "time"
     text: string,
     streaming: bool,
 
@@ -421,4 +469,10 @@ export struct MessageItem {
     tool-output: string,      // populated on tool_result
     tool-status: string,      // "running" | "done" | "error"
     awaiting-approval: bool,  // true while approval_pending, false after
+
+    // Rich chat / replay fields (`U2`, `UB-21`)
+    has-code: bool,           // contains fenced ``` code block
+    is-error: bool,           // turn error bubble (offers Retry)
+    has-image: bool,          // inline image thumbnail (`ContentBlock::Image`)
+    inline-image: image,
 }

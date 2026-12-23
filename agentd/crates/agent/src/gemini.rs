@@ -23,9 +23,56 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+/// Live operator override for `AGENTD_GEMINI_THINKING_LEVEL` (`"auto"|"minimal"|"low"|"medium"|"high"`, `U2`).
+static GEMINI_THINKING_OVERRIDE: OnceLock<std::sync::RwLock<Option<String>>> = OnceLock::new();
+
+pub fn normalize_thinking_level(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" | "default" => Some("auto"),
+        "minimal" | "none" | "0" => Some("minimal"),
+        "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        _ => None,
+    }
+}
+
+pub fn set_gemini_thinking_level(level: Option<&str>) -> Result<&'static str, String> {
+    let norm = match level {
+        None => "auto",
+        Some(raw) => normalize_thinking_level(raw).ok_or_else(|| {
+            format!("invalid thinking_level '{raw}' (expected auto|minimal|low|medium|high)")
+        })?,
+    };
+    let cell = GEMINI_THINKING_OVERRIDE.get_or_init(|| std::sync::RwLock::new(None));
+    if let Ok(mut guard) = cell.write() {
+        *guard = if norm == "auto" {
+            None
+        } else {
+            Some(norm.to_string())
+        };
+    }
+    Ok(norm)
+}
+
+pub fn get_gemini_thinking_level() -> String {
+    if let Some(cell) = GEMINI_THINKING_OVERRIDE.get() {
+        if let Ok(guard) = cell.read() {
+            if let Some(v) = guard.as_ref() {
+                return v.clone();
+            }
+        }
+    }
+    std::env::var("AGENTD_GEMINI_THINKING_LEVEL")
+        .ok()
+        .and_then(|s| normalize_thinking_level(&s))
+        .unwrap_or("auto")
+        .to_string()
+}
 
 /// Prefix stored in `ContentBlock::Thinking.signature` for Gemini `v1beta`
 /// `thoughtSignature` envelopes so rolling sessions survive cross-provider swaps.
@@ -108,14 +155,20 @@ impl Provider for GeminiProvider {
 
         let raw_model = self.model.read().await.clone();
         let clean_model = normalize_gemini_model_id(&raw_model);
+        let live_level = {
+            let l = get_gemini_thinking_level();
+            if l == "auto" {
+                None
+            } else {
+                Some(l)
+            }
+        };
         let body = build_body(
             clean_model,
             history,
             tools,
             system,
-            std::env::var("AGENTD_GEMINI_THINKING_LEVEL")
-                .ok()
-                .as_deref(),
+            live_level.as_deref(),
             std::env::var("AGENTD_GEMINI_THINKING_BUDGET")
                 .ok()
                 .as_deref(),

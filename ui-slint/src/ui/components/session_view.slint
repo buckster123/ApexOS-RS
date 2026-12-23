@@ -1,39 +1,32 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
-import { SessionItem } from "../types.slint";
+import { SessionItem, SessionsBridge } from "../types.slint";
 
-// ── SessionView ────────────────────────────────────────────────────────────────
-//
-// Scrollable list of past sessions. Tapping a row restores it (replays history
-// via the hello/resume_session WS frame). Active session highlighted in primary.
-//
-// SELECT mode (header toggle) turns the rows into a multi-select: tapping a row
-// checks/unchecks it instead of restoring, and the header exposes bulk
-// Export / Archive / Delete over the selection (one row = a selection of one;
-// EXPORT ALL is always available). Delete routes through a confirm overlay.
-//
-// preferred-height / min-height declared at 0 so parent VerticalLayout does not
-// derive its layoutinfo from our content — we fill via vertical-stretch.
+// ── SessionView (`U2`: FTS5 Search, Live/Archived toggle, Unarchive, Rename, & Badges) ──
 
-// A small text button matching the header's REFRESH style.
 component BarButton inherits Rectangle {
     in property <string> label;
     in property <color> accent: Palette.text-dim;
     in property <bool> strong: false;
     callback clicked();
-    width: txt.preferred-width + 22px;
-    height: 28px;
+    width: txt.preferred-width + 20px;
+    height: Palette.touch-mode ? 32px : 28px;
     border-radius: Palette.radius;
-    background: touch.has-hover || strong ? Palette.surface-hi : transparent;
+    background: root.strong
+        ? (touch.has-hover ? root.accent : Palette.primary-dim)
+        : (touch.has-hover ? Palette.surface-hi : transparent);
     border-width: 1px;
-    border-color: strong ? root.accent : Palette.border;
+    border-color: root.strong ? root.accent : Palette.border;
     touch := TouchArea { clicked => { root.clicked(); } }
     txt := Text {
         text: root.label;
-        color: root.accent;
-        font-size: 9px;
-        letter-spacing: 1px;
+        color: root.strong
+            ? (touch.has-hover ? Palette.on-primary : root.accent)
+            : root.accent;
+        font-size: 9px * Personas.font-scale;
+        font-weight: root.strong ? 700 : 500;
+        letter-spacing: 0.9px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -55,11 +48,13 @@ export component SessionView {
     callback export-selected();
     callback export-all();
     callback archive-selected();
-    callback consolidate-selected();          // summarize selected → cerebro (no delete)
-    callback delete-selected();               // fired after the confirm overlay
-    callback consolidate-delete-selected();   // consolidate → cerebro, THEN delete
+    callback consolidate-selected();
+    callback delete-selected();
+    callback consolidate-delete-selected();
 
-    property <bool> confirm-delete: false;
+    property <bool>   confirm-delete: false;
+    property <string> rename-target-id: "";
+    property <string> rename-draft: "";
 
     VerticalLayout {
         // ── Header ────────────────────────────────────────────────────────
@@ -68,30 +63,41 @@ export component SessionView {
             background: Palette.surface;
 
             HorizontalLayout {
-                padding-left: 20px;
-                padding-right: 14px;
-                spacing: 8px;
+                padding-left: 16px;
+                padding-right: 12px;
+                spacing: 6px;
 
                 Text {
-                    text: root.select-mode ? "SELECTED " + root.selected-count : "SESSIONS";
+                    text: root.select-mode ? ("SELECTED " + root.selected-count)
+                        : (SessionsBridge.show-archived ? "ARCHIVED SESSIONS" : "SESSIONS");
                     color: Palette.text-dim;
-                    font-size: 9px;
-                    letter-spacing: 2px;
+                    font-size: 9px * Personas.font-scale;
+                    font-weight: 700;
+                    letter-spacing: 1.8px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
 
                 if !root.select-mode: BarButton {
+                    label: SessionsBridge.show-archived ? "LIVE" : "ARCHIVED";
+                    accent: SessionsBridge.show-archived ? Palette.primary : Palette.text-dim;
+                    strong: SessionsBridge.show-archived;
+                    y: (parent.height - self.height) / 2;
+                    clicked => {
+                        SessionsBridge.toggle-archived(!SessionsBridge.show-archived);
+                    }
+                }
+                if !root.select-mode: BarButton {
                     label: "REFRESH";
                     y: (parent.height - self.height) / 2;
                     clicked => { root.refresh(); }
                 }
-                if !root.select-mode: BarButton {
+                if !root.select-mode && !SessionsBridge.show-archived: BarButton {
                     label: "SELECT";
                     y: (parent.height - self.height) / 2;
                     clicked => { root.select-mode = true; }
                 }
-                if !root.select-mode: BarButton {
+                if !root.select-mode && !SessionsBridge.show-archived: BarButton {
                     label: "EXPORT ALL";
                     y: (parent.height - self.height) / 2;
                     clicked => { root.export-all(); }
@@ -116,7 +122,7 @@ export component SessionView {
                 }
                 if root.select-mode: BarButton {
                     label: "DELETE";
-                    accent: #ef4444;
+                    accent: Palette.error;
                     strong: root.selected-count > 0;
                     y: (parent.height - self.height) / 2;
                     clicked => { if (root.selected-count > 0) { root.confirm-delete = true; } }
@@ -131,9 +137,95 @@ export component SessionView {
 
         Rectangle { height: 1px; background: Palette.border; }
 
+        // ── Session-RAG FTS5 Search bar (`U2`) ────────────────────────────
+        Rectangle {
+            height: 44px;
+            background: Palette.surface;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 8px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: Palette.radius;
+                    background: Palette.bg;
+                    border-width: 1px;
+                    border-color: sfield.has-focus ? Palette.primary : Palette.border;
+                    clip: true;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "⌕";
+                            color: Palette.primary;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            clip: true;
+                            sfield := TextInput {
+                                width: parent.width;
+                                height: parent.height;
+                                vertical-alignment: center;
+                                single-line: true;
+                                font-size: 12px * Personas.font-scale;
+                                color: Palette.text;
+                                selection-background-color: Palette.primary-dim;
+                                text <=> SessionsBridge.search-query;
+                                accepted => { SessionsBridge.search(self.text); }
+                                edited => {
+                                    if (self.text == "") {
+                                        SessionsBridge.search("");
+                                    }
+                                }
+                            }
+                            if SessionsBridge.search-query == "": Text {
+                                text: "Full-text search transcripts (Enter to search)…";
+                                color: Palette.text-dim;
+                                font-size: 11px * Personas.font-scale;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if SessionsBridge.search-query != "": TouchArea {
+                            width: 22px;
+                            clicked => {
+                                SessionsBridge.search-query = "";
+                                SessionsBridge.search("");
+                            }
+                            Text {
+                                text: "✕";
+                                color: Palette.text-dim;
+                                font-size: 10px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                BarButton {
+                    label: "SEARCH";
+                    accent: Palette.primary;
+                    strong: SessionsBridge.search-query != "";
+                    y: (parent.height - self.height) / 2;
+                    clicked => { SessionsBridge.search(SessionsBridge.search-query); }
+                }
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.border; }
+
         // ── Scrollable list ───────────────────────────────────────────────
-        // ScrollView (not Flickable): drag-able scrollbar — linuxkms has no
-        // scroll-wheel events on the kiosk.
         ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
@@ -145,35 +237,34 @@ export component SessionView {
                 spacing: 8px;
                 alignment: start;
 
-                // Empty-state
                 if root.sessions.length == 0: Text {
-                    text: "Tap REFRESH to load sessions…";
+                    text: SessionsBridge.search-query != "" ? "No transcripts matched your search."
+                        : (SessionsBridge.show-archived ? "No archived sessions." : "Tap REFRESH to load sessions…");
                     color: Palette.text-dim;
-                    font-size: 13px;
+                    font-size: 13px * Personas.font-scale;
                     horizontal-alignment: center;
                 }
 
                 for item in root.sessions: Rectangle {
-                    height: 66px;
+                    height: 74px;
                     border-radius: Palette.radius;
                     background: item.selected
                         ? Palette.surface-hi
-                        : (item.session-id == root.active-session-id
+                        : (item.session-id == root.active-session-id && !item.archived
                             ? Palette.surface-hi
                             : Palette.surface);
                     border-width: 1px;
                     border-color: item.selected
                         ? Palette.primary
-                        : (item.session-id == root.active-session-id
+                        : (item.session-id == root.active-session-id && !item.archived
                             ? Palette.primary
                             : Palette.border);
-                    animate border-color { duration: 200ms; }
 
                     TouchArea {
                         clicked => {
                             if (root.select-mode) {
                                 root.toggle-select(item.session-id);
-                            } else if (item.session-id != root.active-session-id) {
+                            } else if (!item.archived && item.session-id != root.active-session-id) {
                                 root.restore-session(item.session-id);
                             }
                         }
@@ -182,20 +273,17 @@ export component SessionView {
                     HorizontalLayout {
                         spacing: 0px;
 
-                        // Active indicator bar
                         Rectangle {
                             width: 3px;
                             border-radius: 2px;
-                            background: item.session-id == root.active-session-id
+                            background: (item.session-id == root.active-session-id && !item.archived)
                                 ? Palette.primary
                                 : transparent;
-                            animate background { duration: 200ms; }
                         }
 
-                        // Checkbox (select mode only)
                         if root.select-mode: Rectangle {
                             width: 34px;
-                            box := Rectangle {
+                            Rectangle {
                                 width: 16px;
                                 height: 16px;
                                 border-radius: 4px;
@@ -205,7 +293,7 @@ export component SessionView {
                                 Text {
                                     text: "✓";
                                     visible: item.selected;
-                                    color: Palette.surface;
+                                    color: Palette.on-primary;
                                     font-size: 11px;
                                     font-weight: 700;
                                     horizontal-alignment: center;
@@ -215,46 +303,160 @@ export component SessionView {
                         }
 
                         VerticalLayout {
+                            horizontal-stretch: 1;
                             padding-left: root.select-mode ? 2px : 12px;
-                            padding-right: 12px;
-                            spacing: 6px;
+                            padding-right: 10px;
+                            spacing: 4px;
                             alignment: center;
 
                             HorizontalLayout {
-                                spacing: 10px;
+                                spacing: 8px;
 
                                 Text {
-                                    text: "Session " + item.session-id;
-                                    color: item.session-id == root.active-session-id
+                                    text: item.title != ""
+                                        ? ("#" + item.session-id + " · " + item.title)
+                                        : (item.session-id == "0" ? "Session 0 (root)" : ("Session " + item.session-id));
+                                    color: (item.session-id == root.active-session-id && !item.archived)
                                         ? Palette.text-bright
                                         : Palette.text;
                                     font-size: 12px * Personas.font-scale;
-                                    font-weight: item.session-id == root.active-session-id
-                                        ? 700 : 400;
-                                }
-
-                                Text {
-                                    text: item.message-count + " msg";
-                                    color: Palette.text-dim;
-                                    font-size: 11px;
-                                    vertical-alignment: center;
+                                    font-weight: (item.session-id == root.active-session-id || item.title != "")
+                                        ? 700 : 500;
+                                    overflow: elide;
                                     horizontal-stretch: 1;
                                 }
 
+                                if item.badge-line != "": Rectangle {
+                                    height: 18px;
+                                    width: btxt.preferred-width + 12px;
+                                    border-radius: 9px;
+                                    background: Palette.bg;
+                                    border-width: 1px;
+                                    border-color: Palette.border;
+                                    btxt := Text {
+                                        text: item.badge-line;
+                                        color: Palette.secondary;
+                                        font-size: 9px;
+                                        vertical-alignment: center;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+
                                 Text {
-                                    text: item.time-ago;
+                                    text: item.message-count + " msg · " + item.time-ago;
                                     color: Palette.text-dim;
                                     font-size: 10px;
                                     vertical-alignment: center;
                                 }
                             }
 
-                            Text {
-                                text: item.preview;
-                                color: Palette.text-dim;
-                                font-size: 11px * Personas.font-scale;
-                                overflow: elide;
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: item.preview;
+                                    color: Palette.text-dim;
+                                    font-size: 11px * Personas.font-scale;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+
+                                if !root.select-mode: BarButton {
+                                    label: "✎";
+                                    clicked => {
+                                        root.rename-target-id = item.session-id;
+                                        root.rename-draft = item.title;
+                                    }
+                                }
+
+                                if !root.select-mode && item.archived: BarButton {
+                                    label: "↩ RESTORE";
+                                    accent: Palette.primary;
+                                    strong: true;
+                                    clicked => {
+                                        SessionsBridge.unarchive-session(item.session-id);
+                                    }
+                                }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Rename modal (`POST /api/sessions/{id}/title`) ────────────────────
+    if root.rename-target-id != "": Rectangle {
+        background: #000000bb;
+        TouchArea { clicked => { root.rename-target-id = ""; } }
+
+        Rectangle {
+            width: 320px;
+            height: 152px;
+            background: Palette.surface;
+            border-radius: Palette.radius-lg;
+            border-width: 1px;
+            border-color: Palette.border-hi;
+            drop-shadow-blur: Palette.effects-high ? 32px : 0px;
+            drop-shadow-color: Palette.shadow;
+            TouchArea { }
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: "Rename Session #" + root.rename-target-id;
+                    color: Palette.text-bright;
+                    font-size: 13px * Personas.font-scale;
+                    font-weight: 700;
+                }
+
+                Rectangle {
+                    height: 34px;
+                    border-radius: Palette.radius;
+                    background: Palette.bg;
+                    border-width: 1px;
+                    border-color: Palette.primary;
+                    rn-input := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        single-line: true;
+                        font-size: 12px * Personas.font-scale;
+                        color: Palette.text;
+                        text <=> root.rename-draft;
+                        init => { self.focus(); }
+                        accepted => {
+                            SessionsBridge.rename-session(root.rename-target-id, root.rename-draft);
+                            root.rename-target-id = "";
+                        }
+                    }
+                    if root.rename-draft == "": Text {
+                        x: 10px;
+                        text: "Custom title (blank to clear)…";
+                        color: Palette.text-dim;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    BarButton {
+                        label: "CANCEL";
+                        clicked => { root.rename-target-id = ""; }
+                    }
+                    BarButton {
+                        label: "SAVE";
+                        accent: Palette.primary;
+                        strong: true;
+                        clicked => {
+                            SessionsBridge.rename-session(root.rename-target-id, root.rename-draft);
+                            root.rename-target-id = "";
                         }
                     }
                 }
@@ -265,17 +467,18 @@ export component SessionView {
     // ── Delete confirm overlay ─────────────────────────────────────────────
     if root.confirm-delete: Rectangle {
         background: #000000bb;
-        TouchArea { clicked => { root.confirm-delete = false; } }  // backdrop dismiss
+        TouchArea { clicked => { root.confirm-delete = false; } }
 
         Rectangle {
-            width: 300px;
+            width: 308px;
             height: dlg.preferred-height + 32px;
             background: Palette.surface;
             border-radius: Palette.radius-lg;
             border-width: 1px;
             border-color: Palette.border-hi;
             drop-shadow-blur: Palette.effects-high ? 32px : 0px;
-            drop-shadow-color: #000000aa;
+            drop-shadow-color: Palette.shadow;
+            TouchArea { }
 
             dlg := VerticalLayout {
                 padding: 18px;
@@ -294,7 +497,6 @@ export component SessionView {
                     wrap: word-wrap;
                     horizontal-alignment: center;
                 }
-                // Primary, recommended path: keep the knowledge, drop the transcript.
                 BarButton {
                     label: "CONSOLIDATE → CEREBRO, THEN DELETE";
                     accent: Palette.primary;
@@ -313,7 +515,7 @@ export component SessionView {
                     }
                     BarButton {
                         label: "DELETE ANYWAY";
-                        accent: #ef4444;
+                        accent: Palette.error;
                         horizontal-stretch: 1;
                         clicked => {
                             root.confirm-delete = false;

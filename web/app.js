@@ -432,6 +432,7 @@ function onEvent(m) {
       clearMessages();
       replayHistory(m.history || []);
       setBusy(false);
+      hydratePendingApprovals(sid);
       break;
     }
     case 'agent_text':
@@ -482,6 +483,26 @@ function closeBubble() {
     S.openBubble.classList.remove('streaming');
     S.openBubble = null;
   }
+  const last = messagesEl().lastElementChild;
+  if (last && last.classList && last.classList.contains('thinking')) {
+    const sum = last.querySelector('summary');
+    if (sum) sum.textContent = '💭 Thought';
+  }
+}
+
+async function hydratePendingApprovals(sid) {
+  if (sid == null || sid === '') return;
+  try {
+    const r = await api('/api/approvals/pending?session=' + encodeURIComponent(String(sid)));
+    if (!r.ok) return;
+    const j = await r.json();
+    const list = (j && j.approvals) || [];
+    if (!list.length) return;
+    for (const a of list) {
+      if (a && a.call) addApprovalCard(a.call, a.nonce_str || a.nonce);
+    }
+    setBusy(true);
+  } catch (_) {}
 }
 
 function userMsg(text) {
@@ -504,14 +525,32 @@ function appendAgentText(delta) {
   scroll(false);
 }
 
+function buildThinkingEl(initialText, streaming) {
+  const det = document.createElement('details');
+  det.className = 'thinking';
+  const sum = document.createElement('summary');
+  sum.textContent = streaming ? '💭 Thinking…' : '💭 Thought';
+  const body = document.createElement('div');
+  body.className = 'thinking-body';
+  body.textContent = initialText || '';
+  det.appendChild(sum);
+  det.appendChild(body);
+  det._raw = initialText || '';
+  det._body = body;
+  det._sum = sum;
+  return det;
+}
+
 function appendThinking(delta) {
   let el = messagesEl().lastElementChild;
   if (!el || !el.classList.contains('thinking') || S.openBubble) {
     closeBubble();
-    el = document.createElement('div'); el.className = 'thinking'; el._raw = '';
+    el = buildThinkingEl('', true);
     messagesEl().appendChild(el);
   }
-  el._raw += delta; el.textContent = '💭 ' + el._raw;
+  el._raw += delta;
+  if (el._body) el._body.textContent = el._raw;
+  if (el._sum) el._sum.textContent = '💭 Thinking…';
   scroll(false);
 }
 
@@ -640,10 +679,7 @@ function replayHistory(history) {
     } else if (msg.role === 'assistant') {
       for (const b of blocks) {
         if (b.type === 'thinking' && (b.thinking || '').trim()) {
-          const t = document.createElement('div');
-          t.className = 'thinking';
-          t.textContent = '💭 ' + b.thinking;
-          messagesEl().appendChild(t);
+          messagesEl().appendChild(buildThinkingEl(b.thinking, false));
         } else if (b.type === 'text' && (b.text || '').trim()) {
           const d = document.createElement('div'); d.className = 'msg agent';
           d._raw = b.text;

@@ -2,14 +2,11 @@ import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
 import { MessageItem, AgentBridge } from "../types.slint";
-import { MessageBubble } from "message_bubble.slint";
+import { MessageBubble, ThoughtCard } from "message_bubble.slint";
 import { ToolCard } from "tool_card.slint";
 
-// Scrollable message list + a "+ New" header.
-// Auto-scroll: Rust bumps AgentBridge.chat-scroll-tick, which feeds `scroll-tick`
-// here; the `changed` handler snaps the flickable to the bottom. Tool approval AND
-// "+ New chat" route through the AgentBridge global so ChatView is no longer
-// single-instance (it renders in both the focus surface and a desktop window).
+// Scrollable message list (`U2`: ThoughtCard, smart `pinned-bottom` auto-scroll,
+// floating `↓ Latest` pill when scrolled up during streaming, & "+ New" chat).
 
 export component ChatView {
     preferred-height: 0px;
@@ -17,18 +14,28 @@ export component ChatView {
 
     in property <[MessageItem]> messages;
     in property <float>         glow-alpha: 0.0;
-    in property <int>           scroll-tick: 0;   // bump to request scroll-to-bottom
+    in property <int>           scroll-tick: 0;
+    in property <int>           force-scroll-tick: AgentBridge.chat-force-scroll-tick;
 
-    // Expose the viewport height for scroll control
-    property <length> flick-height: sv.viewport-height;
+    // True when the user's scroll position is within 72px of the bottom.
+    property <bool> at-bottom: (sv.viewport-height - sv.visible-height + sv.viewport-y) <= 72px;
 
-    changed scroll-tick => {
+    function snap-bottom() {
         sv.viewport-y = min(0px, -(sv.viewport-height - sv.visible-height));
     }
 
+    changed scroll-tick => {
+        if (root.at-bottom) {
+            root.snap-bottom();
+        }
+    }
+
+    changed force-scroll-tick => {
+        root.snap-bottom();
+    }
+
     VerticalLayout {
-        // ── Header: + New chat — mints a fresh session (AgentBridge.new-chat →
-        // Rust sends hello{new:true}; the session_init reply clears the view). ──
+        // ── Header: + New chat ──────────────────────────────────────────
         Rectangle {
             height: 34px;
             background: Palette.surface;
@@ -50,8 +57,9 @@ export component ChatView {
                     nb-ta := TouchArea { clicked => { AgentBridge.new-chat(); } }
                     nbtn := Text {
                         text: "+ New";
-                        color: nb-ta.has-hover ? Palette.primary : Palette.text-dim;
+                        color: nb-ta.has-hover ? Palette.primary : Palette.text;
                         font-size: 10px * Personas.font-scale;
+                        font-weight: 600;
                         letter-spacing: 0.5px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -61,82 +69,103 @@ export component ChatView {
         }
         Rectangle { height: 1px; background: Palette.border; }
 
-        // ScrollView (not Flickable): draws a drag-able scrollbar, the only way to
-        // scroll back through history on the kiosk — the linuxkms backend drops
-        // scroll-wheel events. See the "No mouse-wheel scroll on linuxkms" gotcha.
-        sv := ScrollView {
+        Rectangle {
             vertical-stretch: 1;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            viewport-width: sv.visible-width;
-            // Explicit viewport-height so overflow (and the scroll-tick auto-scroll
-            // math above) work. max(content, visible) keeps a sparse thread
-            // bottom-anchored: the column is stretched to the full visible height and
-            // `alignment: end` drops the messages to the bottom (chat-style), instead
-            // of stacking at the top.
-            viewport-height: max(msg-col.preferred-height, sv.visible-height);
 
-            msg-col := VerticalLayout {
-                padding:  12px;
-                spacing:  6px;
-                alignment: end;
+            sv := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                viewport-width: sv.visible-width;
+                viewport-height: max(msg-col.preferred-height, sv.visible-height);
 
-                // Empty-state hint
-                if root.messages.length == 0: Text {
-                    text: "Say 'apex' or type below…";
-                    color: Palette.text-dim;
-                    font-size: 13px * Personas.font-scale;
-                    horizontal-alignment: center;
-                }
+                msg-col := VerticalLayout {
+                    padding:  12px;
+                    spacing:  6px;
+                    alignment: end;
 
-                for item in root.messages: VerticalLayout {
-                    // Route to tool card or chat bubble based on role.
-                    // NB: a real layout (not a plain Rectangle) so each row reports its
-                    // child's height to the list — a bare Rectangle doesn't, which made
-                    // rows collapse to ~0 height and draw on top of each other. The layout
-                    // also stretches the child to full width so the bubble's left/right
-                    // alignment has room to act.
-                    if item.role == "tool": ToolCard {
-                        width: 100%;
-                        tool-name:          item.tool-name;
-                        tool-args:          item.tool-args;
-                        tool-output:        item.tool-output;
-                        tool-status:        item.tool-status;
-                        awaiting-approval:  item.awaiting-approval;
-                        glow-alpha:         root.glow-alpha;
-                        approve => { AgentBridge.approve-tool(item.call-id); }
-                        reject  => { AgentBridge.reject-tool(item.call-id); }
+                    if root.messages.length == 0: Text {
+                        text: "Say 'apex' or type below…";
+                        color: Palette.text-dim;
+                        font-size: 13px * Personas.font-scale;
+                        horizontal-alignment: center;
                     }
-                    // Temporal marker (G6.1) — a centered date/time chip dropped in
-                    // at the start of an exchange after a gap; grounds the thread.
-                    if item.role == "time": HorizontalLayout {
-                        width: 100%;
-                        alignment: center;
-                        Rectangle {
-                            height: 20px;
-                            width: stamp.preferred-width + 20px;
-                            background: Palette.surface-hi;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            border-color: Palette.border;
-                            stamp := Text {
-                                text: item.text;
-                                color: Palette.text-dim;
-                                font-size: 10px * Personas.font-scale;
-                                letter-spacing: 0.5px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
+
+                    for item in root.messages: VerticalLayout {
+                        if item.role == "tool": ToolCard {
+                            width: 100%;
+                            tool-name:          item.tool-name;
+                            tool-args:          item.tool-args;
+                            tool-output:        item.tool-output;
+                            tool-status:        item.tool-status;
+                            awaiting-approval:  item.awaiting-approval;
+                            glow-alpha:         root.glow-alpha;
+                            approve => { AgentBridge.approve-tool(item.call-id); }
+                            reject  => { AgentBridge.reject-tool(item.call-id); }
+                        }
+
+                        if item.role == "thought": ThoughtCard {
+                            width: 100%;
+                            text: item.text;
+                            streaming: item.streaming;
+                            max-bubble-width: root.width * 0.78;
+                        }
+
+                        if item.role == "time": HorizontalLayout {
+                            width: 100%;
+                            alignment: center;
+                            Rectangle {
+                                height: 20px;
+                                width: stamp.preferred-width + 20px;
+                                background: Palette.surface-hi;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                stamp := Text {
+                                    text: item.text;
+                                    color: Palette.text-dim;
+                                    font-size: 10px * Personas.font-scale;
+                                    letter-spacing: 0.5px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
+
+                        if item.role != "tool" && item.role != "thought" && item.role != "time": MessageBubble {
+                            width: 100%;
+                            role:       item.role;
+                            text:       item.text;
+                            streaming:  item.streaming;
+                            has-code:   item.has-code;
+                            is-error:   item.is-error;
+                            has-image:  item.has-image;
+                            inline-image: item.inline-image;
+                            glow-alpha: root.glow-alpha;
+                            max-bubble-width: root.width * 0.78;
+                        }
                     }
-                    if item.role != "tool" && item.role != "time": MessageBubble {
-                        width: 100%;
-                        role:       item.role;
-                        text:       item.text;
-                        streaming:  item.streaming;
-                        glow-alpha: root.glow-alpha;
-                        // ChatView width is top-down, so capping here is loop-free.
-                        max-bubble-width: root.width * 0.78;
-                    }
+                }
+            }
+
+            // Floating `↓ Latest` pill when user scrolled up to read history
+            if !root.at-bottom && root.messages.length > 0: Rectangle {
+                width: latest-lbl.preferred-width + 24px;
+                height: 28px;
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 10px;
+                border-radius: 14px;
+                background: latest-ta.has-hover ? Palette.primary : Palette.surface-hi;
+                border-width: 1px;
+                border-color: Palette.primary;
+                latest-ta := TouchArea { clicked => { root.snap-bottom(); } }
+                latest-lbl := Text {
+                    text: "↓ Latest";
+                    color: latest-ta.has-hover ? Palette.on-primary : Palette.primary;
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
             }
         }

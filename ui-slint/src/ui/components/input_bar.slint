@@ -1,5 +1,6 @@
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
+import { AgentBridge } from "../types.slint";
 
 // Text input + send button.
 // Calls send(text) when user presses Enter or the send button.
@@ -18,10 +19,10 @@ export component InputBar {
     in property <bool>   recording: false;
     in property <string> staged-name: "";   // attached image filename, "" = none
 
-    // Grows with wrapped input (Enter sends, Shift+Enter = newline) up to a cap,
-    // after which the field scrolls internally. Grows when a chip is shown.
-    min-height: root.staged-name != "" ? 82px : 52px;
-    max-height: root.staged-name != "" ? 182px : 152px;
+    // Grows with wrapped input (Enter sends/queues, Shift+Enter = newline) up to a cap.
+    property <bool> has-chips: root.staged-name != "" || AgentBridge.queued-prompt != "";
+    min-height: root.has-chips ? 82px : 52px;
+    max-height: root.has-chips ? 196px : 152px;
 
     Rectangle {
         background: Palette.surface;
@@ -37,6 +38,41 @@ export component InputBar {
         VerticalLayout {
             padding: 8px;
             spacing: 6px;
+
+            // Queued type-ahead prompt chip (`U2`) — shown when user typed + pressed Enter while busy.
+            if AgentBridge.queued-prompt != "": Rectangle {
+                height: 24px;
+                border-radius: Palette.radius;
+                background: Palette.surface-hi;
+                border-width: 1px;
+                border-color: Palette.primary;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 6px;
+                    spacing: 6px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "⏳ Queued: " + AgentBridge.queued-prompt;
+                        color: Palette.primary;
+                        font-size: 11px * Personas.font-scale;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: 18px;
+                        border-radius: 9px;
+                        background: qclr-ta.has-hover ? Palette.error : transparent;
+                        Text {
+                            text: "✕";
+                            color: qclr-ta.has-hover ? #ffffff : Palette.text-dim;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        qclr-ta := TouchArea { clicked => { AgentBridge.clear-queued-prompt(); } }
+                    }
+                }
+            }
 
             // Staged attachment chip — shown only when an image is attached.
             if root.staged-name != "": HorizontalLayout {
@@ -108,13 +144,19 @@ export component InputBar {
                         // instead of scrolling off the right edge.
                         single-line: false;
                         wrap: word-wrap;
-                        enabled: !root.busy;
+                        // Keep enabled while busy for type-ahead composition (`U2`):
+                        // pressing Enter while busy queues the prompt for TurnComplete!
+                        enabled: true;
 
-                        // Enter sends; Shift+Enter inserts a newline (multi-line edit).
+                        // Enter sends (or queues while busy); Shift+Enter inserts a newline.
                         key-pressed(e) => {
                             if (e.text == "\n" && !e.modifiers.shift) {
                                 if (self.text != "") {
-                                    root.send(self.text);
+                                    if (root.busy) {
+                                        AgentBridge.queue-prompt(self.text);
+                                    } else {
+                                        root.send(self.text);
+                                    }
                                     self.text = "";
                                 }
                                 return EventResult.accept;
@@ -129,7 +171,7 @@ export component InputBar {
                         y: 0;
                         width: parent.width - 4px;
                         height: parent.height;
-                        text: root.busy ? "apex is responding…"
+                        text: root.busy ? "Type ahead (Enter to queue next)…"
                             : root.recording ? "listening…"
                             : "Message apex…";
                         color: Palette.text-dim;

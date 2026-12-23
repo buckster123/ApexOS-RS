@@ -1130,13 +1130,7 @@ pub(crate) fn wire_occipital(ui: &AppWindow, shared: &SharedCtx) {
         push_message(MessageItem {
             role: "user".into(),
             text: format!("🧭 go here: {url}").into(),
-            streaming: false,
-            call_id: "".into(),
-            tool_name: "".into(),
-            tool_args: "".into(),
-            tool_output: "".into(),
-            tool_status: "".into(),
-            awaiting_approval: false,
+            ..Default::default()
         });
         let text = format!(
             "(navigation) Go here next: {url}\n\nFetch and read it with web_fetch, then continue."

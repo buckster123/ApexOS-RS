@@ -15,7 +15,8 @@ pub use policy::{
     PolicyConfig, PolicyEngine, PolicyMode, Rule, YOLO_GRANT_KEY,
 };
 pub use supervisor::{
-    list_peer_ids, mesh_memory_send, seed_evolution_id, Supervisor, SupervisorCmd, ToolProxy,
+    list_peer_ids, mesh_memory_send, seed_evolution_id, PendingApprovalSnapshot, Supervisor,
+    SupervisorCmd, ToolProxy,
 };
 pub use tool_claim::{claim_tool_name, name_owner, ClaimError, NameOwner};
 pub use vast::{load_recipes, Recipe, VastInstance, VastPhase, VastState};

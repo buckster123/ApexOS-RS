@@ -197,13 +197,7 @@ pub(crate) fn wire_voice(ui: &AppWindow, shared: &SharedCtx) {
                             push_message(MessageItem {
                                 role: "user".into(),
                                 text: text.clone().into(),
-                                streaming: false,
-                                call_id: "".into(),
-                                tool_name: "".into(),
-                                tool_args: "".into(),
-                                tool_output: "".into(),
-                                tool_status: "".into(),
-                                awaiting_approval: false,
+                                ..Default::default()
                             });
                             let payload =
                                 serde_json::json!({"type":"user_prompt","text":&text}).to_string();

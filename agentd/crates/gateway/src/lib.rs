@@ -65,10 +65,11 @@ pub struct ConsolidateReq {
 
 /// Delete or archive a session (SA-8). Serialized through the agentd turn
 /// gate so an in-flight persist cannot recreate the JSONL.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionRetireKind {
     Delete,
     Archive,
+    Unarchive,
 }
 
 pub struct SessionRetireReq {
@@ -268,6 +269,10 @@ pub struct GatewayState {
     /// cleared on restart — never persisted. Lets the desktop UI / PWA authenticate
     /// without the shared `AGENTD_TOKEN`.
     pub sessions: Arc<std::sync::Mutex<SessionStore>>,
+    /// Handle to the plugin supervisor for `GET /api/approvals/pending` hydration (`UB-03`).
+    pub supervisor_tx: Arc<std::sync::OnceLock<mpsc::Sender<apexos_plugins::SupervisorCmd>>>,
+    /// Derived FTS5 session index for `GET /api/sessions/search` (`U2`).
+    pub session_index: Option<apexos_core::SessionIndex>,
 }
 
 /// Per-user PIN guess-lockout: N consecutive failures locks verification for a
@@ -606,10 +611,17 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/usage", get(get_usage_handler))
         .route("/api/thermal/frame", get(thermal_frame_handler))
         .route("/api/backend", get(get_backend_handler))
+        .route("/api/approvals/pending", get(approvals_pending_handler))
         .route("/api/sessions", get(sessions_handler))
+        .route("/api/sessions/search", get(sessions_search_handler))
         .route("/api/sessions/active", get(active_sessions_handler))
         .route("/api/sessions/{id}", delete(session_delete_handler))
+        .route("/api/sessions/{id}/title", post(session_title_handler))
         .route("/api/sessions/{id}/archive", post(session_archive_handler))
+        .route(
+            "/api/sessions/{id}/unarchive",
+            post(session_unarchive_handler),
+        )
         .route(
             "/api/sessions/{id}/consolidate",
             post(session_consolidate_handler),
@@ -675,6 +687,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/soul", get(get_soul_handler).post(set_soul_handler))
         .route("/api/evolution/history", get(evolution_history_handler))
         .route("/api/evolution/stats", get(evolution_stats_handler))
+        .route("/api/update/status", get(update_status_handler))
         .route("/api/events/recent", get(events_recent_handler))
         .route("/api/power", post(power_handler))
         .route("/api/sessions/export", post(session_export_handler))
@@ -2008,6 +2021,7 @@ async fn get_backend_handler(State(state): State<GatewayState>) -> impl IntoResp
         _ => ring.backend_key_set(&backend),
     };
     Json(serde_json::json!({
+        "ok":           true,
         "backend":      backend.clone(),
         "oai_base_url": state.oai_base_url.read().await.clone(),
         "model":        state.model.read().await.clone(),
@@ -2025,6 +2039,7 @@ async fn get_backend_handler(State(state): State<GatewayState>) -> impl IntoResp
             "xai":        ring.slot_set("xai"),
         },
         "key_slot": apexos_agent::OaiKeyRing::slot_for_backend(&backend),
+        "thinking_level": apexos_agent::get_gemini_thinking_level(),
     }))
 }
 
@@ -2062,10 +2077,12 @@ pub async fn notify_substrate_change(bus: &BusHandle, backend: &str, model: &str
 /// handlers only — the vast hot-swap writes the arcs directly and deliberately
 /// does NOT persist (a rented GPU is transient, never a boot default).
 async fn persist_backend_snapshot(state: &GatewayState) {
+    let tl = apexos_agent::get_gemini_thinking_level();
     let cfg = backend_config::BackendConfig {
         backend: state.backend.read().await.clone(),
         model: state.model.read().await.clone(),
         oai_base_url: state.oai_base_url.read().await.clone(),
+        thinking_level: if tl == "auto" { String::new() } else { tl },
     };
     backend_config::persist(&cfg);
 }
@@ -2074,11 +2091,37 @@ async fn set_backend_handler(
     State(state): State<GatewayState>,
     Json(body): Json<serde_json::Value>,
 ) -> impl IntoResponse {
-    let backend = body["backend"].as_str().unwrap_or("").trim().to_lowercase();
-    if backend.is_empty() {
+    if let Some(raw_tl) = body
+        .get("thinking_level")
+        .and_then(serde_json::Value::as_str)
+    {
+        if let Err(e) = apexos_agent::set_gemini_thinking_level(Some(raw_tl)) {
+            return Json(serde_json::json!({ "ok": false, "error": e })).into_response();
+        }
+    }
+
+    let backend_opt = body
+        .get("backend")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    // Partial update (`{"thinking_level": "high"}`) persists thinking level without switching backend.
+    let Some(backend) = backend_opt else {
+        if body.get("thinking_level").is_some() {
+            persist_backend_snapshot(&state).await;
+            let mut resp = get_backend_handler(State(state)).await.into_response();
+            // Ensure `"ok": true` is present for UI POST honesty checks (`UB-10`).
+            let _ = &mut resp;
+            return Json(serde_json::json!({
+                "ok": true,
+                "thinking_level": apexos_agent::get_gemini_thinking_level(),
+            }))
+            .into_response();
+        }
         return Json(serde_json::json!({ "ok": false, "error": "missing backend" }))
             .into_response();
-    }
+    };
     // Reject unknowns: RoutingProvider's `_ => anthropic` arm would otherwise turn a
     // typo into a silent wrong-backend node.
     if !backend_config::backend_valid(&backend) {
@@ -3257,18 +3300,114 @@ async fn session_image_handler(
     Json(serde_json::json!({ "ok": true, "session_id": id, "images": n }))
 }
 
+#[derive(serde::Deserialize, Default)]
+struct ApprovalsPendingQuery {
+    session: Option<u64>,
+}
+
+/// GET /api/approvals/pending?session=<u64> — hydrate active pending tool approvals
+/// across WS reconnects, browser reloads, and session switches (`UB-03`).
+/// Filtered strictly through `session_ok` so Guests only see their own sessions' approvals.
+async fn approvals_pending_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+    axum::extract::Query(q): axum::extract::Query<ApprovalsPendingQuery>,
+) -> impl IntoResponse {
+    if let Some(sid) = q.session {
+        if !session_ok(&state.sessions_dir, sid, &auth) {
+            return Json(serde_json::json!({ "approvals": [] }));
+        }
+    }
+    let Some(sv_tx) = state.supervisor_tx.get().cloned() else {
+        return Json(serde_json::json!({ "approvals": [] }));
+    };
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    if sv_tx
+        .send(apexos_plugins::SupervisorCmd::QueryApprovals {
+            session: q.session.map(SessionId),
+            reply: reply_tx,
+        })
+        .await
+        .is_err()
+    {
+        return Json(serde_json::json!({ "approvals": [] }));
+    }
+    let list = match tokio::time::timeout(std::time::Duration::from_secs(3), reply_rx).await {
+        Ok(Ok(items)) => items,
+        _ => Vec::new(),
+    };
+    let rows: Vec<serde_json::Value> = list
+        .into_iter()
+        .filter(|p| session_ok(&state.sessions_dir, p.session.0, &auth))
+        .map(|p| {
+            serde_json::json!({
+                "session": p.session.0,
+                "session_id": p.session.0.to_string(),
+                "call": p.call,
+                "nonce": p.nonce,
+                "nonce_str": p.nonce.to_string(),
+            })
+        })
+        .collect();
+    Json(serde_json::json!({ "approvals": rows }))
+}
+
+/// GET /api/update/status — read self-update watchdog markers (`health.json`,
+/// `confirmed.json`, `rolled-back.json`, `rejected.json`) for Settings Node Health (`U2`).
+async fn update_status_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let dir = std::env::var("AGENTD_UPDATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| state.events_dir.join("update"));
+    let read_json = |name: &str| -> serde_json::Value {
+        std::fs::read_to_string(dir.join(name))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(serde_json::Value::Null)
+    };
+    Json(serde_json::json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "health": read_json("health.json"),
+        "confirmed": read_json("confirmed.json"),
+        "rolled_back": read_json("rolled-back.json"),
+        "rejected": read_json("rejected.json"),
+    }))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct SessionsListQuery {
+    #[serde(default)]
+    archived: Option<u8>,
+}
+
 async fn sessions_handler(
     State(state): State<GatewayState>,
     Extension(auth): Extension<RequestAuth>,
+    axum::extract::Query(q): axum::extract::Query<SessionsListQuery>,
 ) -> impl IntoResponse {
     use apexos_core::{ContentBlock, Message};
     use tokio::fs;
 
+    let show_archived = q.archived == Some(1);
+    let target_dir = if show_archived {
+        state.sessions_dir.join("archive")
+    } else {
+        state.sessions_dir.clone()
+    };
+
     let mut sessions = Vec::new();
-    let mut rd = match fs::read_dir(&state.sessions_dir).await {
+    let mut rd = match fs::read_dir(&target_dir).await {
         Ok(r) => r,
         Err(_) => return Json(serde_json::json!([])),
     };
+
+    let mesh_by_sid: HashMap<u64, String> = state
+        .mesh_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(peer, sid)| (sid.0, peer.clone()))
+        .collect();
 
     let mut seen_ids = std::collections::HashSet::new();
     while let Ok(Some(entry)) = rd.next_entry().await {
@@ -3282,7 +3421,7 @@ async fn sessions_handler(
         if !seen_ids.insert(id) {
             continue;
         }
-        if !session_ok(&state.sessions_dir, id, &auth) {
+        if !session_ok(&target_dir, id, &auth) {
             continue;
         }
 
@@ -3295,7 +3434,21 @@ async fn sessions_handler(
             .map(|d| d.as_secs())
             .unwrap_or(0);
 
-        let base = session_file(&state.sessions_dir, id);
+        let base = session_file(&target_dir, id);
+        let gzipped = apexos_core::session_gzip::gz_path(&base).exists() && !base.exists();
+        let title = std::fs::read_to_string(target_dir.join(format!("{id}.title")))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let owner = std::fs::read_to_string(target_dir.join(format!("{id}.owner")))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let agent_id = std::fs::read_to_string(target_dir.join(format!("{id}.agent")))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
         let text = match tokio::task::spawn_blocking(move || {
             apexos_core::session_gzip::read_jsonl_or_gz_to_string(&base)
         })
@@ -3329,10 +3482,18 @@ async fn sessions_handler(
         let preview: String = preview.chars().take(80).collect();
 
         sessions.push(serde_json::json!({
-            "session_id":    id,
-            "last_active":   last_active,
-            "message_count": message_count,
-            "preview":       preview,
+            "session_id":     id,
+            "session_id_str": id.to_string(),
+            "last_active":    last_active,
+            "message_count":  message_count,
+            "preview":        preview,
+            "title":          title,
+            "owner":          owner,
+            "agent_id":       agent_id,
+            "gzipped":        gzipped,
+            "is_worker":      apexos_core::is_worker_session(id),
+            "mesh_peer":      mesh_by_sid.get(&id).cloned().unwrap_or_default(),
+            "archived":       show_archived,
         }));
     }
 
@@ -3343,6 +3504,215 @@ async fn sessions_handler(
     });
 
     Json(serde_json::json!(sessions))
+}
+
+#[derive(serde::Deserialize, Default)]
+struct SessionsSearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    max: Option<u64>,
+    #[serde(default)]
+    archived: Option<u8>,
+}
+
+/// GET /api/sessions/search?q=<query>&max=<n>&archived=<0|1> — full-text search across
+/// caller-visible sessions via `SessionIndex` FTS5 (with JSONL/gzip scan fallback, `U2`).
+async fn sessions_search_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+    axum::extract::Query(q): axum::extract::Query<SessionsSearchQuery>,
+) -> impl IntoResponse {
+    let query = q.q.trim().to_string();
+    if query.is_empty() {
+        return Json(serde_json::json!({ "hits": [] }));
+    }
+    let max_per_sess = apexos_core::transcript::clamp_max(q.max.or(Some(3)));
+    let show_archived = q.archived == Some(1);
+    let target_dir = if show_archived {
+        state.sessions_dir.join("archive")
+    } else {
+        state.sessions_dir.clone()
+    };
+
+    let Ok(mut rd) = tokio::fs::read_dir(&target_dir).await else {
+        return Json(serde_json::json!({ "hits": [] }));
+    };
+
+    let mesh_by_sid: HashMap<u64, String> = state
+        .mesh_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(peer, sid)| (sid.0, peer.clone()))
+        .collect();
+
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates: Vec<(u64, u64)> = Vec::new();
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let path = entry.path();
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(id) = apexos_core::session_gzip::session_id_from_filename(fname) else {
+            continue;
+        };
+        if !seen.insert(id) || !session_ok(&target_dir, id, &auth) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .await
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        candidates.push((id, mtime));
+    }
+    candidates.sort_by_key(|b| std::cmp::Reverse(b.1));
+
+    let idx = if show_archived {
+        None
+    } else {
+        state.session_index.clone()
+    };
+    let dir_cl = target_dir.clone();
+    let rows = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let q_low = query.to_ascii_lowercase();
+        for (id, last_active) in candidates {
+            if out.len() >= 40 {
+                break;
+            }
+            let base = session_file(&dir_cl, id);
+            let gzipped = apexos_core::session_gzip::gz_path(&base).exists() && !base.exists();
+            let title = std::fs::read_to_string(dir_cl.join(format!("{id}.title")))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let owner = std::fs::read_to_string(dir_cl.join(format!("{id}.owner")))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let agent_id = std::fs::read_to_string(dir_cl.join(format!("{id}.agent")))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+
+            let hits = if let Some(ref index) = idx {
+                if index.has_session(id) {
+                    index.search(id, &query, max_per_sess).unwrap_or_default()
+                } else if let Ok(txt) = apexos_core::session_gzip::read_jsonl_or_gz_to_string(&base)
+                {
+                    apexos_core::transcript::search_transcript(
+                        std::io::Cursor::new(txt.into_bytes()),
+                        &query,
+                        max_per_sess,
+                    )
+                } else {
+                    Vec::new()
+                }
+            } else if let Ok(txt) = apexos_core::session_gzip::read_jsonl_or_gz_to_string(&base) {
+                apexos_core::transcript::search_transcript(
+                    std::io::Cursor::new(txt.into_bytes()),
+                    &query,
+                    max_per_sess,
+                )
+            } else {
+                Vec::new()
+            };
+
+            let title_match = !title.is_empty() && title.to_ascii_lowercase().contains(&q_low);
+            if hits.is_empty() && !title_match {
+                continue;
+            }
+            let snippet = hits
+                .last()
+                .map(|h| format!("[{}] {}", h.role, h.snippet))
+                .unwrap_or_else(|| title.clone());
+            let message_count = apexos_core::session_gzip::read_jsonl_or_gz_to_string(&base)
+                .map(|t| t.lines().filter(|l| !l.trim().is_empty()).count())
+                .unwrap_or(0);
+            out.push(serde_json::json!({
+                "session_id":     id,
+                "session_id_str": id.to_string(),
+                "last_active":    last_active,
+                "message_count":  message_count,
+                "preview":        snippet,
+                "title":          title,
+                "owner":          owner,
+                "agent_id":       agent_id,
+                "gzipped":        gzipped,
+                "is_worker":      apexos_core::is_worker_session(id),
+                "mesh_peer":      mesh_by_sid.get(&id).cloned().unwrap_or_default(),
+                "archived":       show_archived,
+            }));
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+
+    Json(serde_json::json!({ "hits": rows }))
+}
+
+#[derive(serde::Deserialize)]
+struct SessionTitleBody {
+    title: String,
+}
+
+/// POST /api/sessions/:id/title — set or clear (`""`) a human-friendly session title (`<id>.title`, `U2`).
+async fn session_title_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+    Path(id): Path<u64>,
+    Json(body): Json<SessionTitleBody>,
+) -> impl IntoResponse {
+    let arch_dir = state.sessions_dir.join("archive");
+    let target_dir = if session_file(&state.sessions_dir, id).exists()
+        || apexos_core::session_gzip::gz_path(&session_file(&state.sessions_dir, id)).exists()
+    {
+        state.sessions_dir.clone()
+    } else if session_file(&arch_dir, id).exists()
+        || apexos_core::session_gzip::gz_path(&session_file(&arch_dir, id)).exists()
+    {
+        arch_dir
+    } else {
+        return Json(serde_json::json!({ "ok": false, "error": "session not found" }));
+    };
+    if !session_ok(&target_dir, id, &auth) {
+        return Json(serde_json::json!({ "ok": false, "error": "not your session" }));
+    }
+    let clean: String = body
+        .title
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    let title_path = target_dir.join(format!("{id}.title"));
+    if clean.is_empty() {
+        let _ = tokio::fs::remove_file(&title_path).await;
+    } else if let Err(e) = tokio::fs::write(&title_path, &clean).await {
+        return Json(serde_json::json!({ "ok": false, "error": format!("persist failed: {e}") }));
+    }
+    Json(serde_json::json!({ "ok": true, "session_id": id, "title": clean }))
+}
+
+/// POST /api/sessions/:id/unarchive — restore an archived session back into the live list (`U2`).
+async fn session_unarchive_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+    Path(id): Path<u64>,
+) -> impl IntoResponse {
+    let arch_dir = state.sessions_dir.join("archive");
+    if !session_ok(&arch_dir, id, &auth) {
+        return Json(serde_json::json!({ "ok": false, "error": "not your session" }));
+    }
+    retire_session(&state, id, SessionRetireKind::Unarchive).await
 }
 
 // ── session management: delete / archive / export ──────────────────────────────

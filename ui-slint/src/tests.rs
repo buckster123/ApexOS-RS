@@ -1262,3 +1262,102 @@ mod u1_shell_wm_auth_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod u2_chat_sessions_settings_tests {
+    use serde_json::json;
+
+    use crate::chat::{contains_fenced_code, extract_fenced_code, replay_history_send};
+    use crate::sessions::format_session_badges;
+    use crate::settings::{check_json_response_ok, format_active_provider_status};
+
+    #[test]
+    fn replay_history_preserves_thinking_error_tools_and_inline_png() {
+        // 1x1 transparent PNG in base64
+        let png_1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+        let history = vec![
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "Inspect this screenshot" },
+                    { "type": "image", "media_type": "image/png", "data": png_1x1 }
+                ]
+            }),
+            json!({
+                "role": "assistant",
+                "content": [
+                    { "type": "thinking", "thinking": "Checking image dimensions and running ls." },
+                    { "type": "text", "text": "Let me check:\n```rust\nlet x = 42;\n```" },
+                    { "type": "tool_use", "id": "101", "name": "read_file", "input": { "path": "/nope" } },
+                    { "type": "tool_use", "id": "102", "name": "list_dir", "input": { "path": "." } }
+                ]
+            }),
+            json!({
+                "role": "user",
+                "content": [
+                    { "type": "tool_result", "tool_use_id": "101", "is_error": true, "content": "Permission denied" },
+                    { "type": "tool_result", "tool_use_id": "102", "is_error": false, "content": "README.md" }
+                ]
+            }),
+        ];
+
+        let rows = replay_history_send(&history);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].role, "user");
+        assert!(
+            rows[0].image_buf.is_some(),
+            "inline PNG should decode off-thread"
+        );
+        assert_eq!(rows[1].role, "thought");
+        assert!(rows[1].text.contains("Checking image dimensions"));
+        assert_eq!(rows[2].role, "agent");
+        assert!(contains_fenced_code(&rows[2].text));
+        assert_eq!(extract_fenced_code(&rows[2].text), "let x = 42;");
+        assert_eq!(rows[3].role, "tool");
+        assert_eq!(rows[3].tool_status, "error");
+        assert_eq!(rows[3].tool_output, "Permission denied");
+        assert_eq!(rows[4].role, "tool");
+        assert_eq!(rows[4].tool_status, "done");
+    }
+
+    #[test]
+    fn settings_json_honesty_and_active_provider_status_never_mislead() {
+        assert!(check_json_response_ok(true, &json!({ "ok": true })).is_ok());
+        assert!(check_json_response_ok(true, &json!({ "models": [] })).is_ok());
+        assert_eq!(
+            check_json_response_ok(true, &json!({ "ok": false, "error": "bad key" })),
+            Err("bad key".to_string())
+        );
+        assert!(check_json_response_ok(false, &json!({})).is_err());
+
+        // Gemini node with GEMINI_API_KEY set and ANTHROPIC_API_KEY unset -> green!
+        let (ok_gem, txt_gem) = format_active_provider_status("gemini", "", false, true);
+        assert!(ok_gem);
+        assert!(txt_gem.contains("GEMINI_API_KEY configured"));
+
+        // ApexRouter local node with zero cloud keys -> green!
+        let (ok_ar, txt_ar) =
+            format_active_provider_status("apexrouter", "http://127.0.0.1:8888/v1", false, false);
+        assert!(ok_ar);
+        assert!(txt_ar.contains("8888"));
+
+        // Anthropic node without ANTHROPIC_API_KEY -> honest warning!
+        let (ok_an, _) = format_active_provider_status("anthropic", "", false, true);
+        assert!(!ok_an);
+    }
+
+    #[test]
+    fn session_badges_render_worker_mesh_agent_and_gzip() {
+        let row = json!({
+            "is_worker": true,
+            "mesh_peer": "pi-bench",
+            "agent_id": "FORGE",
+            "owner": "owner",
+            "gzipped": true
+        });
+        assert_eq!(
+            format_session_badges(&row),
+            "⚙ worker · 🛰 pi-bench · FORGE · owner · 🗜 gz"
+        );
+    }
+}

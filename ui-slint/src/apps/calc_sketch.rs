@@ -503,10 +503,7 @@ pub(crate) fn wire_calc_and_sketch(ui: &AppWindow, shared: &SharedCtx) {
                 push_message(MessageItem {
                     role: "user".into(),
                     text: "🎨 I drew something on the Sketchpad — take a look.".into(),
-                    streaming: false,
-                    call_id: "".into(), tool_name: "".into(), tool_args: "".into(),
-                    tool_output: "".into(), tool_status: "".into(),
-                    awaiting_approval: false,
+                    ..Default::default()
                 });
             }).ok();
             let prompt = serde_json::json!({
