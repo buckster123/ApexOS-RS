@@ -697,6 +697,13 @@ pub(crate) fn dispatch_event(
                     if ok && completed_tool == "notes_append" {
                         notes_auto_refresh_after_tool(&ui, &rt_notes, client_notes, base_notes);
                     }
+                    if ok {
+                        if let Some((job_id, is_review)) =
+                            imaginarium_follow_along_payload(&completed_tool, &out.content)
+                        {
+                            apply_imaginarium_follow_along(&ui, job_id, is_review);
+                        }
+                    }
                     if let Some(r) = occ {
                         apply_occipital_render(&ui, r);
                     }

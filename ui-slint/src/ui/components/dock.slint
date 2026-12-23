@@ -104,9 +104,9 @@ export component Dock inherits Rectangle {
         DockIcon { glyph: "💬"; tip: "Chat";     clicked => { root.launch-app(0); } }
         DockIcon { glyph: "🎵"; tip: "Sonus";    clicked => { root.launch-app(11); } }
         DockIcon { glyph: "📝"; tip: "Notes";    clicked => { root.launch-app(12); } }
-        DockIcon { glyph: "📁"; tip: "Files";    clicked => { root.launch-app(17); } }
-        DockIcon { glyph: "🖼"; tip: "Imagine";  clicked => { root.launch-app(20); } }
-        DockIcon { glyph: "⚙"; tip: "Settings"; clicked => { root.launch-app(4); } }
+        DockIcon { glyph: "📁"; tip: "Files";        clicked => { root.launch-app(17); } }
+        DockIcon { glyph: "🖼"; tip: "Imaginarium";  clicked => { root.launch-app(20); } }
+        DockIcon { glyph: "⚙"; tip: "Settings";     clicked => { root.launch-app(4); } }
 
         if root.windows.length > 0: Rectangle { width: 1px; background: Palette.border-hi; }
 

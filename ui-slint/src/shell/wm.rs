@@ -62,7 +62,7 @@ pub(crate) const APP_TABLE: &[(AppKind, &str)] = &[
     (AppKind::Explorer, "explorer"),
     (AppKind::Occipital, "occipital"),
     (AppKind::Board, "board"),
-    (AppKind::Imagine, "imagine"),
+    (AppKind::Imagine, "imaginarium"),
     (AppKind::Mandala, "mandala"),
 ];
 
@@ -79,9 +79,13 @@ pub(crate) fn kind_slug(k: AppKind) -> &'static str {
 }
 
 pub(crate) fn kind_from_slug(s: &str) -> Option<AppKind> {
+    let trimmed = s.trim();
+    if trimmed == "imagine" {
+        return Some(AppKind::Imagine);
+    }
     APP_TABLE
         .iter()
-        .find(|(_, sl)| *sl == s.trim())
+        .find(|(_, sl)| *sl == trimmed)
         .map(|(k, _)| *k)
 }
 
@@ -139,7 +143,7 @@ pub(crate) const START_CATALOG: &[(i32, &str, &str, bool)] = &[
     (4, "⚙", "Settings", false),
     (16, "🧮", "Calculator", false),
     (17, "📁", "Files", false),
-    (20, "🖼", "Imagine", false),
+    (20, "🖼", "Imaginarium", false),
     (2, "🌡", "Sensors", true),
     (5, "⌨", "Terminal", true),
     (6, "⚖", "Council", true),
@@ -244,7 +248,14 @@ pub(crate) fn geom_note_id(model: &Rc<slint::VecModel<WindowDesc>>, id: i32) {
 }
 
 pub(crate) fn geom_lookup(kind: AppKind) -> Option<GeomRec> {
-    GEOM_STORE.with(|s| s.borrow(UiThread::current()).get(kind_slug(kind)).copied())
+    GEOM_STORE.with(|s| {
+        let map = s.borrow(UiThread::current());
+        map.get(kind_slug(kind)).copied().or_else(|| {
+            (kind == AppKind::Imagine)
+                .then(|| map.get("imagine").copied())
+                .flatten()
+        })
+    })
 }
 
 /// Debounced flush — the 2s timer body. Temp+rename so a mid-write crash
@@ -451,7 +462,7 @@ pub(crate) fn kind_title(k: AppKind) -> &'static str {
         AppKind::Explorer => "Files",
         AppKind::Occipital => "Occipital",
         AppKind::Board => "Work Board",
-        AppKind::Imagine => "Imagine",
+        AppKind::Imagine => "Imaginarium",
         AppKind::Mandala => "Mandalas",
     }
 }
@@ -480,7 +491,7 @@ pub(crate) fn default_geom(kind: AppKind, n: i32) -> (f32, f32, f32, f32) {
         AppKind::Explorer => (680.0, 520.0),
         AppKind::Occipital => (720.0, 620.0),
         AppKind::Board => (1040.0, 600.0), // 6 columns since the WORKERS lane (W1a)
-        AppKind::Imagine => (900.0, 640.0),
+        AppKind::Imagine => (940.0, 650.0),
         AppKind::Mandala => (640.0, 620.0),
     };
     let step = (n % 6) as f32 * 30.0;
@@ -640,7 +651,10 @@ fn stop_app_media_on_close(ui: &AppWindow, kind: AppKind) {
         AppKind::Sonus => ui.invoke_stop_sonus(),
         AppKind::AudioEditor => media_player_stop_surface(ui, MediaSurface::AudioEditor),
         AppKind::Explorer => media_player_stop_surface(ui, MediaSurface::Explorer),
-        AppKind::Imagine => imagine_player_reset(ui, "idle"),
+        AppKind::Imagine => {
+            imagine_player_reset(ui, "idle");
+            media_player_stop_surface(ui, MediaSurface::Imaginarium);
+        }
         _ => {}
     }
 }
@@ -779,6 +793,9 @@ pub(crate) fn wire_window_manager(
         let uw = ui.as_weak();
         ui.on_minimize_window(move |id| {
             if let Some(ui) = uw.upgrade() {
+                if let Some(d) = wm_index_by_id(&w, id).and_then(|i| w.row_data(i)) {
+                    stop_app_media_on_close(&ui, d.kind);
+                }
                 wm_update_row(&w, id, |d| d.minimized = true);
                 wm_refocus_top(&ui, &w);
             }
@@ -836,6 +853,9 @@ pub(crate) fn wire_window_manager(
                     wm_focus(&ui, &w, id);
                 } else if ui.get_focused_id() == id {
                     // Clicking the already-focused window minimizes it (Windows-style).
+                    if let Some(d) = wm_index_by_id(&w, id).and_then(|i| w.row_data(i)) {
+                        stop_app_media_on_close(&ui, d.kind);
+                    }
                     wm_update_row(&w, id, |d| d.minimized = true);
                     wm_refocus_top(&ui, &w);
                 } else {

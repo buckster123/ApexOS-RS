@@ -104,20 +104,32 @@ design undone in one line.
 ## The human surfaces
 
 - **Browser studio** — already shipped by Imaginarium itself at
-  `http://127.0.0.1:8791/` (paste the token once). Works today on any node.
-- **ui-slint "Imagine" app** (🖼, in the Start menu's everyday apps) — the
-  native kiosk/desktop surface: prompt + model/aspect/count chips →
-  `POST /v1/images/generations` → still preview (bytes decoded off-thread →
-  `SharedPixelBuffer`, no temp files) + the node's shared jobs rail (the
-  agent's MCP jobs appear there too). Video and craft-render jobs **play
-  in-app** — an ffmpeg-pipe player (fetch-to-cache → poster → rawvideo frames
-  on a Slint timer + audio via `aplay`; design in `docs/imagine-studio.md`).
-  Honest states: node-offline banner, token-rejected banner, a distinct
-  **NO TOKEN** state, busy guard. The studio arc (`docs/imagine-studio.md`)
-  completed A1–A7 (video generation, ChainBar edges, cinema pipeline `#297`,
-  the cutting-room timeline `#298`, Sonus scoring `#299`, image edit flow
-  `#300`, the craft skill `#301`). Still parked in `BACKLOG.md`:
-  follow-along auto-reveal, `imagine_save`.
+  `http://127.0.0.1:8791/` (including Live 60fps VJ Stage `/#/vj/:id` and LAN
+  Screening Room `/#/reviews`).
+- **ui-slint "Imaginarium" Studio Mk2** (🖼, canonical slug `"imaginarium"` with
+  backward-compatible `"imagine"` alias for saved reflexes/procedures, `U4`) —
+  native 5-mode studio (`🖼 IMG`, `🎞 VID`, `🧊 CRAFT`, `🎛 FORGE`, `✂ CUT`):
+  - **Dynamic Multi-Provider Catalog & `$0` Preflight Estimates:** Queries
+    `GET /v1/models` dynamically (Nano Banana 3 1K–8K/RGBA/SVG, Gemini Omni 1.2,
+    Grok 2.0 / Video 1.5 / 1.5-lite, MiniMax H3, self-hosted LTX-2.5/Wan 2.2),
+    supports `21:9` anamorphic aspect ratios, and displays live `$0`
+    `POST /v1/estimate` preflight cost pills (`D15`).
+  - **Audio Rail, `?i=N` Layer Selector, Workspace Media Import & `imagine_save`:**
+    Plays audio library jobs via `media_player.rs` (`MediaSurface::Imaginarium`),
+    exposes `#1..#N` multi-asset / decomposed RGBA layer switching (`?i=N`) +
+    `◇ LAYERS` (`POST /v1/images/decompose`), imports workspace files via
+    `POST /v1/library/import`, auto-reveals latch-aware on `imaginarium_*` WS
+    `ToolResult` events, and pulls any library asset into `<workspace>/imaginarium/`
+    via **`💾 SAVE`** (`POST /api/imaginarium/save`) or the **`imagine_save`**
+    supervisor virtual tool (`Beneath`-confined).
+  - **`$0` Local Craft Deck, Forge Mk2 & Screening Room Inbox:** Drives local
+    Blender 5.2 3D (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`,
+    queued sequentially with `no_wait=true`) and Animated SVG (`lower_third`,
+    `rubber_stamp`, `terminal_type`, `kinetic_lyrics`, `custom`, VP9 alpha WebM),
+    Visual/Audio Forge Mk2 preset capture/render + 1-click VJ browser stage,
+    native `/v1/reviews` A/B Screening Room candidate preview & voting, and
+    Cutting Room v1.1 (`-96 dB` mute, `dip_black` / `flash_white` / `dissolve`
+    transitions, and master-clock transparent `image_overlays`).
 
   **How the app gets its reach** (base URL + LAN token): env
   (`IMAGINARIUM_URL`/`IMAGINARIUM_TOKEN`) wins when set — dev shells can export.

@@ -1,19 +1,17 @@
-//! Imaginarium Studio (`🖼`), Cutting Room timeline, bounded poster cache (`UB-05`), and video player.
+//! Imaginarium Studio Mk2 (`🖼`, `U4`), Cutting Room v1.1 timeline, `$0` Local Craft Deck
+//! (Blender 5.2 3D & Animated SVG), Visual/Audio Forge Mk2 + Screening Room Review Inbox,
+//! bounded poster cache (`UB-05`), multi-asset `?i=N` layer selector, and video/audio player.
 
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 use slint::Model;
 
 use crate::*;
-// ── Imagine (🖼) — the Imaginarium studio window (docs/imaginarium.md) ────────
-// ui-slint is a thin HTTP client of the node-local Imaginarium daemon. Base URL
-// and LAN token ride the SAME env vars the agentd MCP proxy uses
-// (IMAGINARIUM_URL / IMAGINARIUM_TOKEN — agentd's env reaches the MCP proxy;
-// the kiosk unit loads only ui.env, so this UI fetches reach via
-// GET /api/imaginarium). The xAI key never appears here — that's the whole seam.
+
+// ── Imaginarium Studio (`🖼`) — node-local Imaginarium daemon client (`docs/imaginarium.md`) ──
 
 pub(crate) fn imagine_base_url() -> String {
     std::env::var("IMAGINARIUM_URL")
@@ -23,13 +21,7 @@ pub(crate) fn imagine_base_url() -> String {
         .unwrap_or_else(|| "http://127.0.0.1:8791".to_string())
 }
 
-/// The resolved (base, token) the Imagine callbacks use per call. Seeded from
-/// env at boot; on a DESKTOP node (winit window in the user's session — no
-/// /etc/agentd/env in sight, the file is 0600 root) the token arrives later
-/// from agentd's `GET /api/imaginarium`, so callbacks must re-read every
-/// invocation instead of baking a client at boot. Env wins when set.
-pub(crate) static IMAGINE_REACH: std::sync::OnceLock<std::sync::Mutex<(String, String)>> =
-    std::sync::OnceLock::new();
+pub(crate) static IMAGINE_REACH: OnceLock<std::sync::Mutex<(String, String)>> = OnceLock::new();
 
 pub(crate) fn imagine_reach_cell() -> &'static std::sync::Mutex<(String, String)> {
     IMAGINE_REACH.get_or_init(|| {
@@ -47,9 +39,13 @@ pub(crate) fn imagine_reach() -> (String, String) {
         .unwrap_or_else(|e| e.into_inner().clone())
 }
 
-/// Heal the operator-footgun forms a hand-set token can take: surrounding
-/// whitespace and one pair of matching quotes (a shell `export T="…"` keeps
-/// them; systemd strips them — this makes both paths agree). Pure, tested.
+/// Sequential client-side lock for `$0` local Blender 5.2 renders so rapid UI clicks
+/// queue cleanly one-at-a-time instead of spawning overlapping heavy EEVEE/Cycles renders.
+fn blender_render_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
 pub(crate) fn imagine_token_clean(raw: &str) -> String {
     let t = raw.trim();
     let t = if t.len() >= 2
@@ -65,10 +61,6 @@ pub(crate) fn imagine_token_clean(raw: &str) -> String {
 /// A jobs-rail row in Send form: (id, mode, status, model, when, err, prompt).
 pub(crate) type ImagineRow = (String, String, String, String, String, String, String);
 
-/// Rows for the jobs rail from a `GET /v1/jobs` body (array of JobListItem).
-/// Pure — malformed entries are skipped, a non-array yields no rows. Model is
-/// shown without the shared "grok-imagine-" stem; created_at keeps its
-/// date+minute prefix (RFC3339 "T" and SQLite " " both read fine).
 pub(crate) fn imagine_job_rows(v: &Value) -> Vec<ImagineRow> {
     let Some(arr) = v.as_array() else {
         return Vec::new();
@@ -114,8 +106,6 @@ pub(crate) fn imagine_job_rows(v: &Value) -> Vec<ImagineRow> {
         .collect()
 }
 
-/// One line summarizing a finished generation for the note strip: cost when the
-/// JobResult carries usage, plus a multi-image reminder (only 00 previews here).
 pub(crate) fn imagine_done_note(job: &Value, n: u32) -> String {
     let cost = job
         .get("usage")
@@ -131,8 +121,601 @@ pub(crate) fn imagine_done_note(job: &Value, n: u32) -> String {
     format!("done{cost}{extra}")
 }
 
-/// Attach the LAN token (when present) to a request — every /v1 call carries
-/// auth explicitly; there is no default-header client to forget it in.
+// ── Dynamic Catalog (`GET /v1/models`) & Free Preflight Estimate (`POST /v1/estimate`) ──
+
+pub(crate) type ChoiceTuple = (String, String, String);
+
+pub(crate) fn default_image_model_choices() -> Vec<ChoiceTuple> {
+    vec![
+        ("auto".into(), "AUTO".into(), "daemon default".into()),
+        (
+            "gemini-3.1-flash-image-preview".into(),
+            "NB3 (GEMINI)".into(),
+            "1K-8K · RGBA · SVG".into(),
+        ),
+        (
+            "grok-imagine-image-2.0".into(),
+            "GROK 2.0".into(),
+            "xAI v2".into(),
+        ),
+        (
+            "grok-imagine-image-quality".into(),
+            "QUALITY".into(),
+            "xAI quality".into(),
+        ),
+        (
+            "grok-imagine-image".into(),
+            "FAST".into(),
+            "xAI fast".into(),
+        ),
+    ]
+}
+
+pub(crate) fn default_video_model_choices() -> Vec<ChoiceTuple> {
+    vec![
+        ("auto".into(), "AUTO".into(), "daemon default".into()),
+        (
+            "grok-imagine-video-1.5".into(),
+            "V1.5".into(),
+            "xAI 1080p".into(),
+        ),
+        (
+            "grok-imagine-video-1.5-lite".into(),
+            "V1.5 LITE".into(),
+            "xAI fast".into(),
+        ),
+        (
+            "gemini-omni-1.2-flash".into(),
+            "OMNI 1.2".into(),
+            "Google".into(),
+        ),
+        (
+            "minimax-hailuo-3-max".into(),
+            "H3 MAX".into(),
+            "MiniMax".into(),
+        ),
+        (
+            "ltx-2.5".into(),
+            "LTX-2.5 ($0)".into(),
+            "open weights".into(),
+        ),
+        (
+            "wan-2.2-animate".into(),
+            "WAN 2.2 ($0)".into(),
+            "open weights".into(),
+        ),
+    ]
+}
+
+pub(crate) fn default_blender_preset_choices() -> Vec<ChoiceTuple> {
+    vec![
+        (
+            "motion_guide".into(),
+            "MOTION GUIDE".into(),
+            "3D camera choreography".into(),
+        ),
+        (
+            "parallax_3d".into(),
+            "2.5D PARALLAX".into(),
+            "uses selected RGBA layers".into(),
+        ),
+        (
+            "audio_reactive".into(),
+            "AUDIO REACTIVE".into(),
+            "uses selected audio job".into(),
+        ),
+        (
+            "emblem_3d".into(),
+            "3D EMBLEM".into(),
+            "extrudes RGBA/SVG logo".into(),
+        ),
+    ]
+}
+
+pub(crate) fn default_svg_preset_choices() -> Vec<ChoiceTuple> {
+    vec![
+        (
+            "lower_third".into(),
+            "LOWER THIRD".into(),
+            "broadcast title bar".into(),
+        ),
+        (
+            "rubber_stamp".into(),
+            "STAMP".into(),
+            "impact stamp overlay".into(),
+        ),
+        (
+            "terminal_type".into(),
+            "TERMINAL".into(),
+            "CRT telemetry typing".into(),
+        ),
+        (
+            "kinetic_lyrics".into(),
+            "KINETIC".into(),
+            "timed phrase bursts".into(),
+        ),
+        (
+            "custom".into(),
+            "CUSTOM SVG".into(),
+            "raw <svg> or NB3 job".into(),
+        ),
+    ]
+}
+
+pub(crate) fn default_visual_preset_choices() -> Vec<ChoiceTuple> {
+    vec![
+        (
+            "obsidian_meridian".into(),
+            "OBSIDIAN MERIDIAN".into(),
+            "WGSL 60fps".into(),
+        ),
+        (
+            "aurora_cathedral".into(),
+            "AURORA CATHEDRAL".into(),
+            "WGSL 60fps".into(),
+        ),
+        (
+            "cyber_synchrotron".into(),
+            "SYNCHROTRON".into(),
+            "WGSL 60fps".into(),
+        ),
+        (
+            "solar_caustics".into(),
+            "SOLAR CAUSTICS".into(),
+            "WGSL 60fps".into(),
+        ),
+    ]
+}
+
+pub(crate) fn compact_model_chip_label(id: &str, display: &str, approx_usd: f64) -> String {
+    let label = match id {
+        "gemini-3.1-flash-image-preview" | "nano-banana-3" | "nb3" => "NB3 (GEMINI)".to_string(),
+        "grok-imagine-image-2.0" => "GROK 2.0".to_string(),
+        "grok-imagine-image-quality" => "QUALITY".to_string(),
+        "grok-imagine-image" => "FAST".to_string(),
+        "grok-imagine-video-1.5" => "V1.5".to_string(),
+        "grok-imagine-video-1.5-lite" => "V1.5 LITE".to_string(),
+        "grok-imagine-video" => "GROK VID".to_string(),
+        "gemini-omni-1.2-flash" => "OMNI 1.2".to_string(),
+        "minimax-hailuo-3-max" => "H3 MAX".to_string(),
+        "minimax-hailuo-3-turbo" => "H3 TURBO".to_string(),
+        "minimax-hailuo-3-lipsync" => "H3 LIPSYNC".to_string(),
+        _ if !display.trim().is_empty() => display.trim().chars().take(16).collect(),
+        _ => id.chars().take(16).collect(),
+    };
+    if approx_usd == 0.0 && !label.contains("$0") {
+        format!("{label} ($0)")
+    } else {
+        label
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ParsedCatalog {
+    pub(crate) image_models: Vec<ChoiceTuple>,
+    pub(crate) video_models: Vec<ChoiceTuple>,
+    pub(crate) blender_ready: bool,
+    pub(crate) blender_version: String,
+    pub(crate) blender_presets: Vec<ChoiceTuple>,
+    pub(crate) svg_renderer: String,
+}
+
+/// Pure parser for `GET /v1/models` response payload (`U4`).
+pub(crate) fn parse_models_catalog(v: &Value) -> ParsedCatalog {
+    let mut img = vec![("auto".into(), "AUTO".into(), "daemon default".into())];
+    let mut vid = vec![("auto".into(), "AUTO".into(), "daemon default".into())];
+
+    if let Some(arr) = v.get("models").and_then(Value::as_array) {
+        for m in arr {
+            let Some(id) = m.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let kind = m.get("kind").and_then(Value::as_str).unwrap_or("");
+            let display = m.get("display").and_then(Value::as_str).unwrap_or(id);
+            let provider = m.get("provider").and_then(Value::as_str).unwrap_or("");
+            let approx = m
+                .get("approx_usd_unit")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.01);
+            let chip = compact_model_chip_label(id, display, approx);
+            match kind {
+                "image" => img.push((id.to_string(), chip, provider.to_string())),
+                "video" => vid.push((id.to_string(), chip, provider.to_string())),
+                _ => {}
+            }
+        }
+    }
+    if img.len() <= 1 {
+        img = default_image_model_choices();
+    }
+    if vid.len() <= 1 {
+        vid = default_video_model_choices();
+    }
+
+    let blender = v.get("blender").unwrap_or(&Value::Null);
+    let blender_ready = blender
+        .get("ready")
+        .or_else(|| blender.get("available"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let blender_version = blender
+        .get("version")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mut blender_presets = Vec::new();
+    if let Some(arr) = blender.get("presets").and_then(Value::as_array) {
+        for p in arr {
+            let id = p
+                .get("id")
+                .or_else(|| p.get("preset"))
+                .or_else(|| p.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !id.is_empty() {
+                let label = id.replace('_', " ").to_ascii_uppercase();
+                let desc = p
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                blender_presets.push((id.to_string(), label, desc));
+            }
+        }
+    }
+    if blender_presets.is_empty() {
+        blender_presets = default_blender_preset_choices();
+    }
+
+    let svg = v.get("svg").unwrap_or(&Value::Null);
+    let svg_renderer = svg
+        .get("renderer")
+        .or_else(|| svg.get("backend"))
+        .or_else(|| svg.as_str().map(|_| svg))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+
+    ParsedCatalog {
+        image_models: img,
+        video_models: vid,
+        blender_ready,
+        blender_version,
+        blender_presets,
+        svg_renderer,
+    }
+}
+
+/// Pure formatter for `POST /v1/estimate` response (`CostEstimate`, `D15`).
+pub(crate) fn format_estimate_pill(est: &Value) -> (String, String) {
+    let usd = est
+        .get("estimated_usd")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    let model = est.get("model").and_then(Value::as_str).unwrap_or("");
+    let note = est
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let pill = if usd <= 0.0001 {
+        "$0.00 local".to_string()
+    } else if usd < 0.10 {
+        format!("~${usd:.3}")
+    } else {
+        format!("~${usd:.2}")
+    };
+    let summary = if !model.is_empty() && !note.is_empty() {
+        format!("estimate ({model}): {pill} — {note}")
+    } else if !note.is_empty() {
+        format!("estimate: {pill} — {note}")
+    } else {
+        String::new()
+    };
+    (pill, summary)
+}
+
+/// Pure builder for `POST /v1/craft/blender/render?no_wait=true`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_blender_render_body(
+    preset: &str,
+    camera_move: &str,
+    palette: &str,
+    dur_s: i32,
+    aspect_ratio: &str,
+    selected_job: &str,
+    selected_job_kind: &str,
+    note: &str,
+) -> Value {
+    let mut body = serde_json::json!({
+        "preset": preset,
+        "camera_move": camera_move,
+        "palette": palette,
+        "dur_s": (dur_s.clamp(1, 30)) as f64,
+        "aspect_ratio": aspect_ratio,
+        "fps": 24,
+    });
+    if !selected_job.is_empty() {
+        if preset == "audio_reactive" && selected_job_kind == "audio" {
+            body["audio_job_id"] = Value::String(format!("library:{selected_job}"));
+        } else if matches!(preset, "parallax_3d" | "emblem_3d") {
+            body["source_job_id"] = Value::String(format!("library:{selected_job}"));
+        }
+    }
+    if !note.trim().is_empty() {
+        body["note"] = Value::String(note.trim().chars().take(160).collect());
+    }
+    body
+}
+
+/// Pure builder for `POST /v1/craft/svg/render`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_svg_render_body(
+    preset: &str,
+    prompt_or_xml: &str,
+    subtitle: &str,
+    theme: &str,
+    dur_s: i32,
+    aspect_ratio: &str,
+    transparent: bool,
+    selected_job: &str,
+) -> Value {
+    let dur = (dur_s.clamp(1, 30)) as f64;
+    let trimmed = prompt_or_xml.trim();
+    let mut body = serde_json::json!({
+        "preset": preset,
+        "theme": theme,
+        "dur_s": dur,
+        "fps": 24,
+        "aspect_ratio": aspect_ratio,
+        "transparent": transparent,
+    });
+    match preset {
+        "custom" => {
+            if trimmed.starts_with("<svg") || trimmed.contains("<svg") {
+                body["svg_xml"] = Value::String(trimmed.to_string());
+            } else if !selected_job.is_empty() {
+                body["source_job_id"] = Value::String(format!("library:{selected_job}"));
+            } else {
+                let title = if trimmed.is_empty() {
+                    "APEXOS"
+                } else {
+                    trimmed
+                };
+                body["preset"] = Value::String("lower_third".into());
+                body["title"] = Value::String(title.to_string());
+            }
+        }
+        "terminal_type" => {
+            let lines: Vec<Value> = if trimmed.is_empty() {
+                vec![
+                    Value::String("APEXOS COLONY NODE :: ONLINE".into()),
+                    Value::String("IMAGINARIUM CRAFT ENGINE :: $0 LOCAL".into()),
+                ]
+            } else {
+                trimmed
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(|l| Value::String(l.to_string()))
+                    .collect()
+            };
+            body["title"] = Value::String(if subtitle.trim().is_empty() {
+                "APEXOS TELEMETRY".to_string()
+            } else {
+                subtitle.trim().to_string()
+            });
+            body["lines"] = Value::Array(lines);
+        }
+        "kinetic_lyrics" => {
+            let phrases: Vec<&str> = if trimmed.is_empty() {
+                vec!["COGNITIVE COLONY", "PURE RUST", "IMAGINARIUM MK2"]
+            } else {
+                trimmed
+                    .split(['\n', '|'])
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            };
+            let n = phrases.len().max(1);
+            let slot = dur / (n as f64);
+            let cues: Vec<Value> = phrases
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    serde_json::json!({
+                        "text": text,
+                        "start_s": (i as f64) * slot,
+                        "end_s": ((i + 1) as f64) * slot,
+                    })
+                })
+                .collect();
+            body["cues"] = Value::Array(cues);
+        }
+        _ => {
+            body["title"] = Value::String(if trimmed.is_empty() {
+                "APEXOS STUDIO".to_string()
+            } else {
+                trimmed.to_string()
+            });
+            if !subtitle.trim().is_empty() {
+                body["subtitle"] = Value::String(subtitle.trim().to_string());
+            }
+        }
+    }
+    body
+}
+
+/// Extract multi-asset / decomposed RGBA layer entries (`?i=N`) from a `JobResult`.
+pub(crate) fn extract_job_assets(job: &Value) -> Vec<(i32, String, String)> {
+    let Some(arr) = job.get("assets").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .enumerate()
+        .map(|(ix, a)| {
+            let kind = a
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("image")
+                .to_string();
+            let raw_label = a
+                .get("label")
+                .or_else(|| a.get("role"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let label = if raw_label.is_empty() {
+                format!("#{}", ix + 1)
+            } else {
+                format!("#{} {}", ix + 1, raw_label)
+            };
+            (ix as i32, label, kind)
+        })
+        .collect()
+}
+
+/// Classify a `JobResult` into `"image"` | `"audio"` | `"video"` | `""` so audio jobs
+/// never hit video `ffprobe -select_streams v:0` and falsely report `"ffprobe missing"`.
+pub(crate) fn classify_job_media_kind(job: &Value, asset_index: usize) -> &'static str {
+    if let Some(kind) = job
+        .get("assets")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.get(asset_index).or_else(|| arr.first()))
+        .and_then(|a| a.get("kind"))
+        .and_then(Value::as_str)
+    {
+        match kind {
+            "image" => return "image",
+            "audio" => return "audio",
+            "video" => return "video",
+            _ => {}
+        }
+    }
+    let mode = job.get("mode").and_then(Value::as_str).unwrap_or("");
+    if mode.starts_with("image") {
+        "image"
+    } else if mode.starts_with("audio")
+        || mode.contains("music")
+        || mode.contains("sfx")
+        || mode.contains("speech")
+    {
+        "audio"
+    } else if !mode.is_empty() {
+        "video"
+    } else {
+        ""
+    }
+}
+
+/// Sniff WS `Event::ToolResult` for `imaginarium_*` job/render/review completions (`U4`).
+/// Returns `Some((optional_job_id, is_review))` when the studio should refresh & latch-aware reveal.
+pub(crate) fn imaginarium_follow_along_payload(
+    tool_name: &str,
+    content: &Value,
+) -> Option<(Option<String>, bool)> {
+    // Pure read-only catalog/list queries never auto-pop the window.
+    if matches!(
+        tool_name,
+        "imaginarium_models"
+            | "imaginarium_estimate"
+            | "imaginarium_jobs_list"
+            | "imaginarium_job_status"
+    ) {
+        return None;
+    }
+
+    fn parse_inner(v: &Value) -> Option<Value> {
+        if v.is_object() {
+            return Some(v.clone());
+        }
+        if let Some(s) = v.as_str() {
+            if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                if parsed.is_object() {
+                    return Some(parsed);
+                }
+            }
+        }
+        if let Some(arr) = v.as_array() {
+            for item in arr {
+                if item.get("type").and_then(Value::as_str) == Some("text") {
+                    if let Some(s) = item.get("text").and_then(Value::as_str) {
+                        if let Ok(parsed) = serde_json::from_str::<Value>(s) {
+                            if parsed.is_object() {
+                                return Some(parsed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    let obj = parse_inner(content);
+    let is_imag_tool = tool_name.starts_with("imaginarium_");
+
+    if let Some(ref o) = obj {
+        if o.get("review")
+            .and_then(|r| r.get("review_id"))
+            .and_then(Value::as_str)
+            .is_some()
+            || tool_name == "imaginarium_review_create"
+        {
+            return Some((None, true));
+        }
+        let jid = o
+            .get("job_id")
+            .or_else(|| o.get("capture").and_then(|c| c.get("job_id")))
+            .or_else(|| o.get("render").and_then(|r| r.get("job_id")))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let looks_like_imag_job = is_imag_tool
+            || (jid.is_some()
+                && (o.get("library_ref").is_some()
+                    || o.get("assets").is_some()
+                    || o.get("mode").and_then(Value::as_str).is_some_and(|m| {
+                        m.starts_with("image_")
+                            || m.starts_with("video_")
+                            || m.starts_with("audio_")
+                            || m == "craft_export"
+                    })));
+        if looks_like_imag_job {
+            return Some((jid, false));
+        }
+    } else if is_imag_tool {
+        return Some((None, tool_name == "imaginarium_review_create"));
+    }
+    None
+}
+
+/// Apply WS follow-along reveal + rail refresh on the Slint UI thread (`U4`).
+pub(crate) fn apply_imaginarium_follow_along(
+    ui: &AppWindow,
+    job_id: Option<String>,
+    is_review: bool,
+) {
+    WINDOWS.with(|w| {
+        if let Some(model) = w.borrow(UiThread::current()).as_ref() {
+            if wm_index_by_kind(model, AppKind::Imagine).is_none() {
+                agent_open_window(ui, model, AppKind::Imagine, false);
+            }
+        }
+    });
+    ui.invoke_refresh_imagine();
+    if is_review {
+        ui.set_imagine_gen_mode("forge".into());
+        let ib = ui.global::<ImaginariumBridge>();
+        ib.set_forge_subtab("reviews".into());
+        ib.invoke_refresh_reviews();
+    } else if let Some(jid) = job_id {
+        if !ui.get_imagine_busy() {
+            ui.invoke_imagine_pick_job(jid.into());
+        }
+    }
+}
+
 pub(crate) fn imagine_auth(req: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
     if token.is_empty() {
         req
@@ -141,9 +724,6 @@ pub(crate) fn imagine_auth(req: reqwest::RequestBuilder, token: &str) -> reqwest
     }
 }
 
-/// GET /v1/jobs?limit=40 → Ok(rows) | Err("auth"|"offline"). 401/403 = the
-/// token is wrong; anything else unreachable/broken = offline (the view says
-/// which). Never panics — an unparsable 200 is just zero rows.
 pub(crate) async fn imagine_fetch_jobs(
     client: &reqwest::Client,
     base: &str,
@@ -163,7 +743,6 @@ pub(crate) async fn imagine_fetch_jobs(
     }
 }
 
-/// GET /v1/jobs/{id} → the full JobResult (Null on any failure).
 pub(crate) async fn imagine_fetch_job(
     client: &reqwest::Client,
     base: &str,
@@ -178,17 +757,17 @@ pub(crate) async fn imagine_fetch_job(
     }
 }
 
-/// GET /v1/library/{job_id}/content → decoded RGBA (w, h, pixels), ready to
-/// cross to the Slint thread (the slint::Image itself is not Send — the pixel
-/// buffer is built inside the invoke closure, the thermal-heatmap idiom).
-pub(crate) async fn imagine_fetch_preview(
+pub(crate) async fn imagine_fetch_preview_indexed(
     client: &reqwest::Client,
     base: &str,
     token: &str,
     job_id: &str,
+    asset_index: u32,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let resp = imagine_auth(
-        client.get(format!("{base}/v1/library/{job_id}/content")),
+        client
+            .get(format!("{base}/v1/library/{job_id}/content"))
+            .query(&[("i", asset_index)]),
         token,
     )
     .timeout(std::time::Duration::from_secs(30))
@@ -202,14 +781,13 @@ pub(crate) async fn imagine_fetch_preview(
         .bytes()
         .await
         .map_err(|e| format!("read failed: {e}"))?;
-    let img = image::load_from_memory(&bytes).map_err(|e| format!("decode failed: {e}"))?;
+    let img = image::load_from_memory(&bytes)
+        .map_err(|e| format!("decode failed (SVG/vector assets save via 💾 SAVE): {e}"))?;
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
     Ok((w, h, rgba.into_raw()))
 }
 
-/// POST a generation body to the node and unwrap the JobResult envelope —
-/// shared by image gen (synchronous upstream) and video submit (`no_wait`).
 pub(crate) async fn imagine_post_job(
     client: &reqwest::Client,
     base: &str,
@@ -219,9 +797,6 @@ pub(crate) async fn imagine_post_job(
 ) -> Result<Value, String> {
     let resp = imagine_auth(client.post(format!("{base}{path}")), token)
         .json(body)
-        // Image gen is synchronous upstream — a quality 4-image batch takes a
-        // while; be patient rather than strand a paid render. no_wait video
-        // submits return in seconds regardless.
         .timeout(std::time::Duration::from_secs(180))
         .send()
         .await
@@ -235,15 +810,14 @@ pub(crate) async fn imagine_post_job(
         let msg = body
             .get("error")
             .and_then(Value::as_str)
-            .unwrap_or("generation failed");
+            .unwrap_or("request failed");
         return Err(format!("HTTP {code}: {msg}"));
     }
     Ok(body)
 }
 
-/// POST /v1/images/generations. `model` is the chip slug — "auto" omits the
-/// field (server default), "image"/"quality" pass through (ModelId aliases).
-pub(crate) async fn imagine_generate_call(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn imagine_generate_call_v2(
     client: &reqwest::Client,
     base: &str,
     token: &str,
@@ -251,18 +825,32 @@ pub(crate) async fn imagine_generate_call(
     model: &str,
     aspect: &str,
     n: u32,
+    resolution: &str,
+    transparent: bool,
+    svg_format: bool,
 ) -> Result<Value, String> {
     let mut body = serde_json::json!({ "prompt": prompt, "n": n, "aspect_ratio": aspect });
-    if model != "auto" {
+    if model != "auto" && !model.is_empty() {
         body["model"] = Value::String(model.to_string());
+    }
+    let is_nb3 = matches!(
+        model,
+        "gemini-3.1-flash-image-preview" | "nano-banana-3" | "nb3"
+    );
+    if is_nb3 {
+        if !resolution.is_empty() {
+            body["resolution"] = Value::String(resolution.to_string());
+        }
+        if transparent {
+            body["background"] = Value::String("transparent".into());
+        }
+        if svg_format {
+            body["output_format"] = Value::String("svg".into());
+        }
     }
     imagine_post_job(client, base, token, "/v1/images/generations", &body).await
 }
 
-/// Build the video submit request. Pure — returns (route, body). A "video"
-/// source = an extension (continue the clip); an "image" source = I2V via a
-/// `library:` ref (U1 — resolved on the node, never expires); no source = T2V.
-/// Always `no_wait` — the rail polls, the human keeps working.
 pub(crate) fn imagine_video_body(
     prompt: &str,
     model: &str,
@@ -279,7 +867,7 @@ pub(crate) fn imagine_video_body(
             "duration": duration.clamp(2, 10),
             "no_wait": true,
         });
-        if model != "auto" {
+        if model != "auto" && !model.is_empty() {
             body["model"] = Value::String(model.to_string());
         }
         ("/v1/videos/extensions", body)
@@ -292,7 +880,7 @@ pub(crate) fn imagine_video_body(
         if source_kind == "image" && !source_id.is_empty() {
             body["image"] = Value::String(format!("library:{source_id}"));
         }
-        if model != "auto" {
+        if model != "auto" && !model.is_empty() {
             body["model"] = Value::String(model.to_string());
         }
         if !resolution.is_empty() && resolution != "default" {
@@ -305,20 +893,9 @@ pub(crate) fn imagine_video_body(
     }
 }
 
-/// Jobs currently being driven by a watcher — clicking a pending row twice, or
-/// submit + click, must not stack duplicate upstream-wait loops.
 pub(crate) static IMAGINE_WATCHED: std::sync::Mutex<Vec<String>> =
     std::sync::Mutex::new(Vec::new());
 
-/// Drive a submitted (no_wait) job to completion. THE LOAD-BEARING ROUTE
-/// CHOICE: `GET /v1/jobs/{id}` is a pure local-DB read — nothing on the node
-/// polls xAI for a no_wait job, so a watcher on it spins on "pending" forever
-/// (the 2026-07-29 field bug). `POST /v1/jobs/{id}/wait` is the route that
-/// actually polls upstream and downloads the finished asset into the library;
-/// it returns a terminal job as-is and a still-running job on its internal
-/// window, so we loop it with a generous client timeout. Each round refreshes
-/// the rail; on landing, the clip is auto-opened ONLY if the user hasn't
-/// selected something else meanwhile (staging etiquette). Gives up after 20 min.
 pub(crate) fn imagine_watch_job(
     rt: &tokio::runtime::Handle,
     uw: slint::Weak<AppWindow>,
@@ -336,8 +913,6 @@ pub(crate) fn imagine_watch_job(
         loop {
             let (base, token) = imagine_reach();
             let client = reqwest::Client::new();
-            // The server's internal wait window is shorter than this client
-            // timeout — a slow render comes back as still-running, not an error.
             let job = match imagine_auth(client.post(format!("{base}/v1/jobs/{id}/wait")), &token)
                 .timeout(std::time::Duration::from_secs(180))
                 .send()
@@ -359,7 +934,6 @@ pub(crate) fn imagine_watch_job(
                 if let Some(ui) = uw2.upgrade() {
                     ui.invoke_refresh_imagine();
                     if terminal && ui.get_imagine_selected_job().as_str() == id2 {
-                        // Re-pick the finished job: the A1 flow fetches + arms ▶.
                         ui.invoke_imagine_pick_job(id2.into());
                     }
                 }
@@ -375,9 +949,6 @@ pub(crate) fn imagine_watch_job(
     });
 }
 
-/// Land a jobs-fetch outcome on the Slint thread: status + the rail rows move
-/// together, so a 401/offline never shows stale jobs under a red dot. Rows
-/// pick up their U3 poster from the cache when it has landed.
 pub(crate) fn apply_imagine_rows(ui: &AppWindow, outcome: &Result<Vec<ImagineRow>, String>) {
     match outcome {
         Ok(rows) => {
@@ -409,23 +980,14 @@ pub(crate) fn apply_imagine_rows(ui: &AppWindow, outcome: &Result<Vec<ImagineRow
     }
 }
 
-// ── The Cutting Room (A5, docs/imagine-studio.md) ────────────────────────────
-// CUT mode turns the Imagine rail into a timeline editor over the node's craft
-// engine (timeline contract v1, Imaginarium U2a/U2b/U3): click done jobs to add
-// segments (video→clip, image→still, audio→music bed), trim with steppers,
-// caption through the prompt box, style with chips, render with ?no_wait=true —
-// the existing watcher tracks the craft job like any other. Rust owns the edit
-// list; Slint sees only its projection.
+// ── Poster cache (`UB-05`) & Cutting Room v1.1 ───────────────────────────────
 
-/// Poster fetch state — `Failed` is terminal (audio jobs 404 by design; the
-/// 3s watcher cadence must not become a refetch storm).
 pub(crate) enum ThumbState {
     Loading,
     Ready(slint::Image),
     Failed,
 }
 
-/// Bounded FIFO/LRU poster cache (`UB-05` / `H-22`).
 pub(crate) struct ThumbCache {
     map: HashMap<String, ThumbState>,
     order: std::collections::VecDeque<String>,
@@ -572,7 +1134,6 @@ pub(crate) fn imagine_thumb_backfill(rt: &tokio::runtime::Handle, uw: slint::Wea
     });
 }
 
-/// One timeline segment, Rust-side truth. kind: 0 clip · 1 still · 2 card.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CutSeg {
     pub(crate) kind: u8,
@@ -580,10 +1141,10 @@ pub(crate) struct CutSeg {
     pub(crate) label: String,
     pub(crate) in_s: f32,
     pub(crate) out_s: f32,
-    pub(crate) gain_ix: i32,  // 0 → -12dB · 1 → -6 · 2 → 0
+    pub(crate) gain_ix: i32, // -1 → -96dB (MUTE) · 0 → -12dB · 1 → -6 · 2 → 0
     pub(crate) speed_ix: i32, // 0 → 0.5× · 1 → 1× · 2 → 1.5× · 3 → 2×
-    pub(crate) dur_ix: i32,   // 0 → 2s · 1 → 3s · 2 → 4s · 3 → 6s
-    pub(crate) zoom_ix: i32,  // 0 static · 1 → 1.12 · 2 → 1.25
+    pub(crate) dur_ix: i32,  // 0 → 2s · 1 → 3s · 2 → 4s · 3 → 6s
+    pub(crate) zoom_ix: i32, // 0 static · 1 → 1.12 · 2 → 1.25
     pub(crate) color_ix: i32,
     pub(crate) caption: String,
 }
@@ -593,6 +1154,14 @@ pub(crate) const CUT_SPEEDS: [f64; 4] = [0.5, 1.0, 1.5, 2.0];
 pub(crate) const CUT_DURS_S: [f64; 4] = [2.0, 3.0, 4.0, 6.0];
 pub(crate) const CUT_ZOOM_TO: [f64; 3] = [1.0, 1.12, 1.25];
 pub(crate) const CUT_CARD_COLORS: [&str; 4] = ["#000000", "#101418", "#B7410E", "#0E2A1C"];
+
+pub(crate) fn cut_gain_db_for_ix(gain_ix: i32) -> f64 {
+    if gain_ix < 0 {
+        -96.0
+    } else {
+        CUT_GAINS_DB[gain_ix.clamp(0, 2) as usize]
+    }
+}
 
 impl CutSeg {
     pub(crate) fn clip(job_id: &str, label: &str) -> Self {
@@ -624,7 +1193,6 @@ impl CutSeg {
     }
 }
 
-/// The row's summary line — trim window, speed, gain / duration + zoom / color.
 pub(crate) fn cut_detail(seg: &CutSeg) -> String {
     match seg.kind {
         0 => {
@@ -640,8 +1208,10 @@ pub(crate) fn cut_detail(seg: &CutSeg) -> String {
             } else {
                 String::new()
             };
-            let gain = if seg.gain_ix != 2 {
-                format!(" · {}dB", CUT_GAINS_DB[seg.gain_ix.clamp(0, 2) as usize])
+            let gain = if seg.gain_ix < 0 {
+                " · mute".to_string()
+            } else if seg.gain_ix != 2 {
+                format!(" · {}dB", cut_gain_db_for_ix(seg.gain_ix))
             } else {
                 String::new()
             };
@@ -656,8 +1226,6 @@ pub(crate) fn cut_detail(seg: &CutSeg) -> String {
     }
 }
 
-/// Rough master-clock length — clips with an open out-point are unknown until
-/// the node probes them, shown as "+?".
 pub(crate) fn cut_total_label(segs: &[CutSeg], music: bool) -> String {
     if segs.is_empty() {
         return String::new();
@@ -687,9 +1255,6 @@ pub(crate) fn cut_total_label(segs: &[CutSeg], music: bool) -> String {
     )
 }
 
-/// Build the craft request (timeline contract v1) from the edit list — pure.
-/// Captions ride segment-local with an over-long window (clamped by the
-/// segment's real duration at render; drawtext past-dur enables never fire).
 pub(crate) fn cut_build_timeline(
     segs: &[CutSeg],
     music: Option<&str>,
@@ -714,7 +1279,7 @@ pub(crate) fn cut_build_timeline(
                         "job_id": s.job_id,
                         "in_s": s.in_s,
                         "out_s": s.out_s,
-                        "gain_db": CUT_GAINS_DB[s.gain_ix.clamp(0, 2) as usize],
+                        "gain_db": cut_gain_db_for_ix(s.gain_ix),
                     });
                     let speed = CUT_SPEEDS[s.speed_ix.clamp(0, 3) as usize];
                     if (speed - 1.0).abs() > 1e-6 {
@@ -796,7 +1361,66 @@ pub(crate) fn cut_build_timeline(
     body
 }
 
-/// Re-project the edit list into the Slint model + the summary label.
+/// Cutting Room v1.1 timeline builder adding `style.default_transition`,
+/// `auto_pad_xfade`, and master-clock transparent `image_overlays` (`U4`).
+pub(crate) fn cut_build_timeline_v11(
+    segs: &[CutSeg],
+    music: Option<&str>,
+    letterbox_ix: i32,
+    loudnorm: bool,
+    fades_ix: i32,
+    transition_ix: i32,
+    overlays: &[(String, String)], // (job_ref_with_optional_hash, label)
+) -> Value {
+    let mut body = cut_build_timeline(segs, music, letterbox_ix, loudnorm, fades_ix);
+    let transition = match transition_ix {
+        1 => Some(("dip_black", 0.24, false)),
+        2 => Some(("flash_white", 0.20, false)),
+        3 => Some(("dissolve", 0.35, true)),
+        _ => None,
+    };
+    if let Some((kind, dur_s, pad_xfade)) = transition {
+        let mut style_obj = body
+            .get("style")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        style_obj.insert(
+            "default_transition".into(),
+            serde_json::json!({ "kind": kind, "dur_s": dur_s }),
+        );
+        body["style"] = Value::Object(style_obj);
+        if pad_xfade {
+            body["auto_pad_xfade"] = Value::Bool(true);
+        }
+    }
+    if !overlays.is_empty() {
+        let ov_list: Vec<Value> = overlays
+            .iter()
+            .take(16)
+            .map(|(job_ref, _)| {
+                if let Some((jid, idx_s)) = job_ref.split_once('#') {
+                    if let Ok(idx) = idx_s.parse::<u32>() {
+                        return serde_json::json!({
+                            "job_id": jid,
+                            "asset_index": idx,
+                            "fade_in_s": 0.2,
+                            "fade_out_s": 0.2,
+                        });
+                    }
+                }
+                serde_json::json!({
+                    "job_id": job_ref,
+                    "fade_in_s": 0.2,
+                    "fade_out_s": 0.2,
+                })
+            })
+            .collect();
+        body["image_overlays"] = Value::Array(ov_list);
+    }
+    body
+}
+
 pub(crate) fn cut_project(ui: &AppWindow) {
     let (rows, total) = CUT_SEGS.with(|s| {
         let segs = s.borrow(UiThread::current());
@@ -845,20 +1469,30 @@ pub(crate) fn cut_project(ui: &AppWindow) {
     );
 }
 
-/// Apply one editor verb to the selected segment. Stepper deltas clamp sanely;
-/// unknown fields are ignored (a UI/Rust drift shows as a no-op, not a panic).
+pub(crate) fn cut_overlays_project(ui: &AppWindow) {
+    let items: Vec<ImageItem> = CUT_OVERLAYS.with(|ov| {
+        ov.borrow(UiThread::current())
+            .iter()
+            .map(|(job_ref, label)| ImageItem {
+                path: job_ref.as_str().into(),
+                name: label.as_str().into(),
+            })
+            .collect()
+    });
+    ui.global::<ImaginariumBridge>()
+        .set_cut_overlays(slint::ModelRc::from(Rc::new(slint::VecModel::from(items))));
+}
+
 pub(crate) fn cut_apply(seg: &mut CutSeg, field: &str, value: &str) {
     let num = value.parse::<f32>().unwrap_or(0.0);
     match field {
         "in" => seg.in_s = (seg.in_s + num).max(0.0),
         "out" => {
-            // out steps from its current point; stepping down through in_s
-            // reopens the clip (0 = full remaining).
             let base = if seg.out_s > 0.0 { seg.out_s } else { seg.in_s };
             let next = base + num;
             seg.out_s = if next > seg.in_s { next } else { 0.0 };
         }
-        "gain" => seg.gain_ix = num as i32,
+        "gain" => seg.gain_ix = (num as i32).clamp(-1, 2),
         "speed" => seg.speed_ix = num as i32,
         "dur" => seg.dur_ix = num as i32,
         "zoom" => seg.zoom_ix = num as i32,
@@ -869,8 +1503,6 @@ pub(crate) fn cut_apply(seg: &mut CutSeg, field: &str, value: &str) {
     }
 }
 
-/// Data-URL mime for a sonus track by extension — the import route derives the
-/// stored extension from the filename hint, so this only needs to be sane.
 pub(crate) fn sonus_mime_for_name(name: &str) -> &'static str {
     let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
@@ -883,8 +1515,21 @@ pub(crate) fn sonus_mime_for_name(name: &str) -> &'static str {
     }
 }
 
-/// Build the image-edit request (A4): up to 3 `library:` refs, model left to
-/// the server's edit default (the gen chips' aliases don't apply). Pure.
+pub(crate) fn media_mime_for_name(name: &str) -> &'static str {
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        _ => sonus_mime_for_name(name),
+    }
+}
+
 pub(crate) fn imagine_edit_body(prompt: &str, n: u32, sources: &[(String, String)]) -> Value {
     let images: Vec<Value> = sources
         .iter()
@@ -894,7 +1539,6 @@ pub(crate) fn imagine_edit_body(prompt: &str, n: u32, sources: &[(String, String
     serde_json::json!({ "prompt": prompt, "images": images, "n": n })
 }
 
-/// Re-project the edit-source list into its chip row model.
 pub(crate) fn edit_sources_project(ui: &AppWindow) {
     let rows: Vec<ImageItem> = EDIT_SOURCES.with(|s| {
         s.borrow(UiThread::current())
@@ -914,12 +1558,9 @@ pub(crate) fn edit_sources_project(ui: &AppWindow) {
     ui.set_imagine_edit_count(n);
 }
 
-/// The brief handed to APEX when the human hits "ask APEX to compose" —
-/// a plain queued user_prompt (the occipital-steer idiom: rides the WS through
-/// the TurnGate, so it can never race an in-flight turn).
 pub(crate) fn cut_compose_prompt(total: &str) -> String {
     format!(
-        "(cutting room) I'm editing a video in the Imagine window ({}). \
+        "(cutting room) I'm editing a video in the Imaginarium window ({}). \
          Compose a music bed for it with your sonus tools — something short and \
          cinematic that fits the cut. When the track has rendered into the sonus \
          library, tell me its filename; I'll score the cut with it from the \
@@ -932,30 +1573,26 @@ pub(crate) fn cut_compose_prompt(total: &str) -> String {
     )
 }
 
-// ── Imagine video player (A1, docs/imagine-studio.md) ─────────────────────────
-// Slint has no video element; the player is a hand-rolled ffmpeg pipeline on
-// three field-proven idioms: fetch-then-decode (clips are 2–20 MB; upstream has
-// no Range and doesn't need it), `ffmpeg -f rawvideo` frames → a bounded
-// channel → a Slint Timer painting SharedPixelBuffers (the thermal-heatmap
-// idiom), and audio demuxed by a second ffmpeg piped into `aplay` (the
-// client-side voice idiom). Clips are 4–15 s, so starting both pipelines
-// together bounds AV drift to tens of ms — no sync engine, on purpose.
-// Decode happens AT WINDOW SIZE (never native res) — that's the old-hardware
-// story. ffmpeg CLI only; gstreamer/libav bindings are a locked-decision no.
+// ── Video Player & UI-Thread Cells ───────────────────────────────────────────
 
-/// One decoded frame (or end-of-stream) crossing decoder → Slint thread.
 pub(crate) enum PlayerMsg {
     Frame(u32, u32, Vec<u8>),
     End,
 }
 
-/// Playback generation counter — bumping it orphans every in-flight decoder
-/// loop (they check before sending), so stop/replay/new-selection can't race.
 pub(crate) static IMAGINE_PLAY_GEN: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
-/// Live pipeline children (video ffmpeg, audio ffmpeg, aplay) — killed on stop.
 pub(crate) static PLAYER_PROCS: std::sync::Mutex<Vec<tokio::process::Child>> =
     std::sync::Mutex::new(Vec::new());
+
+#[derive(Clone, Debug)]
+struct CachedReviewCandidate {
+    id: String,
+    index: i32,
+    label: String,
+    kind: String,
+    selected: bool,
+}
 
 thread_local! {
     pub(crate) static IMAGINE_JOBS: UiCell<Option<Rc<slint::VecModel<ImagineJobItem>>>> =
@@ -967,6 +1604,8 @@ thread_local! {
         const { UiCell::new(None) };
     pub(crate) static CUT_MUSIC: UiCell<Option<(String, String)>> =
         const { UiCell::new(None) };
+    pub(crate) static CUT_OVERLAYS: UiCell<Vec<(String, String)>> =
+        const { UiCell::new(Vec::new()) };
     pub(crate) static CUT_SONUS_IMPORTED: UiCell<HashMap<String, String>> =
         UiCell::new(HashMap::new());
     pub(crate) static EDIT_SOURCES: UiCell<Vec<(String, String)>> =
@@ -981,10 +1620,13 @@ thread_local! {
         const { UiCell::new(None) };
     pub(crate) static IMAGINE_CLIP: UiCell<Option<(std::path::PathBuf, f32, u32, u32)>> =
         const { UiCell::new(None) };
+    pub(crate) static SELECTED_JOB_MEDIA_KIND: UiCell<String> =
+        const { UiCell::new(String::new()) };
+    static REVIEW_CANDS: UiCell<Vec<CachedReviewCandidate>> =
+        const { UiCell::new(Vec::new()) };
+    static REVIEW_MULTI: UiScalar<bool> = const { UiScalar::new(false) };
 }
 
-/// Playback decode rate — constant regardless of source (`fps=` filter), so
-/// pacing math is trivial and slow nodes drop frames instead of drifting.
 pub(crate) const IMAGINE_PLAY_FPS: f32 = 24.0;
 
 pub(crate) fn imagine_cache_dir() -> std::path::PathBuf {
@@ -999,8 +1641,6 @@ pub(crate) fn imagine_cache_dir() -> std::path::PathBuf {
     base.join("apexos-rs").join("imagine")
 }
 
-/// Fit (src_w, src_h) into (max_w, max_h) preserving aspect, both dims rounded
-/// DOWN to even (yuv/rawvideo requirement — the cutting-room pitfall). Pure.
 pub(crate) fn fit_dims(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
     if src_w == 0 || src_h == 0 || max_w < 2 || max_h < 2 {
         return (2, 2);
@@ -1013,8 +1653,6 @@ pub(crate) fn fit_dims(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, 
     (w, h)
 }
 
-/// Parse `ffprobe -show_entries stream=width,height:format=duration` CSV output
-/// (one value per line, in that order once streams precede format). Pure.
 pub(crate) fn parse_ffprobe_video(out: &str) -> Option<(u32, u32, f32)> {
     let mut w = None;
     let mut h = None;
@@ -1038,9 +1676,10 @@ pub(crate) fn parse_ffprobe_video(out: &str) -> Option<(u32, u32, f32)> {
     Some((w?, h?, dur.unwrap_or(0.0)))
 }
 
-/// ffprobe the clip: (width, height, duration_s). None = ffprobe missing/failed.
 pub(crate) async fn imagine_probe_video(path: &std::path::Path) -> Option<(u32, u32, f32)> {
-    let out = tokio::process::Command::new("ffprobe")
+    let mut cmd = tokio::process::Command::new("ffprobe");
+    scrub_media_cmd(&mut cmd);
+    let out = cmd
         .args([
             "-v",
             "error",
@@ -1060,12 +1699,13 @@ pub(crate) async fn imagine_probe_video(path: &std::path::Path) -> Option<(u32, 
     parse_ffprobe_video(&String::from_utf8_lossy(&out.stdout))
 }
 
-/// Download a job's content into the imagine cache (skip when already there).
-pub(crate) async fn imagine_download_clip(
+pub(crate) async fn imagine_download_asset_to_cache(
     client: &reqwest::Client,
     base: &str,
     token: &str,
     job_id: &str,
+    asset_index: u32,
+    default_ext: &str,
 ) -> Result<std::path::PathBuf, String> {
     if job_id.is_empty()
         || job_id.len() > 80
@@ -1073,10 +1713,15 @@ pub(crate) async fn imagine_download_clip(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return Err("invalid imagine job_id".into());
+        return Err("invalid imaginarium job_id".into());
     }
     let dir = imagine_cache_dir();
-    let path = dir.join(format!("{job_id}.mp4"));
+    let suffix = if asset_index == 0 {
+        format!("{job_id}.{default_ext}")
+    } else {
+        format!("{job_id}_{asset_index}.{default_ext}")
+    };
+    let path = dir.join(&suffix);
     if tokio::fs::metadata(&path)
         .await
         .map(|m| m.len() > 0)
@@ -1088,7 +1733,9 @@ pub(crate) async fn imagine_download_clip(
         .await
         .map_err(|e| format!("cache dir: {e}"))?;
     let resp = imagine_auth(
-        client.get(format!("{base}/v1/library/{job_id}/content")),
+        client
+            .get(format!("{base}/v1/library/{job_id}/content"))
+            .query(&[("i", asset_index)]),
         token,
     )
     .timeout(std::time::Duration::from_secs(60))
@@ -1098,28 +1745,52 @@ pub(crate) async fn imagine_download_clip(
     if !resp.status().is_success() {
         return Err(format!("content HTTP {}", resp.status().as_u16()));
     }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let real_ext = if ct.contains("webm") {
+        "webm"
+    } else if ct.contains("mpeg") || ct.contains("mp3") {
+        "mp3"
+    } else if ct.contains("flac") {
+        "flac"
+    } else if ct.contains("ogg") {
+        "ogg"
+    } else if ct.contains("wav") {
+        "wav"
+    } else {
+        default_ext
+    };
+    let final_path = if asset_index == 0 {
+        dir.join(format!("{job_id}.{real_ext}"))
+    } else {
+        dir.join(format!("{job_id}_{asset_index}.{real_ext}"))
+    };
     let bytes = resp
         .bytes()
         .await
         .map_err(|e| format!("read failed: {e}"))?;
-    let tmp = dir.join(format!(".{job_id}.tmp"));
+    let tmp = dir.join(format!(".{job_id}_{asset_index}.tmp"));
     tokio::fs::write(&tmp, &bytes)
         .await
         .map_err(|e| format!("cache write: {e}"))?;
-    tokio::fs::rename(&tmp, &path)
+    tokio::fs::rename(&tmp, &final_path)
         .await
         .map_err(|e| format!("cache rename: {e}"))?;
-    Ok(path)
+    Ok(final_path)
 }
 
-/// One decoded RGBA frame at (w, h) — the poster. Uses the same rawvideo path
-/// as playback so a poster failing = playback would have failed too (honest).
 pub(crate) async fn imagine_poster(
     path: &std::path::Path,
     w: u32,
     h: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    let out = tokio::process::Command::new("ffmpeg")
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    scrub_media_cmd(&mut cmd);
+    let out = cmd
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
         .args([
@@ -1143,7 +1814,6 @@ pub(crate) async fn imagine_poster(
     Some((w, h, out.stdout[..need].to_vec()))
 }
 
-/// Kill every live pipeline child and orphan in-flight decoder loops.
 pub(crate) fn imagine_player_kill() {
     IMAGINE_PLAY_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     if let Ok(mut procs) = PLAYER_PROCS.lock() {
@@ -1154,9 +1824,6 @@ pub(crate) fn imagine_player_kill() {
     }
 }
 
-/// Spawn the two pipelines for `path` at (w, h): rawvideo frames → the channel,
-/// and demuxed audio → `aplay` (best-effort — a node without audio still plays
-/// video). Runs on the tokio runtime; `gen` orphans it when playback stops.
 pub(crate) fn imagine_spawn_pipelines(
     rt: &tokio::runtime::Handle,
     path: std::path::PathBuf,
@@ -1168,8 +1835,9 @@ pub(crate) fn imagine_spawn_pipelines(
     rt.spawn(async move {
         use tokio::io::AsyncReadExt;
 
-        // Video: constant-fps rawvideo stream at display size.
-        let mut video = match tokio::process::Command::new("ffmpeg")
+        let mut v_cmd = tokio::process::Command::new("ffmpeg");
+        scrub_media_cmd(&mut v_cmd);
+        let mut video = match v_cmd
             .args(["-nostdin", "-v", "quiet", "-i"])
             .arg(&path)
             .args([
@@ -1188,7 +1856,7 @@ pub(crate) fn imagine_spawn_pipelines(
         {
             Ok(c) => c,
             Err(e) => {
-                eprintln!("[imagine] ffmpeg spawn failed: {e}");
+                eprintln!("[imaginarium] ffmpeg spawn failed: {e}");
                 let _ = tx.send(PlayerMsg::End).await;
                 return;
             }
@@ -1201,10 +1869,9 @@ pub(crate) fn imagine_spawn_pipelines(
             }
         };
 
-        // Audio: second ffmpeg demuxes to WAV, piped straight into aplay.
-        // Best-effort — desktop PipeWire and kiosk ALSA both reach aplay (the
-        // voice-arc idiom); failure just means a silent clip.
-        let audio = tokio::process::Command::new("ffmpeg")
+        let mut a_cmd = tokio::process::Command::new("ffmpeg");
+        scrub_media_cmd(&mut a_cmd);
+        let audio = a_cmd
             .args(["-nostdin", "-v", "quiet", "-i"])
             .arg(&path)
             .args(["-vn", "-f", "wav", "-"])
@@ -1218,7 +1885,9 @@ pub(crate) fn imagine_spawn_pipelines(
                 .and_then(|out| out.into_owned_fd().ok())
                 .map(std::process::Stdio::from)
             {
-                match tokio::process::Command::new("aplay")
+                let mut ap_cmd = tokio::process::Command::new("aplay");
+                scrub_media_cmd(&mut ap_cmd);
+                match ap_cmd
                     .arg("-q")
                     .stdin(a_stdio)
                     .stdout(std::process::Stdio::null())
@@ -1239,7 +1908,6 @@ pub(crate) fn imagine_spawn_pipelines(
             }
         }
 
-        // The video child handle joins the kill list too (stdout stays here).
         if let Ok(mut procs) = PLAYER_PROCS.lock() {
             procs.push(video);
         }
@@ -1248,7 +1916,7 @@ pub(crate) fn imagine_spawn_pipelines(
         let mut buf = vec![0u8; frame_len];
         loop {
             if IMAGINE_PLAY_GEN.load(std::sync::atomic::Ordering::SeqCst) != r#gen {
-                return; // orphaned — a newer playback owns the stage
+                return;
             }
             match stdout.read_exact(&mut buf).await {
                 Ok(_) => {
@@ -1265,15 +1933,11 @@ pub(crate) fn imagine_spawn_pipelines(
     });
 }
 
-/// mm:ss for the progress line.
 pub(crate) fn imagine_clock(t: f32) -> String {
     let s = t.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Stop playback (Slint thread): kill pipelines, stop the paint timer, drop the
-/// channel + clock. `state` is what the stage shows after ("idle" | "ended" —
-/// ended keeps the last frame up and offers replay).
 pub(crate) fn imagine_player_reset(ui: &AppWindow, state: &str) {
     imagine_player_kill();
     PLAYER_TIMER.with(|t| {
@@ -1286,9 +1950,6 @@ pub(crate) fn imagine_player_reset(ui: &AppWindow, state: &str) {
     ui.set_imagine_video_state(state.into());
 }
 
-/// One paint tick (Slint thread, ~40 ms): drain frames due by the wall clock —
-/// slow decode drops frames and catches up instead of drifting against audio —
-/// paint the newest, update progress, and close the stage on end-of-stream.
 pub(crate) fn imagine_player_tick(ui: &AppWindow) {
     let Some((start, fps, dur, mut shown)) = PLAYER_CLOCK.with(|c| *c.borrow(UiThread::current()))
     else {
@@ -1334,13 +1995,6 @@ pub(crate) fn imagine_player_tick(ui: &AppWindow) {
     }
 }
 
-/// Ask agentd for the node's Imaginarium reach (`GET /api/imaginarium`, gated —
-/// works with the admin token AND a minted login session) and store it. This is
-/// the no-env-token path: desktop never sees 0600 /etc/agentd/env, and the
-/// kiosk unit only loads ui.env (SA-13). agentd serves the systemd-parsed
-/// values, immune to shell-quoting/dup-line footguns. Called only when the
-/// env token is absent; per-var env still wins.
-/// Returns true when a non-empty token landed.
 pub(crate) async fn imagine_fetch_reach(client: &reqwest::Client, http_base: &str) -> bool {
     let v = json_get(client, format!("{http_base}/api/imaginarium")).await;
     let url = v
@@ -1368,18 +2022,87 @@ pub(crate) async fn imagine_fetch_reach(client: &reqwest::Client, http_base: &st
     true
 }
 
+fn to_choice_model(list: Vec<ChoiceTuple>) -> slint::ModelRc<ImaginariumChoiceItem> {
+    let items: Vec<ImaginariumChoiceItem> = list
+        .into_iter()
+        .map(|(id, label, sublabel)| ImaginariumChoiceItem {
+            id: id.into(),
+            label: label.into(),
+            sublabel: sublabel.into(),
+        })
+        .collect();
+    slint::ModelRc::from(Rc::new(slint::VecModel::from(items)))
+}
+
+fn sync_review_candidates_ui(ui: &AppWindow) {
+    let items: Vec<ImaginariumReviewCandidate> = REVIEW_CANDS.with(|c| {
+        c.borrow(UiThread::current())
+            .iter()
+            .map(|r| ImaginariumReviewCandidate {
+                id: r.id.as_str().into(),
+                index: r.index,
+                label: r.label.as_str().into(),
+                kind: r.kind.as_str().into(),
+                selected: r.selected,
+            })
+            .collect()
+    });
+    ui.global::<ImaginariumBridge>()
+        .set_review_candidates(slint::ModelRc::from(Rc::new(slint::VecModel::from(items))));
+}
+
 pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
     let rt = &shared.rt;
     let http_client = Arc::clone(&shared.http);
     let http_base = &shared.http_base;
     let tx = &shared.ws_tx;
+
+    // Seed default model/preset catalogs immediately so chips render before first HTTP round-trip.
+    {
+        let ib = ui.global::<ImaginariumBridge>();
+        ib.set_image_models(to_choice_model(default_image_model_choices()));
+        ib.set_video_models(to_choice_model(default_video_model_choices()));
+        ib.set_blender_presets(to_choice_model(default_blender_preset_choices()));
+        ib.set_svg_presets(to_choice_model(default_svg_preset_choices()));
+        ib.set_visual_presets(to_choice_model(default_visual_preset_choices()));
+    }
+
+    // Wire `MediaSurface::Imaginarium` audio playback callbacks on `MediaBridge`.
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<MediaBridge>()
+            .on_toggle_imaginarium_audio(move || {
+                if let Some(ui) = uw.upgrade() {
+                    media_player_toggle_pause(&ui, &rt_h, MediaSurface::Imaginarium);
+                }
+            });
+    }
+    {
+        let uw = ui.as_weak();
+        ui.global::<MediaBridge>()
+            .on_stop_imaginarium_audio(move || {
+                if let Some(ui) = uw.upgrade() {
+                    media_player_stop_surface(&ui, MediaSurface::Imaginarium);
+                }
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<MediaBridge>()
+            .on_seek_imaginarium_audio(move |frac| {
+                if let Some(ui) = uw.upgrade() {
+                    media_player_seek(&ui, &rt_h, MediaSurface::Imaginarium, frac);
+                }
+            });
+    }
+
+    // Boot reach check
     {
         let (b, t) = imagine_reach();
         ui.set_imagine_node_url(b.into());
         if t.is_empty() {
-            // Desktop path: ask agentd once at boot (post-login re-exec has the
-            // agentd token, so this succeeds exactly when it can). A refresh
-            // click retries it, so a race here only costs one ⟳.
             let client = Arc::clone(&http_client);
             let hb = http_base.clone();
             let uw = ui.as_weak();
@@ -1397,6 +2120,7 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         }
     }
 
+    // ── Refresh: jobs + dynamic `/v1/models` + Visual/Audio Forge + Reviews ──
     {
         let rt_h = rt.clone();
         let agentd_client = Arc::clone(&http_client);
@@ -1408,22 +2132,123 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
             let uw = uw.clone();
             let rt_h2 = rt_h.clone();
             rt_h.spawn(async move {
-                // Token still missing (pre-login boot raced, or agentd had none
-                // yet) → retry the agentd reach before giving an honest state.
                 if imagine_reach().1.is_empty() {
                     imagine_fetch_reach(&agentd_client, &agentd_base).await;
                 }
                 let (base, token) = imagine_reach();
+                let client = reqwest::Client::new();
                 let outcome = if token.is_empty() {
                     Err("unconfigured".to_string())
                 } else {
-                    imagine_fetch_jobs(&reqwest::Client::new(), &base, &token).await
+                    imagine_fetch_jobs(&client, &base, &token).await
                 };
+
+                let mut catalog: Option<ParsedCatalog> = None;
+                let mut vpresets: Vec<ChoiceTuple> = Vec::new();
+                let mut synth_count: i32 = 0;
+                let mut pending_reviews: i32 = 0;
+
+                if outcome.is_ok() {
+                    if let Ok(resp) = imagine_auth(client.get(format!("{base}/v1/models")), &token)
+                        .timeout(std::time::Duration::from_secs(5))
+                        .send()
+                        .await
+                    {
+                        if let Ok(doc) = resp.json::<Value>().await {
+                            catalog = Some(parse_models_catalog(&doc));
+                        }
+                    }
+                    if let Ok(resp) = imagine_auth(
+                        client.get(format!("{base}/v1/visual-forge/presets")),
+                        &token,
+                    )
+                    .timeout(std::time::Duration::from_secs(4))
+                    .send()
+                    .await
+                    {
+                        if let Ok(doc) = resp.json::<Value>().await {
+                            if let Some(arr) = doc.get("presets").and_then(Value::as_array) {
+                                for p in arr {
+                                    let id = p
+                                        .get("id")
+                                        .or_else(|| p.get("preset_id"))
+                                        .or_else(|| p.as_str().map(|_| p))
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    if !id.is_empty() {
+                                        let lbl = p
+                                            .get("name")
+                                            .or_else(|| p.get("title"))
+                                            .and_then(Value::as_str)
+                                            .map(str::to_string)
+                                            .unwrap_or_else(|| {
+                                                id.replace('_', " ").to_ascii_uppercase()
+                                            });
+                                        vpresets.push((id.to_string(), lbl, "WGSL".into()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Ok(resp) =
+                        imagine_auth(client.get(format!("{base}/v1/audio-forge/synths")), &token)
+                            .timeout(std::time::Duration::from_secs(4))
+                            .send()
+                            .await
+                    {
+                        if let Ok(doc) = resp.json::<Value>().await {
+                            synth_count = doc
+                                .get("synths")
+                                .and_then(Value::as_array)
+                                .map(|a| a.len() as i32)
+                                .unwrap_or(20);
+                        }
+                    }
+                    if let Ok(resp) =
+                        imagine_auth(client.get(format!("{base}/v1/reviews?limit=20")), &token)
+                            .timeout(std::time::Duration::from_secs(4))
+                            .send()
+                            .await
+                    {
+                        if let Ok(doc) = resp.json::<Value>().await {
+                            if let Some(arr) = doc.get("reviews").and_then(Value::as_array) {
+                                pending_reviews = arr
+                                    .iter()
+                                    .filter(|r| {
+                                        r.get("status").and_then(Value::as_str) == Some("pending")
+                                    })
+                                    .count()
+                                    as i32;
+                            }
+                        }
+                    }
+                }
+
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = uw.upgrade() {
                         ui.set_imagine_node_url(base.into());
                         apply_imagine_rows(&ui, &outcome);
-                        // Backfill U3 posters for rows that don't have one yet.
+                        let ib = ui.global::<ImaginariumBridge>();
+                        if let Some(cat) = catalog {
+                            ib.set_image_models(to_choice_model(cat.image_models));
+                            ib.set_video_models(to_choice_model(cat.video_models));
+                            ib.set_blender_ready(cat.blender_ready);
+                            ib.set_blender_version(cat.blender_version.into());
+                            ib.set_blender_presets(to_choice_model(cat.blender_presets));
+                            ib.set_svg_renderer(cat.svg_renderer.into());
+                        }
+                        if !vpresets.is_empty() {
+                            if let Some(first_id) = vpresets.first().map(|p| p.0.clone()) {
+                                if ib.get_selected_visual_preset().is_empty() {
+                                    ib.set_selected_visual_preset(first_id.into());
+                                }
+                            }
+                            ib.set_visual_presets(to_choice_model(vpresets));
+                        }
+                        if synth_count > 0 {
+                            ib.set_audio_synth_count(synth_count);
+                        }
+                        ib.set_pending_reviews_count(pending_reviews);
                         imagine_thumb_backfill(&rt_h2, ui.as_weak());
                     }
                 })
@@ -1432,26 +2257,87 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         });
     }
 
+    // ── Live Free Preflight Cost Estimate (`POST /v1/estimate`, `D15`) ───────
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>().on_refresh_estimate(
+            move |kind, model, n, dur_s, resolution| {
+                let kind = kind.to_string();
+                let model = model.to_string();
+                let resolution = resolution.to_string();
+                let uw = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    if token.is_empty() {
+                        return;
+                    }
+                    let mut body = serde_json::json!({ "kind": kind });
+                    if !model.is_empty() && model != "auto" {
+                        body["model"] = Value::String(model);
+                    }
+                    if n > 0 {
+                        body["n"] = serde_json::json!(n as u32);
+                    }
+                    if dur_s > 0 {
+                        body["duration"] = serde_json::json!(dur_s as u32);
+                    }
+                    if !resolution.is_empty() && resolution != "default" {
+                        body["resolution"] = Value::String(resolution);
+                    }
+                    let client = reqwest::Client::new();
+                    if let Ok(resp) =
+                        imagine_auth(client.post(format!("{base}/v1/estimate")), &token)
+                            .json(&body)
+                            .timeout(std::time::Duration::from_secs(4))
+                            .send()
+                            .await
+                    {
+                        if resp.status().is_success() {
+                            if let Ok(est) = resp.json::<Value>().await {
+                                let (pill, note) = format_estimate_pill(&est);
+                                slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = uw.upgrade() {
+                                        let ib = ui.global::<ImaginariumBridge>();
+                                        ib.set_estimate_pill(pill.into());
+                                        ib.set_estimate_note(note.into());
+                                    }
+                                })
+                                .ok();
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    // ── Image Generate / Edit (`POST /v1/images/generations` or `edits`) ─────
     {
         let rt_h = rt.clone();
         let uw = ui.as_weak();
         ui.on_imagine_generate(move |prompt, model, aspect, n| {
-            // Armed edit sources reroute this submit to /v1/images/edits (A4).
-            // Thread-local read happens HERE — never inside the tokio task.
             let edit_sources = EDIT_SOURCES.with(|s| s.borrow(UiThread::current()).clone());
             let editing = !edit_sources.is_empty();
-            // Busy state lands immediately — this callback runs on the Slint thread.
-            if let Some(ui) = uw.upgrade() {
+            let (img_res, img_trans, img_svg) = if let Some(ui) = uw.upgrade() {
                 ui.set_imagine_busy(true);
                 ui.set_imagine_note(
                     if editing {
                         "✎ editing…"
                     } else {
-                        "generating…"
+                        "✦ generating…"
                     }
                     .into(),
                 );
-            }
+                let ib = ui.global::<ImaginariumBridge>();
+                (
+                    ib.get_image_resolution().to_string(),
+                    ib.get_image_transparent(),
+                    ib.get_image_svg(),
+                )
+            } else {
+                ("1k".into(), false, false)
+            };
             let (prompt, model, aspect) =
                 (prompt.to_string(), model.to_string(), aspect.to_string());
             let n = n.max(1) as u32;
@@ -1462,12 +2348,19 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                 let result = if token.is_empty() {
                     Err("no token — see docs/imaginarium.md".to_string())
                 } else if editing {
-                    let body = imagine_edit_body(&prompt, n, &edit_sources);
+                    let mut body = imagine_edit_body(&prompt, n, &edit_sources);
+                    if model != "auto" && !model.is_empty() {
+                        body["model"] = Value::String(model.clone());
+                    }
                     imagine_post_job(&client, &base, &token, "/v1/images/edits", &body).await
                 } else {
-                    imagine_generate_call(&client, &base, &token, &prompt, &model, &aspect, n).await
+                    imagine_generate_call_v2(
+                        &client, &base, &token, &prompt, &model, &aspect, n, &img_res, img_trans,
+                        img_svg,
+                    )
+                    .await
                 };
-                let (note, preview, job_id, failed) = match &result {
+                let (note, preview, assets, job_id, failed) = match &result {
                     Ok(job) => {
                         let status = job.get("status").and_then(Value::as_str).unwrap_or("");
                         let id = job
@@ -1475,24 +2368,24 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
+                        let assets = extract_job_assets(job);
                         if status == "done" && !id.is_empty() {
-                            match imagine_fetch_preview(&client, &base, &token, &id).await {
-                                Ok(px) => (imagine_done_note(job, n), Some(px), id, false),
-                                Err(e) => {
-                                    (format!("generated, preview failed: {e}"), None, id, false)
-                                }
+                            match imagine_fetch_preview_indexed(&client, &base, &token, &id, 0)
+                                .await
+                            {
+                                Ok(px) => (imagine_done_note(job, n), Some(px), assets, id, false),
+                                Err(e) => (format!("generated ({e})"), None, assets, id, false),
                             }
                         } else {
                             let msg = job
                                 .get("error")
                                 .and_then(Value::as_str)
                                 .unwrap_or("job did not complete");
-                            (format!("{status}: {msg}"), None, id, true)
+                            (format!("{status}: {msg}"), None, assets, id, true)
                         }
                     }
-                    Err(e) => (e.clone(), None, String::new(), true),
+                    Err(e) => (e.clone(), None, Vec::new(), String::new(), true),
                 };
-                // The daemon's jobs list is the shared truth — refresh it either way.
                 let rows = if token.is_empty() {
                     Err("unconfigured".to_string())
                 } else {
@@ -1502,10 +2395,24 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                     if let Some(ui) = uw.upgrade() {
                         ui.set_imagine_busy(false);
                         ui.set_imagine_note(note.into());
+                        let ib = ui.global::<ImaginariumBridge>();
+                        ib.set_selected_asset_index(0);
+                        ib.set_job_assets(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                            assets
+                                .into_iter()
+                                .map(|(index, label, kind)| ImaginariumLayerItem {
+                                    index,
+                                    label: label.into(),
+                                    kind: kind.into(),
+                                })
+                                .collect::<Vec<_>>(),
+                        ))));
                         if let Some((w, h, rgba)) = preview {
-                            // Fresh output owns the stage — stop any playback.
                             imagine_player_reset(&ui, "idle");
+                            media_player_stop_surface(&ui, MediaSurface::Imaginarium);
                             IMAGINE_CLIP.with(|c| c.borrow_mut(UiThread::current()).take());
+                            SELECTED_JOB_MEDIA_KIND
+                                .with(|k| *k.borrow_mut(UiThread::current()) = "image".into());
                             let buf =
                                 slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
                                     &rgba, w, h,
@@ -1514,7 +2421,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                             ui.set_imagine_preview_kind("image".into());
                             ui.set_imagine_prompt_input("".into());
                             if editing {
-                                // The edit consumed its sources — disarm.
                                 EDIT_SOURCES.with(|s| s.borrow_mut(UiThread::current()).clear());
                                 edit_sources_project(&ui);
                             }
@@ -1532,9 +2438,7 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         });
     }
 
-    // Video submit (A2): fire-and-poll. The POST returns in seconds (`no_wait`),
-    // the watcher keeps the rail honest while xAI renders, and the finished clip
-    // auto-arms the A1 player — unless the user moved on (etiquette).
+    // ── Video Generate / Extend / Cinema T2I2V ───────────────────────────────
     {
         let rt_h = rt.clone();
         let uw = ui.as_weak();
@@ -1545,9 +2449,9 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                     ui.set_imagine_busy(true);
                     ui.set_imagine_note(
                         if cinematic {
-                            "✨ 1/2 — crafting the quality still…"
+                            "✨ 1/2 — crafting quality still…"
                         } else {
-                            "submitting…"
+                            "🎞 submitting video…"
                         }
                         .into(),
                     );
@@ -1567,10 +2471,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                     let result = if token.is_empty() {
                         Err("no token — see docs/imaginarium.md".to_string())
                     } else if src_kind == "cinematic" {
-                        // T2I2V (André's pipeline, 2026-07-29): video-1.5 is
-                        // I2V-only upstream — so craft a quality still from the
-                        // prompt first (synchronous), then hand its library ref to
-                        // v1.5 at 1080p. Two visible spends, one button.
                         let mut still =
                             serde_json::json!({ "prompt": prompt, "n": 1, "model": "quality" });
                         if !aspect.is_empty() && aspect != "default" {
@@ -1651,10 +2551,8 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                                         ui.set_imagine_note(format!("failed: {msg}").into());
                                     } else {
                                         ui.set_imagine_note(
-                                            "🎞 rendering upstream (~30–90s) — the rail tracks it"
-                                                .into(),
+                                            "🎞 rendering (~30–90s) — the rail tracks it".into(),
                                         );
-                                        // The chain is consumed by a successful hand-off.
                                         ui.set_imagine_chain_source("".into());
                                         ui.set_imagine_chain_kind("".into());
                                         ui.set_imagine_prompt_input("".into());
@@ -1675,16 +2573,16 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         );
     }
 
+    // ── Pick Job: Image / Audio (`MediaSurface::Imaginarium`) / Video + `?i=N` Layers ──
     {
         let rt_h = rt.clone();
         let uw = ui.as_weak();
         ui.on_imagine_pick_job(move |id| {
             let id = id.to_string();
             let uw = uw.clone();
-            // A new selection owns the stage — stop any running playback now
-            // (we're on the Slint thread) so its frames can't paint over us.
             if let Some(ui) = uw.upgrade() {
                 imagine_player_reset(&ui, "idle");
+                media_player_stop_surface(&ui, MediaSurface::Imaginarium);
                 ui.set_imagine_video_progress(0.0);
                 ui.set_imagine_video_time("".into());
                 if !id.is_empty() {
@@ -1716,24 +2614,44 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let is_image = mode.starts_with("image");
-                let preview = if is_image && status == "done" {
-                    imagine_fetch_preview(&client, &base, &token, &id)
+                let assets = extract_job_assets(&job);
+                let media_kind = classify_job_media_kind(&job, 0);
+
+                let preview = if media_kind == "image" && status == "done" {
+                    imagine_fetch_preview_indexed(&client, &base, &token, &id, 0)
                         .await
                         .ok()
                 } else {
                     None
                 };
-                // Video-ish (video_* AND craft_export renders): fetch the clip
-                // into the cache, probe it, decode a poster frame — playback is
-                // then instant and offline. A probe/poster failure degrades to
-                // the old "open the browser studio" note, honestly worded.
-                // (path, duration, src_w, src_h, poster (w, h, rgba))
+
+                type AudioPrep = (std::path::PathBuf, MediaProbe, String);
+                let mut audio_prep: Option<AudioPrep> = None;
+                let mut audio_err = String::new();
+                if media_kind == "audio" && status == "done" {
+                    match imagine_download_asset_to_cache(&client, &base, &token, &id, 0, "wav")
+                        .await
+                    {
+                        Ok(path) => {
+                            let probe = probe_media_file(&path).await;
+                            let label = if !prompt.is_empty() {
+                                prompt.chars().take(48).collect()
+                            } else {
+                                format!("{mode} · {id}")
+                            };
+                            audio_prep = Some((path, probe, label));
+                        }
+                        Err(e) => audio_err = e,
+                    }
+                }
+
                 type ClipPrep = (std::path::PathBuf, f32, u32, u32, (u32, u32, Vec<u8>));
                 let mut clip: Option<ClipPrep> = None;
                 let mut clip_err = String::new();
-                if !is_image && !mode.is_empty() && status == "done" {
-                    match imagine_download_clip(&client, &base, &token, &id).await {
+                if media_kind == "video" && status == "done" {
+                    match imagine_download_asset_to_cache(&client, &base, &token, &id, 0, "mp4")
+                        .await
+                    {
                         Ok(path) => match imagine_probe_video(&path).await {
                             Some((sw, sh, dur)) if sw > 0 => {
                                 let (pw, ph) = fit_dims(sw, sh, 960, 720);
@@ -1742,24 +2660,37 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                                     None => clip_err = "decode failed (ffmpeg?)".into(),
                                 }
                             }
-                            _ => clip_err = "probe failed (ffprobe missing?)".into(),
+                            _ => clip_err = "probe failed (ffprobe?)".into(),
                         },
                         Err(e) => clip_err = e,
                     }
                 }
-                // A pending/running video job needs a driver: nothing on the
-                // node advances a no_wait job by itself (GET /jobs/{id} is a DB
-                // read) — so SELECTING a stuck job adopts it into the upstream
-                // wait loop. Clicking a stale row heals it.
-                let rendering = !is_image
+
+                let rendering = media_kind != "image"
                     && !mode.is_empty()
                     && matches!(status.as_str(), "pending" | "running");
                 if rendering {
                     imagine_watch_job(&tokio::runtime::Handle::current(), uw.clone(), id.clone());
                 }
+
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = uw.upgrade() {
                         ui.set_imagine_selected_job(id.into());
+                        SELECTED_JOB_MEDIA_KIND
+                            .with(|k| *k.borrow_mut(UiThread::current()) = media_kind.into());
+                        let ib = ui.global::<ImaginariumBridge>();
+                        ib.set_selected_asset_index(0);
+                        ib.set_job_assets(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                            assets
+                                .into_iter()
+                                .map(|(index, label, kind)| ImaginariumLayerItem {
+                                    index,
+                                    label: label.into(),
+                                    kind: kind.into(),
+                                })
+                                .collect::<Vec<_>>(),
+                        ))));
+
                         if let Some((w, h, rgba)) = preview {
                             let buf =
                                 slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
@@ -1773,8 +2704,28 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                                 format!("{status} · {prompt}")
                             };
                             ui.set_imagine_note(note.into());
+                        } else if let Some((path, probe, label)) = audio_prep {
+                            ib.set_active_audio_label(label.clone().into());
+                            media_player_stage_paused(
+                                &ui,
+                                MediaSurface::Imaginarium,
+                                path,
+                                probe,
+                                None,
+                            );
+                            ui.set_imagine_preview_kind("audio".into());
+                            ui.set_imagine_note(format!("🎵 {mode} · {label}").into());
+                        } else if media_kind == "audio" {
+                            ui.set_imagine_preview_kind("audio".into());
+                            let tail = if !audio_err.is_empty() {
+                                format!(" · {audio_err}")
+                            } else if !err.is_empty() {
+                                format!(" · {err}")
+                            } else {
+                                String::new()
+                            };
+                            ui.set_imagine_note(format!("🎵 {mode} · {status}{tail}").into());
                         } else if let Some((path, dur, sw, sh, (pw, ph, px))) = clip {
-                            // The stage becomes a player: poster up, ▶ armed.
                             IMAGINE_CLIP.with(|c| {
                                 *c.borrow_mut(UiThread::current()) = Some((path, dur, sw, sh))
                             });
@@ -1794,7 +2745,7 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                                 format!("{mode} · {prompt}")
                             };
                             ui.set_imagine_note(note.into());
-                        } else if !is_image && !mode.is_empty() {
+                        } else if media_kind == "video" {
                             ui.set_imagine_preview_kind("video".into());
                             ui.set_imagine_video_state(
                                 if rendering { "rendering" } else { "idle" }.into(),
@@ -1823,8 +2774,1091 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         });
     }
 
-    // Player transport: ▶ decodes at the CURRENT stage size (the old-hardware
-    // rule — never native res), ⏹/replay reuse the cached clip instantly.
+    // ── Multi-Asset / Decomposed RGBA Layer Switcher (`?i=N`) ────────────────
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>().on_select_asset(move |idx| {
+            let Some(ui) = uw.upgrade() else { return };
+            let job_id = ui.get_imagine_selected_job().to_string();
+            if job_id.is_empty() || idx < 0 {
+                return;
+            }
+            ui.global::<ImaginariumBridge>()
+                .set_selected_asset_index(idx);
+            ui.set_imagine_note(format!("loading asset #{}…", idx + 1).into());
+            let uw2 = uw.clone();
+            let idx_u32 = idx as u32;
+            rt_h.spawn(async move {
+                let (base, token) = imagine_reach();
+                let client = reqwest::Client::new();
+                let res =
+                    imagine_fetch_preview_indexed(&client, &base, &token, &job_id, idx_u32).await;
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw2.upgrade() {
+                        match res {
+                            Ok((w, h, rgba)) => {
+                                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                    &rgba, w, h,
+                                );
+                                ui.set_imagine_preview(slint::Image::from_rgba8(buf));
+                                ui.set_imagine_preview_kind("image".into());
+                                ui.set_imagine_note(
+                                    format!("viewing layer/asset #{}", idx + 1).into(),
+                                );
+                            }
+                            Err(e) => {
+                                ui.set_imagine_note(format!("layer #{}: {e}", idx + 1).into())
+                            }
+                        }
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // ── `◇ LAYERS` (`POST /v1/images/decompose` -> 4 RGBA Parallax Layers) ──
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_decompose_selected(move || {
+                let Some(ui) = uw.upgrade() else { return };
+                let job_id = ui.get_imagine_selected_job().to_string();
+                if job_id.is_empty() {
+                    return;
+                }
+                ui.set_imagine_busy(true);
+                ui.set_imagine_note("◇ decomposing image into RGBA parallax layers…".into());
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    let client = reqwest::Client::new();
+                    let body = serde_json::json!({ "image": format!("library:{job_id}") });
+                    let res =
+                        imagine_post_job(&client, &base, &token, "/v1/images/decompose", &body)
+                            .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            ui.set_imagine_busy(false);
+                            match res {
+                                Ok(job) => {
+                                    let new_id = job
+                                        .get("job_id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    ui.invoke_refresh_imagine();
+                                    if !new_id.is_empty() {
+                                        ui.invoke_imagine_pick_job(new_id.into());
+                                    }
+                                }
+                                Err(e) => {
+                                    ui.set_imagine_note(format!("decompose failed: {e}").into())
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // ── `💾 SAVE` (`POST /api/imaginarium/save` -> `<workspace>/imaginarium/`) ──
+    {
+        let rt_h = rt.clone();
+        let agentd_client = Arc::clone(&http_client);
+        let agentd_base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_save_to_workspace(move || {
+                let Some(ui) = uw.upgrade() else { return };
+                let job_id = ui.get_imagine_selected_job().to_string();
+                if job_id.is_empty() {
+                    return;
+                }
+                let asset_index = ui
+                    .global::<ImaginariumBridge>()
+                    .get_selected_asset_index()
+                    .max(0) as u32;
+                let active_agent = ui.global::<ExplorerBridge>().get_active_agent().to_string();
+                ui.set_imagine_note("💾 saving asset into workspace…".into());
+                let client = Arc::clone(&agentd_client);
+                let hb = agentd_base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let mut req = client.post(format!("{hb}/api/imaginarium/save")).json(
+                        &serde_json::json!({
+                            "job_id": job_id,
+                            "asset_index": asset_index,
+                        }),
+                    );
+                    if !active_agent.is_empty() {
+                        req = req.header("X-Apex-Agent", active_agent);
+                    }
+                    let outcome: Result<String, String> =
+                        match req.timeout(std::time::Duration::from_secs(60)).send().await {
+                            Ok(resp) => {
+                                let body = resp.json::<Value>().await.unwrap_or(Value::Null);
+                                if body.get("ok").and_then(Value::as_bool) == Some(true) {
+                                    Ok(body
+                                        .get("path")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("imaginarium/")
+                                        .to_string())
+                                } else {
+                                    Err(body
+                                        .get("error")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("save failed")
+                                        .to_string())
+                                }
+                            }
+                            Err(e) => Err(format!("agentd unreachable: {e}")),
+                        };
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            match outcome {
+                                Ok(rel_path) => {
+                                    let msg = format!("✓ saved to workspace: {rel_path}");
+                                    ui.set_imagine_note(msg.clone().into());
+                                    notify(ToastKind::Success, msg);
+                                }
+                                Err(e) => {
+                                    let msg = format!("save failed: {e}");
+                                    ui.set_imagine_note(msg.clone().into());
+                                    notify(ToastKind::Error, msg);
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // ── Workspace Media Import (`📥 IMPORT` -> `/v1/library/import`) ─────────
+    {
+        let rt_h = rt.clone();
+        let agentd_client = Arc::clone(&http_client);
+        let agentd_base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_refresh_workspace_media(move || {
+                let active_agent = uw
+                    .upgrade()
+                    .map(|ui| ui.global::<ExplorerBridge>().get_active_agent().to_string())
+                    .unwrap_or_default();
+                let client = Arc::clone(&agentd_client);
+                let hb = agentd_base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let mut items: Vec<(String, String)> = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+
+                    // 1. Workspace images
+                    let imgs = json_get(
+                        &client,
+                        format!("{hb}/api/workspace/images?agent={active_agent}"),
+                    )
+                    .await;
+                    if let Some(arr) = imgs.get("images").and_then(Value::as_array) {
+                        for it in arr {
+                            if let (Some(p), Some(n)) = (
+                                it.get("path").and_then(Value::as_str),
+                                it.get("name").and_then(Value::as_str),
+                            ) {
+                                if seen.insert(p.to_string()) {
+                                    items.push((p.to_string(), format!("🖼 {n}")));
+                                }
+                            }
+                        }
+                    }
+                    // 2. Workspace audio files
+                    let auds = json_get(
+                        &client,
+                        format!("{hb}/api/audio/files?agent={active_agent}"),
+                    )
+                    .await;
+                    if let Some(arr) = auds.get("files").and_then(Value::as_array) {
+                        for it in arr {
+                            let p = it
+                                .get("path")
+                                .or_else(|| it.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            let n = it.get("name").and_then(Value::as_str).unwrap_or(p);
+                            if !p.is_empty() && seen.insert(p.to_string()) {
+                                items.push((p.to_string(), format!("🎵 {n}")));
+                            }
+                        }
+                    }
+                    // 3. Root / uploads / imaginarium video & SVG files
+                    for sub in ["", "uploads", "imaginarium"] {
+                        let list = json_get(
+                            &client,
+                            format!("{hb}/api/workspace/list?path={sub}&agent={active_agent}"),
+                        )
+                        .await;
+                        if let Some(arr) = list.get("entries").and_then(Value::as_array) {
+                            for it in arr {
+                                if it.get("kind").and_then(Value::as_str) != Some("file") {
+                                    continue;
+                                }
+                                let ext = it.get("ext").and_then(Value::as_str).unwrap_or("");
+                                if matches!(ext, "mp4" | "webm" | "mov" | "svg") {
+                                    if let (Some(p), Some(n)) = (
+                                        it.get("path").and_then(Value::as_str),
+                                        it.get("name").and_then(Value::as_str),
+                                    ) {
+                                        if seen.insert(p.to_string()) {
+                                            let glyph = if ext == "svg" { "✒" } else { "🎞" };
+                                            items.push((p.to_string(), format!("{glyph} {n}")));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            let model: Vec<ImageItem> = items
+                                .into_iter()
+                                .map(|(path, name)| ImageItem {
+                                    path: path.into(),
+                                    name: name.into(),
+                                })
+                                .collect();
+                            ui.global::<ImaginariumBridge>().set_workspace_media_files(
+                                slint::ModelRc::from(Rc::new(slint::VecModel::from(model))),
+                            );
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let agentd_client = Arc::clone(&http_client);
+        let agentd_base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_import_workspace_media(move |rel_path| {
+                let rel_path = rel_path.to_string();
+                if rel_path.is_empty() {
+                    return;
+                }
+                let active_agent = if let Some(ui) = uw.upgrade() {
+                    ui.set_imagine_busy(true);
+                    ui.set_imagine_note(format!("📥 importing {rel_path}…").into());
+                    ui.global::<ExplorerBridge>().get_active_agent().to_string()
+                } else {
+                    String::new()
+                };
+                let client = Arc::clone(&agentd_client);
+                let hb = agentd_base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    if imagine_reach().1.is_empty() {
+                        imagine_fetch_reach(&client, &hb).await;
+                    }
+                    let outcome: Result<String, String> = async {
+                        let mut req = client
+                            .get(format!("{hb}/api/workspace/download"))
+                            .query(&[("path", rel_path.as_str())]);
+                        if !active_agent.is_empty() {
+                            req = req.header("X-Apex-Agent", active_agent);
+                        }
+                        let resp = req
+                            .timeout(std::time::Duration::from_secs(30))
+                            .send()
+                            .await
+                            .map_err(|e| format!("workspace read failed: {e}"))?;
+                        if !resp.status().is_success() {
+                            return Err(format!("workspace HTTP {}", resp.status().as_u16()));
+                        }
+                        let bytes = resp
+                            .bytes()
+                            .await
+                            .map_err(|e| format!("workspace bytes: {e}"))?;
+                        if bytes.len() > 38 * 1024 * 1024 {
+                            return Err("file exceeds 38 MiB import cap".into());
+                        }
+                        let fname = rel_path.rsplit('/').next().unwrap_or(&rel_path).to_string();
+                        use base64::Engine as _;
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                        let body = serde_json::json!({
+                            "data": format!("data:{};base64,{b64}", media_mime_for_name(&fname)),
+                            "filename": fname,
+                            "note": format!("workspace · {rel_path}"),
+                        });
+                        let (base, token) = imagine_reach();
+                        if token.is_empty() {
+                            return Err("no imaginarium token configured".into());
+                        }
+                        let job = imagine_post_job(
+                            &reqwest::Client::new(),
+                            &base,
+                            &token,
+                            "/v1/library/import",
+                            &body,
+                        )
+                        .await?;
+                        job.get("job_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .ok_or_else(|| "import returned no job_id".into())
+                    }
+                    .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            ui.set_imagine_busy(false);
+                            match outcome {
+                                Ok(job_id) => {
+                                    ui.invoke_refresh_imagine();
+                                    ui.invoke_imagine_pick_job(job_id.into());
+                                    notify(
+                                        ToastKind::Success,
+                                        format!("📥 Imported into Imaginarium: {rel_path}"),
+                                    );
+                                }
+                                Err(e) => {
+                                    ui.set_imagine_note(format!("import failed: {e}").into());
+                                    notify(ToastKind::Error, format!("Import failed: {e}"));
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // ── `$0` Local Craft Deck (`3D Blender 5.2` & `Animated SVG`) ────────────
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>().on_render_blender(move || {
+            let Some(ui) = uw.upgrade() else { return };
+            let ib = ui.global::<ImaginariumBridge>();
+            let preset = ib.get_selected_blender_preset().to_string();
+            let cam = ib.get_blender_camera().to_string();
+            let pal = ib.get_blender_palette().to_string();
+            let dur = ib.get_craft_dur_s();
+            let ar = ib.get_craft_aspect().to_string();
+            let sel_job = ui.get_imagine_selected_job().to_string();
+            let sel_kind = SELECTED_JOB_MEDIA_KIND.with(|k| k.borrow(UiThread::current()).clone());
+            let note = ui.get_imagine_prompt_input().to_string();
+            let body = build_blender_render_body(
+                &preset, &cam, &pal, dur, &ar, &sel_job, &sel_kind, &note,
+            );
+            ui.set_imagine_busy(true);
+            ui.set_imagine_note(format!("🧊 queuing local Blender 5.2 ({preset})…").into());
+            let rt_h2 = rt_h.clone();
+            let uw2 = uw.clone();
+            rt_h.spawn(async move {
+                // Enforce sequential Blender submissions so heavy renders never stampede RAM/VRAM.
+                let _guard = blender_render_lock().lock().await;
+                let (base, token) = imagine_reach();
+                let res = if token.is_empty() {
+                    Err("no imaginarium token".to_string())
+                } else {
+                    imagine_post_job(
+                        &reqwest::Client::new(),
+                        &base,
+                        &token,
+                        "/v1/craft/blender/render?no_wait=true",
+                        &body,
+                    )
+                    .await
+                };
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw2.upgrade() {
+                        ui.set_imagine_busy(false);
+                        match res {
+                            Ok(job) => {
+                                let id = job
+                                    .get("job_id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                ui.set_imagine_note(
+                                    "🧊 Blender rendering locally ($0) — rail tracks completion"
+                                        .into(),
+                                );
+                                ui.invoke_refresh_imagine();
+                                if !id.is_empty() {
+                                    ui.set_imagine_selected_job(id.clone().into());
+                                    ui.set_imagine_preview_kind("video".into());
+                                    ui.set_imagine_video_state("rendering".into());
+                                    imagine_watch_job(&rt_h2, ui.as_weak(), id);
+                                }
+                            }
+                            Err(e) => ui.set_imagine_note(format!("blender failed: {e}").into()),
+                        }
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>().on_render_svg(move || {
+            let Some(ui) = uw.upgrade() else { return };
+            let ib = ui.global::<ImaginariumBridge>();
+            let preset = ib.get_selected_svg_preset().to_string();
+            let prompt = ui.get_imagine_prompt_input().to_string();
+            let subtitle = ib.get_svg_subtitle().to_string();
+            let theme = ib.get_svg_theme().to_string();
+            let dur = ib.get_craft_dur_s();
+            let ar = ib.get_craft_aspect().to_string();
+            let transparent = ib.get_svg_transparent();
+            let sel_job = ui.get_imagine_selected_job().to_string();
+            let body = build_svg_render_body(
+                &preset,
+                &prompt,
+                &subtitle,
+                &theme,
+                dur,
+                &ar,
+                transparent,
+                &sel_job,
+            );
+            ui.set_imagine_busy(true);
+            ui.set_imagine_note(format!("✒ rendering local animated SVG ({preset})…").into());
+            let uw2 = uw.clone();
+            rt_h.spawn(async move {
+                let (base, token) = imagine_reach();
+                let res = if token.is_empty() {
+                    Err("no imaginarium token".to_string())
+                } else {
+                    imagine_post_job(
+                        &reqwest::Client::new(),
+                        &base,
+                        &token,
+                        "/v1/craft/svg/render",
+                        &body,
+                    )
+                    .await
+                };
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw2.upgrade() {
+                        ui.set_imagine_busy(false);
+                        match res {
+                            Ok(job) => {
+                                let id = job
+                                    .get("job_id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                ui.invoke_refresh_imagine();
+                                if !id.is_empty() {
+                                    ui.invoke_imagine_pick_job(id.into());
+                                }
+                            }
+                            Err(e) => ui.set_imagine_note(format!("svg render failed: {e}").into()),
+                        }
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // ── Visual Forge Mk2 Launcher & 1-Click Browser VJ / Screening Stage ─────
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_render_visual_preset(move |capture_only| {
+                let Some(ui) = uw.upgrade() else { return };
+                let ib = ui.global::<ImaginariumBridge>();
+                let preset = ib.get_selected_visual_preset().to_string();
+                let existing_pid = ib.get_active_visual_project().to_string();
+                let sel_job = ui.get_imagine_selected_job().to_string();
+                let sel_kind =
+                    SELECTED_JOB_MEDIA_KIND.with(|k| k.borrow(UiThread::current()).clone());
+                ui.set_imagine_busy(true);
+                ui.set_imagine_note(
+                    if capture_only {
+                        format!("📸 capturing headless WGSL frame ({preset})…")
+                    } else {
+                        format!("🎞 rendering 60fps WGSL shader clip ({preset})…")
+                    }
+                    .into(),
+                );
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    let client = reqwest::Client::new();
+                    let outcome: Result<(String, String), String> = async {
+                        if token.is_empty() {
+                            return Err("no imaginarium token".into());
+                        }
+                        let mut req_create = serde_json::json!({
+                            "name": format!("ApexOS {preset}"),
+                            "preset_id": preset,
+                            "width": 1280,
+                            "height": 720,
+                            "fps": 60,
+                        });
+                        if sel_kind == "audio" && !sel_job.is_empty() {
+                            req_create["audio_source"] =
+                                Value::String(format!("library:{sel_job}"));
+                        }
+                        let pid = if !existing_pid.is_empty() {
+                            // Mount selected preset onto existing project or create fresh one
+                            let created = imagine_post_job(
+                                &client,
+                                &base,
+                                &token,
+                                "/v1/visual-forge/projects",
+                                &req_create,
+                            )
+                            .await?;
+                            created
+                                .get("project")
+                                .and_then(|p| p.get("project_id").or_else(|| p.get("id")))
+                                .and_then(Value::as_str)
+                                .unwrap_or(&existing_pid)
+                                .to_string()
+                        } else {
+                            let created = imagine_post_job(
+                                &client,
+                                &base,
+                                &token,
+                                "/v1/visual-forge/projects",
+                                &req_create,
+                            )
+                            .await?;
+                            created
+                                .get("project")
+                                .and_then(|p| p.get("project_id").or_else(|| p.get("id")))
+                                .and_then(Value::as_str)
+                                .ok_or("visual project create returned no id")?
+                                .to_string()
+                        };
+
+                        let job_id = if capture_only {
+                            let cap = imagine_post_job(
+                                &client,
+                                &base,
+                                &token,
+                                &format!("/v1/visual-forge/projects/{pid}/capture"),
+                                &serde_json::json!({ "time_sec": 2.4, "width": 1280, "height": 720 }),
+                            )
+                            .await?;
+                            cap.get("capture")
+                                .and_then(|c| c.get("job_id"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string()
+                        } else {
+                            let mut rbody = serde_json::json!({
+                                "duration_s": 6.0,
+                                "width": 1280,
+                                "height": 720,
+                                "fps": 30,
+                            });
+                            if sel_kind == "audio" && !sel_job.is_empty() {
+                                rbody["audio_source"] =
+                                    Value::String(format!("library:{sel_job}"));
+                            }
+                            let ren = imagine_post_job(
+                                &client,
+                                &base,
+                                &token,
+                                &format!("/v1/visual-forge/projects/{pid}/render"),
+                                &rbody,
+                            )
+                            .await?;
+                            ren.get("render")
+                                .and_then(|r| r.get("job_id"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string()
+                        };
+                        Ok((pid, job_id))
+                    }
+                    .await;
+
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            ui.set_imagine_busy(false);
+                            match outcome {
+                                Ok((pid, jid)) => {
+                                    ui.global::<ImaginariumBridge>()
+                                        .set_active_visual_project(pid.into());
+                                    ui.invoke_refresh_imagine();
+                                    if !jid.is_empty() {
+                                        ui.invoke_imagine_pick_job(jid.into());
+                                    }
+                                }
+                                Err(e) => {
+                                    ui.set_imagine_note(format!("visual forge failed: {e}").into())
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+    {
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_open_browser_stage(move |target| {
+                let Some(ui) = uw.upgrade() else { return };
+                let (base, _) = imagine_reach();
+                let pid = ui
+                    .global::<ImaginariumBridge>()
+                    .get_active_visual_project()
+                    .to_string();
+                let url = match target.as_str() {
+                    "vj" if !pid.is_empty() => format!("{base}/#/vj/{pid}"),
+                    "vj" => format!("{base}/#/visual"),
+                    "reviews" => format!("{base}/#/reviews"),
+                    _ => format!("{base}/"),
+                };
+                let is_desktop = std::env::var_os("DISPLAY").is_some()
+                    || std::env::var_os("WAYLAND_DISPLAY").is_some();
+                if is_desktop {
+                    let mut cmd = std::process::Command::new("xdg-open");
+                    cmd.env_remove("AGENTD_TOKEN")
+                        .env_remove("IMAGINARIUM_TOKEN")
+                        .env_remove("CEREBRO_API_TOKEN")
+                        .arg(&url)
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null());
+                    let _ = cmd.spawn();
+                }
+                notify(ToastKind::Info, format!("🌐 Studio stage: {url}"));
+            });
+    }
+
+    // ── Native Screening Room Review Inbox (`/v1/reviews`) ───────────────────
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_refresh_reviews(move || {
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    if token.is_empty() {
+                        return;
+                    }
+                    let client = reqwest::Client::new();
+                    let Ok(resp) =
+                        imagine_auth(client.get(format!("{base}/v1/reviews?limit=25")), &token)
+                            .timeout(std::time::Duration::from_secs(6))
+                            .send()
+                            .await
+                    else {
+                        return;
+                    };
+                    let Ok(doc) = resp.json::<Value>().await else {
+                        return;
+                    };
+                    let mut rows = Vec::new();
+                    let mut pending = 0i32;
+                    let mut first_id = String::new();
+                    if let Some(arr) = doc.get("reviews").and_then(Value::as_array) {
+                        for r in arr {
+                            let Some(id) = r.get("review_id").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let status = r
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .unwrap_or("pending")
+                                .to_string();
+                            if status == "pending" {
+                                pending += 1;
+                                if first_id.is_empty() {
+                                    first_id = id.to_string();
+                                }
+                            }
+                            let title = r
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or(id)
+                                .to_string();
+                            let question = r
+                                .get("question")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let count = r
+                                .get("items")
+                                .and_then(Value::as_array)
+                                .map(|a| a.len() as i32)
+                                .unwrap_or(0);
+                            rows.push((id.to_string(), title, status, count, question));
+                        }
+                    }
+                    if first_id.is_empty() {
+                        if let Some(first) = rows.first() {
+                            first_id = first.0.clone();
+                        }
+                    }
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            let ib = ui.global::<ImaginariumBridge>();
+                            ib.set_pending_reviews_count(pending);
+                            let model: Vec<ImaginariumReviewRow> = rows
+                                .into_iter()
+                                .map(
+                                    |(id, title, status, count, question)| ImaginariumReviewRow {
+                                        id: id.into(),
+                                        title: title.into(),
+                                        status: status.into(),
+                                        count,
+                                        question: question.into(),
+                                    },
+                                )
+                                .collect();
+                            ib.set_reviews(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                                model,
+                            ))));
+                            if ib.get_selected_review_id().is_empty() && !first_id.is_empty() {
+                                ib.invoke_pick_review(first_id.into());
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_pick_review(move |rev_id| {
+                let rev_id = rev_id.to_string();
+                if rev_id.is_empty() {
+                    return;
+                }
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    let client = reqwest::Client::new();
+                    let Ok(resp) =
+                        imagine_auth(client.get(format!("{base}/v1/reviews/{rev_id}")), &token)
+                            .timeout(std::time::Duration::from_secs(6))
+                            .send()
+                            .await
+                    else {
+                        return;
+                    };
+                    let Ok(doc) = resp.json::<Value>().await else {
+                        return;
+                    };
+                    let Some(rev) = doc.get("review") else {
+                        return;
+                    };
+                    let title = rev
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&rev_id)
+                        .to_string();
+                    let question = rev
+                        .get("question")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let status = rev
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("pending")
+                        .to_string();
+                    let multi = rev
+                        .get("allow_multi_select")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let decided_ids: Vec<String> = rev
+                        .get("decision")
+                        .and_then(|d| d.get("selected_ids"))
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let mut cands = Vec::new();
+                    if let Some(items) = rev.get("items").and_then(Value::as_array) {
+                        for (ix, it) in items.iter().enumerate() {
+                            let cid = it
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| format!("item-{}", ix + 1));
+                            let label = it
+                                .get("label")
+                                .and_then(Value::as_str)
+                                .unwrap_or(&cid)
+                                .to_string();
+                            let kind = it
+                                .get("kind")
+                                .and_then(Value::as_str)
+                                .unwrap_or("image")
+                                .to_string();
+                            let selected = if !decided_ids.is_empty() {
+                                decided_ids.contains(&cid)
+                            } else {
+                                ix == 0
+                            };
+                            cands.push(CachedReviewCandidate {
+                                id: cid,
+                                index: ix as i32,
+                                label,
+                                kind,
+                                selected,
+                            });
+                        }
+                    }
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            let ut = UiThread::current();
+                            REVIEW_MULTI.with(|m| m.set(ut, multi));
+                            let has_cands = !cands.is_empty();
+                            REVIEW_CANDS.with(|c| *c.borrow_mut(ut) = cands);
+                            let ib = ui.global::<ImaginariumBridge>();
+                            ib.set_selected_review_id(rev_id.into());
+                            ib.set_selected_review_title(title.into());
+                            ib.set_selected_review_question(question.into());
+                            ib.set_selected_review_status(status.into());
+                            sync_review_candidates_ui(&ui);
+                            if has_cands {
+                                ib.invoke_preview_review_candidate(0);
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+    {
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_toggle_review_candidate(move |cid| {
+                let Some(ui) = uw.upgrade() else { return };
+                let ut = UiThread::current();
+                let multi = REVIEW_MULTI.with(|m| m.get(ut));
+                REVIEW_CANDS.with(|c| {
+                    let mut list = c.borrow_mut(ut);
+                    if multi {
+                        if let Some(item) = list.iter_mut().find(|r| r.id == cid.as_str()) {
+                            item.selected = !item.selected;
+                        }
+                    } else {
+                        for item in list.iter_mut() {
+                            item.selected = item.id == cid.as_str();
+                        }
+                    }
+                });
+                sync_review_candidates_ui(&ui);
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_preview_review_candidate(move |idx| {
+                let Some(ui) = uw.upgrade() else { return };
+                let rev_id = ui
+                    .global::<ImaginariumBridge>()
+                    .get_selected_review_id()
+                    .to_string();
+                if rev_id.is_empty() || idx < 0 {
+                    return;
+                }
+                let cand_label = REVIEW_CANDS
+                    .with(|c| {
+                        c.borrow(UiThread::current())
+                            .iter()
+                            .find(|r| r.index == idx)
+                            .map(|r| r.label.clone())
+                    })
+                    .unwrap_or_else(|| format!("candidate #{}", idx + 1));
+                imagine_player_reset(&ui, "idle");
+                media_player_stop_surface(&ui, MediaSurface::Imaginarium);
+                ui.set_imagine_note(format!("👁 previewing {cand_label}…").into());
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    let client = reqwest::Client::new();
+                    let Ok(resp) = imagine_auth(
+                        client.get(format!("{base}/v1/reviews/{rev_id}/items/{idx}/content")),
+                        &token,
+                    )
+                    .timeout(std::time::Duration::from_secs(30))
+                    .send()
+                    .await
+                    else {
+                        return;
+                    };
+                    if !resp.status().is_success() {
+                        return;
+                    }
+                    let ct = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    let Ok(bytes) = resp.bytes().await else {
+                        return;
+                    };
+
+                    if ct.starts_with("image/") {
+                        if let Ok(img) = image::load_from_memory(&bytes) {
+                            let rgba = img.to_rgba8();
+                            let (w, h) = (rgba.width(), rgba.height());
+                            let raw = rgba.into_raw();
+                            slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = uw2.upgrade() {
+                                    let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                        &raw, w, h,
+                                    );
+                                    ui.set_imagine_preview(slint::Image::from_rgba8(buf));
+                                    ui.set_imagine_preview_kind("image".into());
+                                    ui.set_imagine_note(format!("👁 candidate: {cand_label}").into());
+                                }
+                            })
+                            .ok();
+                        }
+                    } else {
+                        let dir = imagine_cache_dir();
+                        let _ = tokio::fs::create_dir_all(&dir).await;
+                        let is_aud = ct.starts_with("audio/");
+                        let ext = if is_aud { "wav" } else { "mp4" };
+                        let path = dir.join(format!("rev_{rev_id}_{idx}.{ext}"));
+                        if tokio::fs::write(&path, &bytes).await.is_ok() {
+                            if is_aud {
+                                let probe = probe_media_file(&path).await;
+                                slint::invoke_from_event_loop(move || {
+                                    if let Some(ui) = uw2.upgrade() {
+                                        ui.global::<ImaginariumBridge>()
+                                            .set_active_audio_label(cand_label.clone().into());
+                                        media_player_stage_paused(
+                                            &ui,
+                                            MediaSurface::Imaginarium,
+                                            path,
+                                            probe,
+                                            None,
+                                        );
+                                        ui.set_imagine_preview_kind("audio".into());
+                                        ui.set_imagine_note(
+                                            format!("👁 audio candidate: {cand_label}").into(),
+                                        );
+                                    }
+                                })
+                                .ok();
+                            } else if let Some((sw, sh, dur)) = imagine_probe_video(&path).await {
+                                let (pw, ph) = fit_dims(sw, sh, 960, 720);
+                                if let Some((pw, ph, px)) = imagine_poster(&path, pw, ph).await {
+                                    slint::invoke_from_event_loop(move || {
+                                        if let Some(ui) = uw2.upgrade() {
+                                            IMAGINE_CLIP.with(|c| {
+                                                *c.borrow_mut(UiThread::current()) =
+                                                    Some((path, dur, sw, sh))
+                                            });
+                                            let buf = slint::SharedPixelBuffer::<
+                                                slint::Rgba8Pixel,
+                                            >::clone_from_slice(
+                                                &px, pw, ph
+                                            );
+                                            ui.set_imagine_preview(slint::Image::from_rgba8(buf));
+                                            ui.set_imagine_preview_kind("video".into());
+                                            ui.set_imagine_video_state("ready".into());
+                                            ui.set_imagine_video_time(
+                                                format!("0:00 / {}", imagine_clock(dur)).into(),
+                                            );
+                                            ui.set_imagine_note(
+                                                format!("👁 video candidate: {cand_label}").into(),
+                                            );
+                                        }
+                                    })
+                                    .ok();
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_decide_review(move |verdict, note| {
+                let Some(ui) = uw.upgrade() else { return };
+                let rev_id = ui
+                    .global::<ImaginariumBridge>()
+                    .get_selected_review_id()
+                    .to_string();
+                if rev_id.is_empty() {
+                    return;
+                }
+                let selected_ids: Vec<String> = REVIEW_CANDS.with(|c| {
+                    c.borrow(UiThread::current())
+                        .iter()
+                        .filter(|r| r.selected)
+                        .map(|r| r.id.clone())
+                        .collect()
+                });
+                let verdict = verdict.to_string();
+                let note = note.trim().to_string();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let (base, token) = imagine_reach();
+                    let mut body = serde_json::json!({
+                        "verdict": verdict,
+                        "selected_ids": selected_ids,
+                    });
+                    if !note.is_empty() {
+                        body["note"] = Value::String(note);
+                    }
+                    let res = imagine_post_job(
+                        &reqwest::Client::new(),
+                        &base,
+                        &token,
+                        &format!("/v1/reviews/{rev_id}/decide"),
+                        &body,
+                    )
+                    .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            match res {
+                                Ok(_) => {
+                                    ui.set_imagine_prompt_input("".into());
+                                    let ib = ui.global::<ImaginariumBridge>();
+                                    ib.invoke_refresh_reviews();
+                                    ib.invoke_pick_review(rev_id.into());
+                                    notify(
+                                        ToastKind::Success,
+                                        format!("🎬 Review verdict recorded: {verdict}"),
+                                    );
+                                }
+                                Err(e) => notify(ToastKind::Error, format!("Review error: {e}")),
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // ── Video Player Transport ───────────────────────────────────────────────
     {
         let rt_h = rt.clone();
         let uw = ui.as_weak();
@@ -1869,10 +3903,7 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         });
     }
 
-    // Prompt from file: list the workspace's text files via agentd (the twin of
-    // the image-attach picker), and load a picked one into the prompt box — so
-    // anything written INTO the system (agent notes, USB imports, uploads)
-    // becomes generation fuel without retyping.
+    // ── Prompt from File ─────────────────────────────────────────────────────
     {
         let rt_h = rt.clone();
         let client = Arc::clone(&http_client);
@@ -1929,9 +3960,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
             let base = base.clone();
             let uw = uw.clone();
             rt_h.spawn(async move {
-                // The confined workspace download route; reqwest encodes the
-                // query. Prompts are text — cap at 4 KB so a stray novel can't
-                // flood the box (xAI prompts top out far below that).
                 let text = match client
                     .get(format!("{base}/api/workspace/download"))
                     .query(&[("path", path.as_str())])
@@ -1973,15 +4001,12 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         });
     }
 
-    // ── Image-edit sources (A4) ──────────────────────────────────────────────
-    // ✎ EDIT on a previewed image arms it as a source (≤3, deduped); the next
-    // image-mode GENERATE routes to /v1/images/edits with library: refs.
+    // ── Image-Edit Sources ───────────────────────────────────────────────────
     {
         let uw = ui.as_weak();
         ui.on_imagine_edit_add(move |id| {
             let Some(ui) = uw.upgrade() else { return };
             let id = id.to_string();
-            // Label from the rail row (prompt stem, else model) — no refetch.
             let stem: String = IMAGINE_JOBS
                 .with(|m| {
                     use slint::Model as _;
@@ -2030,10 +4055,53 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
         });
     }
 
-    // ── The Cutting Room callbacks (A5) ──────────────────────────────────────
-    // Add: the rail row's mode can't tell an audio import from a video craft
-    // (both craft_export) — fetch the job once and route by the REAL asset
-    // kind: video→clip, image→still, audio→music bed.
+    // ── Cutting Room v1.1 Callbacks + Alpha Overlays ─────────────────────────
+    {
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_cut_add_overlay(move || {
+                let Some(ui) = uw.upgrade() else { return };
+                let job_id = ui.get_imagine_selected_job().to_string();
+                if job_id.is_empty() {
+                    return;
+                }
+                let idx = ui
+                    .global::<ImaginariumBridge>()
+                    .get_selected_asset_index()
+                    .max(0);
+                let job_ref = if idx > 0 {
+                    format!("{job_id}#{idx}")
+                } else {
+                    job_id.clone()
+                };
+                let label = if idx > 0 {
+                    format!("{}#{}", &job_id[..job_id.len().min(6)], idx + 1)
+                } else {
+                    job_id.chars().take(8).collect()
+                };
+                CUT_OVERLAYS.with(|ov| {
+                    let mut list = ov.borrow_mut(UiThread::current());
+                    if !list.iter().any(|(r, _)| r == &job_ref) && list.len() < 16 {
+                        list.push((job_ref, label.clone()));
+                    }
+                });
+                cut_overlays_project(&ui);
+                ui.set_imagine_note(format!("◈ pinned alpha overlay: {label}").into());
+            });
+    }
+    {
+        let uw = ui.as_weak();
+        ui.global::<ImaginariumBridge>()
+            .on_cut_remove_overlay(move |job_ref| {
+                if let Some(ui) = uw.upgrade() {
+                    CUT_OVERLAYS.with(|ov| {
+                        ov.borrow_mut(UiThread::current())
+                            .retain(|(r, _)| r.as_str() != job_ref.as_str());
+                    });
+                    cut_overlays_project(&ui);
+                }
+            });
+    }
     {
         let rt_h = rt.clone();
         let uw = ui.as_weak();
@@ -2051,12 +4119,7 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                         ui.set_imagine_note("only finished jobs can join the cut".into());
                         return;
                     }
-                    let kind = job
-                        .get("assets")
-                        .and_then(|a| a.get(0))
-                        .and_then(|a| a.get("kind"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let kind = classify_job_media_kind(&job, 0);
                     let label: String = job
                         .get("prompt")
                         .and_then(Value::as_str)
@@ -2187,9 +4250,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
             }
         });
     }
-    // Score with Sonus (A6): stream the track from agentd, import it into the
-    // imaginarium library as audio (the U2a coverage), and set it as the bed.
-    // A session cache keeps re-scoring from duplicating imports.
     {
         let rt_h = rt.clone();
         let agentd_client = Arc::clone(&http_client);
@@ -2206,9 +4266,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                 .chars()
                 .take(26)
                 .collect();
-            // Already imported this session → just point the bed at it
-            // (thread-locals are main-thread; the check happens HERE, not in
-            // the task).
             let cached =
                 CUT_SONUS_IMPORTED.with(|c| c.borrow(UiThread::current()).get(&name).cloned());
             if let Some(id) = cached {
@@ -2229,7 +4286,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
             rt_h.spawn(async move {
                 let outcome: Result<(String, String), String> = async {
                     let stem = stem.clone();
-                    // Stream the bytes off agentd (traversal-guarded route).
                     let resp = agentd_client
                         .get(format!("{agentd_base}/api/sonus/stream"))
                         .query(&[("name", name.as_str())])
@@ -2300,8 +4356,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
             });
         });
     }
-    // "🎵 ask APEX to compose" — the steer idiom: a queued user_prompt through
-    // the WS TurnGate. The brief lands in chat; new tracks appear in the picker.
     {
         let tx_score = tx.clone();
         let uw = ui.as_weak();
@@ -2327,10 +4381,6 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
             bump_scroll(&ui);
         });
     }
-
-    // Render: POST the v1 timeline with ?no_wait=true (U3 — the node renders in
-    // the background), select the pending craft job, and let the standard
-    // watcher drive it home (for craft jobs /wait returns the DB row each pass).
     {
         let rt_h = rt.clone();
         let uw = ui.as_weak();
@@ -2340,18 +4390,17 @@ pub(crate) fn wire_imagine(ui: &AppWindow, shared: &SharedCtx) {
                 ui.set_imagine_note("the timeline is empty — add segments first".into());
                 return;
             }
-            let body = cut_build_timeline(
-                &CUT_SEGS.with(|s| s.borrow(UiThread::current()).clone()),
+            let ut = UiThread::current();
+            let body = cut_build_timeline_v11(
+                &CUT_SEGS.with(|s| s.borrow(ut).clone()),
                 CUT_MUSIC
-                    .with(|m| {
-                        m.borrow(UiThread::current())
-                            .as_ref()
-                            .map(|(id, _)| id.clone())
-                    })
+                    .with(|m| m.borrow(ut).as_ref().map(|(id, _)| id.clone()))
                     .as_deref(),
                 ui.get_imagine_cut_letterbox_ix(),
                 ui.get_imagine_cut_loudnorm(),
                 ui.get_imagine_cut_fades_ix(),
+                ui.global::<ImaginariumBridge>().get_cut_transition_ix(),
+                &CUT_OVERLAYS.with(|ov| ov.borrow(ut).clone()),
             );
             ui.set_imagine_busy(true);
             ui.set_imagine_note("✂ submitting the cut…".into());

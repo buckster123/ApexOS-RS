@@ -742,6 +742,7 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/wake", post(wake_handler))
         .route("/api/speak", post(speak_handler))
         .route("/api/imaginarium", get(imaginarium_reach_handler))
+        .route("/api/imaginarium/save", post(imaginarium_save_handler))
         .route("/api/cerebro", get(cerebro_reach_handler))
         .route("/api/run", post(run_command_handler))
         .route(
@@ -5178,6 +5179,52 @@ async fn imaginarium_reach_handler() -> impl IntoResponse {
     }))
 }
 
+#[derive(serde::Deserialize)]
+struct ImaginariumSaveBody {
+    job_id: String,
+    #[serde(default)]
+    asset_index: u32,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// POST /api/imaginarium/save (`U4`, admin-gated) — pull a finished asset from
+/// the node-local Imaginarium library (`/v1/library/{job_id}/content?i=N`) into
+/// the caller's confined workspace (`imaginarium/<job_id>.<ext>` by default).
+async fn imaginarium_save_handler(
+    State(state): State<GatewayState>,
+    Extension(auth): Extension<RequestAuth>,
+    opt_agent: Option<Extension<RequestedWorkspaceAgent>>,
+    Json(body): Json<ImaginariumSaveBody>,
+) -> impl IntoResponse {
+    let req_ag = opt_agent.as_ref().and_then(|e| e.0 .0.as_deref());
+    let ws = match caller_workspace_dir_for(&state, Some(&auth), req_ag).await {
+        Ok(p) => p,
+        Err(msg) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "ok": false, "error": msg })),
+            )
+                .into_response();
+        }
+    };
+    match apexos_plugins::imagine_save_to_workspace(
+        &ws,
+        &body.job_id,
+        body.asset_index,
+        body.path.as_deref(),
+    )
+    .await
+    {
+        Ok(v) => (StatusCode::OK, Json(v)).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 fn cerebro_reach_from(
     url_env: Option<String>,
     cerebro_tok: Option<String>,
@@ -8688,7 +8735,14 @@ async fn workspace_images_handler(
         return Json(serde_json::json!({ "images": [] }));
     };
     let exts = ["png", "jpg", "jpeg", "gif", "webp", "bmp"];
-    let subdirs = ["", "screenshots", "sketches", "uploads", "images"];
+    let subdirs = [
+        "",
+        "screenshots",
+        "sketches",
+        "uploads",
+        "images",
+        "imaginarium",
+    ];
     let mut images: Vec<serde_json::Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
@@ -8763,7 +8817,15 @@ async fn workspace_texts_handler(
         return Json(serde_json::json!({ "texts": [] }));
     };
     let exts = ["txt", "md", "prompt"];
-    let subdirs = ["", "notes", "prompts", "uploads", "docs", "imagine"];
+    let subdirs = [
+        "",
+        "notes",
+        "prompts",
+        "uploads",
+        "docs",
+        "imagine",
+        "imaginarium",
+    ];
     let mut texts: Vec<serde_json::Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
 

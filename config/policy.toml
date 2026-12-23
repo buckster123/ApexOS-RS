@@ -270,6 +270,9 @@ mode = "suggest"
 "imaginarium_visual_isf"           = "allow"
 "imaginarium_visual_project"       = "allow"
 "imaginarium_visual_render"        = "allow"
+# imagine_save (supervisor virtual tool): pulls a finished local Imaginarium library
+# asset into `<workspace>/imaginarium/` via confined `Beneath` (`U4`). Zero spend.
+"imagine_save"                     = "allow"
 
 # Sonus music-gen tools (sonus-mcp, Sonus-RS sibling) -------------------------
 # Same money logic as imaginarium. Reads + downloads are free: allow

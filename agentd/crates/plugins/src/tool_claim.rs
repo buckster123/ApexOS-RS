@@ -152,6 +152,7 @@ const VIRTUAL: &[&str] = &[
     "goal_create",
     "goal_resume",
     "goal_step",
+    "imagine_save",
     "list_goals",
     "list_mesh_peers",
     "list_schedules",

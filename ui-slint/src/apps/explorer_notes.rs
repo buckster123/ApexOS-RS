@@ -1485,13 +1485,18 @@ pub(crate) fn wire_explorer_and_notes(ui: &AppWindow, shared: &SharedCtx) {
                             }
                         });
                     }
-                    "imagine" => {
+                    "imaginarium" | "imagine" => {
                         media_player_stop_surface(&ui, MediaSurface::Explorer);
                         ui.invoke_launch_app(kind_ordinal(AppKind::Imagine));
-                        notify(
-                            ToastKind::Info,
-                            format!("Opened Studio (workspace file: {fname})"),
-                        );
+                        if !rel.is_empty() {
+                            ui.global::<ImaginariumBridge>()
+                                .invoke_import_workspace_media(rel.into());
+                        } else {
+                            notify(
+                                ToastKind::Info,
+                                format!("Opened Imaginarium (workspace file: {fname})"),
+                            );
+                        }
                     }
                     _ => {}
                 }
