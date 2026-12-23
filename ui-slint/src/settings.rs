@@ -74,7 +74,7 @@ pub(crate) fn check_json_response_ok(status_ok: bool, body: &Value) -> Result<()
     Ok(())
 }
 
-async fn post_json_checked(
+pub(crate) async fn post_json_checked(
     client: &reqwest::Client,
     url: String,
     payload: Value,

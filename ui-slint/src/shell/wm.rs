@@ -734,6 +734,7 @@ pub(crate) fn wire_window_manager(
                     AppKind::Notes => ui.invoke_refresh_notes(),
                     AppKind::Explorer => ui.invoke_refresh_explorer(),
                     AppKind::Imagine => ui.invoke_refresh_imagine(),
+                    AppKind::Web => ui.global::<ColonyBridge>().invoke_refresh_surfaces(),
                     // (Occipital: the menu launch's generic latch-clear above IS
                     // the auto-reveal re-invitation since A3 — no separate flag.)
                     _ => {}
@@ -777,6 +778,9 @@ pub(crate) fn wire_window_manager(
                             });
                         }
                         stop_app_media_on_close(&ui, d.kind);
+                        if d.kind == AppKind::Terminal {
+                            stop_terminal(&ui);
+                        }
                         PRE_SNAP_GEOM.with(|g| g.borrow_mut(UiThread::current()).remove(&id));
                         // Phase B: the row is about to vanish — capture its
                         // final shape so the next open wears it.

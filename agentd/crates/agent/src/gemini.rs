@@ -195,7 +195,10 @@ impl Provider for GeminiProvider {
             return Err(anyhow::anyhow!("Gemini API {status}: {text}"));
         }
 
-        Ok(Box::pin(sse_to_chunks(resp.bytes_stream())))
+        Ok(Box::pin(sse_to_chunks_for(
+            resp.bytes_stream(),
+            clean_model.to_string(),
+        )))
     }
 }
 
@@ -730,7 +733,7 @@ fn process_gemini_frame(
     env: &mut GeminiSignatureEnvelope,
     pending_tools: &mut Vec<PendingGeminiTool>,
     next_call_seq: &mut usize,
-    usage: &mut Option<(u64, u64, u64)>,
+    usage: &mut Option<(u64, u64, u64, u64)>,
 ) -> anyhow::Result<Vec<Chunk>> {
     if let Some(err) = val.get("error").filter(|v| !v.is_null()) {
         return Err(anyhow::anyhow!("Gemini stream error: {err}"));
@@ -742,7 +745,7 @@ fn process_gemini_frame(
         let uncached = prompt.saturating_sub(cached);
         let cand = um["candidatesTokenCount"].as_u64().unwrap_or(0);
         let thoughts = um["thoughtsTokenCount"].as_u64().unwrap_or(0);
-        *usage = Some((uncached, cached, cand.saturating_add(thoughts)));
+        *usage = Some((uncached, cached, cand, thoughts));
     }
 
     let mut deltas = Vec::new();
@@ -835,8 +838,16 @@ fn process_gemini_frame(
     Ok(deltas)
 }
 
+#[cfg(test)]
 fn sse_to_chunks(
     byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
+    sse_to_chunks_for(byte_stream, "gemini-2.5-flash".to_string())
+}
+
+fn sse_to_chunks_for(
+    byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+    model: String,
 ) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
     async_stream::try_stream! {
         let started = Instant::now();
@@ -847,7 +858,7 @@ fn sse_to_chunks(
         let mut env = GeminiSignatureEnvelope::default();
         let mut pending_tools: Vec<PendingGeminiTool> = Vec::new();
         let mut next_call_seq: usize = 0;
-        let mut usage: Option<(u64, u64, u64)> = None;
+        let mut usage: Option<(u64, u64, u64, u64)> = None;
 
         tokio::pin!(byte_stream);
 
@@ -931,8 +942,16 @@ fn sse_to_chunks(
             }
         }
 
-        if let Some((u_in, u_cr, u_out)) = usage {
-            crate::usage::record_turn_usage(u_in, u_cr, 0, u_out);
+        if let Some((u_in, u_cr, u_out, u_thoughts)) = usage {
+            crate::usage::record_turn_usage_for(
+                "gemini",
+                &model,
+                u_in,
+                u_cr,
+                0,
+                u_out,
+                u_thoughts,
+            );
         }
 
         let has_sig_meta = !env.thought_parts.is_empty()

@@ -1,65 +1,207 @@
-// TerminalView (glowup G3d) — a line-mode PTY pane over agentd's /terminal-ws.
-// Rust owns the WS: it streams PTY output (ANSI stripped) into `output` and
-// bumps `scroll-tick` to pin the flickable to the bottom. Submitting the input
-// emits `send(line)`; Rust appends "\n" and writes it to the PTY stdin.
-//
-// Deliberately NOT a full terminal emulator: no cursor grid, no in-place ANSI
-// rendering — curses apps (htop, vim) will look garbled. This is the cheap
-// "log-watching / run-a-command" intermediate before a real VTE (deferred).
+// TerminalView (`U5`, `UB-13`) — Full embedded pure-Rust VT100 / ANSI cell-grid
+// terminal over `/terminal-ws` (`TIOCSWINSZ` resize + raw `FocusScope` keystrokes
+// + alternate screen buffer for `htop` / `hadron top` + touch quick-action bar).
 
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
+import { Personas } from "../personas.slint";
+import { TerminalBridge } from "../types.slint";
+
+component TermBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked;
+
+    height: 22px;
+    width: txt.preferred-width + 12px;
+    border-radius: Palette.radius-sm;
+    background: root.active ? Palette.primary-dim : (ta.has-hover ? Palette.surface-hi : Palette.bg);
+    border-width: 1px;
+    border-color: root.active ? Palette.primary : Palette.border;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    txt := Text {
+        text: root.label;
+        color: root.active ? Palette.primary : Palette.text;
+        font-family: "monospace";
+        font-size: 10px * Personas.font-scale;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
 
 export component TerminalView {
+    preferred-height: 0px;
+    min-height: 0px;
+
     in property <string> output;
-    in property <int>    scroll-tick: 0;   // bump to request scroll-to-bottom
-    callback send(string);                  // a submitted command line (no trailing \n)
+    in property <int>    scroll-tick: 0;
+    callback send(string);
+
+    property <int> last-cols: 80;
+    property <int> last-rows: 24;
 
     changed scroll-tick => {
-        sv.viewport-y = min(0px, -(sv.viewport-height - sv.visible-height));
+        if (!TerminalBridge.alt-screen) {
+            sv.viewport-y = min(0px, -(sv.viewport-height - sv.visible-height));
+        } else {
+            sv.viewport-y = 0px;
+        }
+    }
+
+    // Periodically sample viewport pixel geometry and push `TIOCSWINSZ` resize
+    // whenever the terminal window is resized (`~7.4px × 15.5px` monospace cell).
+    Timer {
+        interval: 350ms;
+        running: stage.width > 120px && stage.height > 80px;
+        triggered => {
+            let c = Math.max(24, Math.min(220, Math.floor((stage.width - 20px) / 7.4px)));
+            let r = Math.max(6, Math.min(100, Math.floor((stage.height - 14px) / 15.5px)));
+            if (c != root.last-cols || r != root.last-rows) {
+                root.last-cols = c;
+                root.last-rows = r;
+                TerminalBridge.resize-grid(c, r);
+            }
+        }
     }
 
     VerticalLayout {
-        // ── Output pane ────────────────────────────────────────────────
-        // ScrollView (not Flickable): the drag-able scrollbar is the only way to
-        // scroll on the kiosk — linuxkms drops scroll-wheel events.
-        sv := ScrollView {
-            vertical-stretch: 1;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-            viewport-width: sv.visible-width;
-            viewport-height: term-col.preferred-height;
+        // ── Terminal Header & Quick TUI Keys (`ESC`, `TAB`, `↑/↓`, `^C`, `^D`, `COPY`) ──
+        Rectangle {
+            height: 34px;
+            background: Palette.surface;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 8px;
+                spacing: 5px;
 
-            term-col := VerticalLayout {
-                padding: 10px;
-                alignment: start;
-
-                if root.output == "": Text {
-                    text: "PTY ready — type a command below.\nLine-mode only (no full-screen apps).";
-                    color: Palette.text-dim;
-                    font-family: "monospace";
-                    font-size: 12px;
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: TerminalBridge.connected ? Palette.success : Palette.warning;
                 }
 
                 Text {
-                    text: root.output;
-                    color: Palette.text;
+                    text: TerminalBridge.title + " · " + TerminalBridge.cols + "×" + TerminalBridge.grid-rows
+                        + (TerminalBridge.alt-screen ? " · TUI" : "");
+                    color: Palette.text-dim;
                     font-family: "monospace";
-                    font-size: 12px;
-                    wrap: word-wrap;
+                    font-size: 10px * Personas.font-scale;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                TermBtn { y: 6px; label: "ESC"; clicked => { TerminalBridge.quick-action("esc"); term-keys.focus(); } }
+                TermBtn { y: 6px; label: "TAB"; clicked => { TerminalBridge.quick-action("tab"); term-keys.focus(); } }
+                TermBtn { y: 6px; label: "↑";   clicked => { TerminalBridge.quick-action("up"); term-keys.focus(); } }
+                TermBtn { y: 6px; label: "↓";   clicked => { TerminalBridge.quick-action("down"); term-keys.focus(); } }
+                TermBtn { y: 6px; label: "^C";  clicked => { TerminalBridge.quick-action("ctrl-c"); term-keys.focus(); } }
+                TermBtn { y: 6px; label: "^D";  clicked => { TerminalBridge.quick-action("ctrl-d"); term-keys.focus(); } }
+                TermBtn { y: 6px; label: "CLR"; clicked => { TerminalBridge.quick-action("clear"); term-keys.focus(); } }
+                TermBtn {
+                    y: 6px;
+                    label: "⌨";
+                    active: TerminalBridge.show-touch-input;
+                    clicked => {
+                        TerminalBridge.show-touch-input = !TerminalBridge.show-touch-input;
+                        if (TerminalBridge.show-touch-input) {
+                            touch-line.focus();
+                        } else {
+                            term-keys.focus();
+                        }
+                    }
+                }
+                TermBtn { y: 6px; label: "⧉ COPY"; clicked => { TerminalBridge.quick-action("copy"); } }
+                TermBtn { y: 6px; label: "⟳"; clicked => { TerminalBridge.quick-action("reconnect"); term-keys.focus(); } }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+
+        // ── VT100 / ANSI Cell-Grid Stage with Direct Hardware Keystroke Focus ──
+        stage := Rectangle {
+            vertical-stretch: 1;
+            background: #090b10;
+            border-width: term-keys.has-focus ? 1px : 0px;
+            border-color: Palette.primary-dim;
+
+            TouchArea {
+                clicked => { term-keys.focus(); }
+            }
+
+            term-keys := FocusScope {
+                width: parent.width;
+                height: parent.height;
+                key-pressed(event) => {
+                    TerminalBridge.key-input(
+                        event.text,
+                        event.modifiers.control,
+                        event.modifiers.alt);
+                    return EventResult.accept;
+                }
+
+                sv := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    viewport-width: self.visible-width;
+                    viewport-height: grid-col.preferred-height;
+
+                    grid-col := VerticalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 0px;
+                        alignment: start;
+
+                        if TerminalBridge.rows.length == 0: Text {
+                            text: TerminalBridge.connected
+                                ? "VT100/ANSI PTY connected — click here and type directly (htop, hadron top, bash)…"
+                                : "Connecting to scrubbed /terminal-ws PTY…";
+                            color: Palette.text-dim;
+                            font-family: "monospace";
+                            font-size: 12px;
+                        }
+
+                        for row in TerminalBridge.rows: Rectangle {
+                            height: 15.5px;
+                            HorizontalLayout {
+                                spacing: 0px;
+                                alignment: start;
+                                for span in row.spans: Rectangle {
+                                    height: 15.5px;
+                                    width: stxt.preferred-width;
+                                    background: span.has-bg ? span.bg : transparent;
+                                    stxt := Text {
+                                        text: span.text;
+                                        color: span.fg;
+                                        font-family: "monospace";
+                                        font-size: 12px;
+                                        font-weight: span.bold ? 700 : 400;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // ── Command input ──────────────────────────────────────────────
+        // ── Optional Touch-Kiosk Line Input Bar (for 7" kiosks without physical keyboard) ──
         Rectangle {
-            height: 40px;
+            visible: TerminalBridge.show-touch-input || Palette.touch-mode;
+            height: self.visible ? 36px : 0px;
+            clip: true;
             background: Palette.surface;
-
-            Rectangle {
-                y: 0px;
-                height: 1px;
-                background: Palette.border;
-            }
+            Rectangle { y: 0px; height: 1px; background: Palette.border; }
 
             HorizontalLayout {
                 padding-left: 10px;
@@ -75,12 +217,12 @@ export component TerminalView {
                     vertical-alignment: center;
                 }
 
-                input := TextInput {
+                touch-line := TextInput {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     color: Palette.text-bright;
                     font-family: "monospace";
-                    font-size: 13px;
+                    font-size: 12px;
                     single-line: true;
                     accepted => {
                         root.send(self.text);

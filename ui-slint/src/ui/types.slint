@@ -658,3 +658,73 @@ export global ImaginariumBridge {
     callback cut-add-overlay();
     callback cut-remove-overlay(string);
 }
+
+// ── VT100 / ANSI Cell-Grid Terminal, Pure-Rust Telemetry & Colony Hub (`U5`) ──
+export struct VtSpanItem {
+    text:   string,
+    fg:     color,
+    bg:     color,
+    has-bg: bool,
+    bold:   bool,
+}
+
+export struct VtRowItem {
+    spans: [VtSpanItem],
+}
+
+export global TerminalBridge {
+    in-out property <[VtRowItem]> rows;
+    in-out property <bool>        connected: false;
+    in-out property <bool>        alt-screen: false;
+    in-out property <int>         cols: 80;
+    in-out property <int>         grid-rows: 24;
+    in-out property <string>      title: "bash";
+    in-out property <bool>        show-touch-input: false;
+
+    callback key-input(string, bool, bool);      // text, ctrl, alt
+    callback quick-action(string);               // "esc"|"tab"|"up"|"down"|"ctrl-c"|"ctrl-d"|"clear"|"copy"|"reconnect"
+    callback resize-grid(int, int);              // cols, rows
+}
+
+export global TelemetryBridge {
+    // Unmistakable Vast.ai cloud GPU rental spend & tunnel-loss banner (`UB-19`)
+    in-out property <string> vast-state: "idle"; // "idle" | "launching" | "ready" | "destroying" | "tunnel-lost"
+    in-out property <string> vast-banner: "";
+
+    // Pure-Rust SoC thermal & extended BME688 sensor metrics (`UB-07`, `UB-20`)
+    in-out property <float>  cpu-temp-c: 0.0;
+    in-out property <float>  co2-ppm: 0.0;
+    in-out property <float>  voc-ppm: 0.0;
+    in-out property <float>  pressure-hpa: 0.0;
+    in-out property <string> sensor-profile: "standard";
+
+    // `CerebroCortex-RS` Exo-Brain vitals (`:8765/stats`)
+    in-out property <bool>   cerebro-online: false;
+    in-out property <string> cerebro-headline: "";
+    in-out property <string> cerebro-jepa-line: "";
+    in-out property <string> cerebro-l5-line: "";
+    in-out property <string> cerebro-topo-line: "";
+
+    // Inference reasoning tokenomics (`thoughtsTokenCount`, `UB-20`)
+    in-out property <string> thinking-tokens-label: "";
+
+    callback set-sensor-profile(string);
+    callback switch-inference-backend(string);
+}
+
+export struct ColonySurfaceItem {
+    id:     string,
+    glyph:  string,
+    name:   string,
+    url:    string,
+    desc:   string,
+    online: bool,
+}
+
+export global ColonyBridge {
+    in-out property <[ColonySurfaceItem]> surfaces;
+    in-out property <bool>                probing: false;
+
+    callback refresh-surfaces();
+    callback copy-url(string);
+}

@@ -1,10 +1,11 @@
+import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
-import { SysStats } from "../types.slint";
+import { Personas } from "../personas.slint";
+import { SysStats, TelemetryBridge } from "../types.slint";
 
-// Horizontal stat bar: label on left, pct on right, colored fill track below.
 component StatBar {
     in property <string> label;
-    in property <float>  value: 0;     // 0–100
+    in property <float>  value: 0;
     in property <color>  bar-color: Palette.primary;
 
     VerticalLayout {
@@ -14,61 +15,57 @@ component StatBar {
             Text {
                 text: root.label;
                 color: Palette.text-dim;
-                font-size: 10px;
+                font-size: 10px * Personas.font-scale;
                 letter-spacing: 1.2px;
                 horizontal-stretch: 1;
             }
             Text {
                 text: round(root.value) + "%";
-                color: Palette.text;
-                font-size: 10px;
-                font-weight: 600;
+                color: Palette.text-bright;
+                font-size: 10px * Personas.font-scale;
+                font-weight: 700;
             }
         }
 
-        // Track
         Rectangle {
-            height: 5px;
+            height: 6px;
             border-radius: 3px;
             background: Palette.surface-hi;
 
-            // Fill
             Rectangle {
                 x: 0px;
                 y: 0px;
-                height: 5px;
-                width: root.value / 100 * parent.width;
+                height: 6px;
+                width: min(100.0, max(0.0, root.value)) / 100.0 * parent.width;
                 border-radius: 3px;
                 background: root.bar-color;
-                animate width { duration: 700ms; easing: ease-out; }
-                animate background { duration: 400ms; }
+                animate width { duration: 500ms; easing: ease-out; }
             }
         }
     }
 }
 
-// ── Dashboard ──────────────────────────────────────────────────────────────────
+// ── Dashboard (`U5`, `UB-07`, `UB-19`) ─────────────────────────────────────────
 //
-// Shows live system telemetry in two sections:
-//   • Compute — CPU / RAM / Disk bars
-//   • Environment — IAQ badge + temperature (when sensor_reading data arrives)
+// Pure-Rust `GET /api/telemetry` dashboard (zero subprocesses, Guest-safe):
+//   • Active Vast.ai GPU spend / tunnel alert banner
+//   • Compute — CPU / RAM / Disk + SoC CPU Thermal
+//   • Cognitive Substrate (`CerebroCortex-RS` Micro-JEPA, Layer-5 & Topology)
+//   • Environment — BME688 IAQ + Temperature
 
 export component Dashboard {
-    // Declare 0 preferred/min height so the parent VerticalLayout does not
-    // derive its layoutinfo from our internal content — we fill via vertical-stretch.
     preferred-height: 0px;
     min-height: 0px;
 
     in property <SysStats> stats;
     in property <float>    glow-alpha: 0.0;
 
-    // IAQ colour — universal semantic scale, independent of theme
     property <color> iaq-color:
-        root.stats.iaq-score <= 50  ? #22c55e :   // Good
-        root.stats.iaq-score <= 100 ? #eab308 :   // Moderate
-        root.stats.iaq-score <= 150 ? #f97316 :   // Unhealthy (sensitive)
-        root.stats.iaq-score <= 200 ? #ef4444 :   // Unhealthy
-                                      #a855f7;    // Very Unhealthy / Hazardous
+        root.stats.iaq-score <= 50  ? #22c55e :
+        root.stats.iaq-score <= 100 ? #eab308 :
+        root.stats.iaq-score <= 150 ? #f97316 :
+        root.stats.iaq-score <= 200 ? #ef4444 :
+                                      #a855f7;
 
     property <color> cpu-color:
         root.stats.cpu-pct < 60 ? Palette.primary :
@@ -80,116 +77,205 @@ export component Dashboard {
         root.stats.ram-pct < 90 ? Palette.warning :
                                    Palette.error;
 
-    VerticalLayout {
-        padding: 28px;
-        spacing: 0px;
-        alignment: start;
-
-        // ── COMPUTE section ────────────────────────────────────────────────
-        Text {
-            text: "COMPUTE";
-            color: Palette.text-dim;
-            font-size: 9px;
-            letter-spacing: 2px;
-        }
-
-        Rectangle { height: 14px; }
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        viewport-width: self.visible-width;
 
         VerticalLayout {
+            padding: 20px;
             spacing: 16px;
-            StatBar { label: "CPU";  value: root.stats.cpu-pct;  bar-color: root.cpu-color; }
-            StatBar { label: "RAM";  value: root.stats.ram-pct;  bar-color: root.ram-color; }
-            StatBar { label: "DISK"; value: root.stats.disk-pct; bar-color: Palette.primary; }
-        }
+            alignment: start;
 
-        Rectangle { height: 32px; }
-
-        // ── ENVIRONMENT section (only when sensor data is present) ─────────
-        if root.stats.iaq-score > 0: VerticalLayout {
-            spacing: 0px;
-
-            Text {
-                text: "ENVIRONMENT";
-                color: Palette.text-dim;
-                font-size: 9px;
-                letter-spacing: 2px;
+            if TelemetryBridge.vast-state != "idle" && TelemetryBridge.vast-banner != "": Rectangle {
+                height: 36px;
+                border-radius: Palette.radius;
+                background: TelemetryBridge.vast-state == "tunnel-lost" ? #7f1d1d : #451a03;
+                border-width: 1px;
+                border-color: TelemetryBridge.vast-state == "tunnel-lost" ? Palette.error : Palette.warning;
+                Text {
+                    x: 12px;
+                    width: parent.width - 24px;
+                    height: parent.height;
+                    text: TelemetryBridge.vast-banner;
+                    color: TelemetryBridge.vast-state == "tunnel-lost" ? #fecaca : #fde68a;
+                    font-size: 11px * Personas.font-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
 
-            Rectangle { height: 14px; }
-
+            // ── COMPUTE section ────────────────────────────────────────────
             HorizontalLayout {
-                spacing: 16px;
-                alignment: start;
+                Text {
+                    text: "COMPUTE";
+                    color: Palette.text-dim;
+                    font-size: 9px * Personas.font-scale;
+                    letter-spacing: 2px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                if TelemetryBridge.cpu-temp-c > 0: Text {
+                    text: "SoC " + round(TelemetryBridge.cpu-temp-c * 10) / 10 + "°C";
+                    color: TelemetryBridge.cpu-temp-c >= 80 ? Palette.error
+                         : (TelemetryBridge.cpu-temp-c >= 68 ? Palette.warning : Palette.secondary);
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
 
-                // IAQ badge
-                Rectangle {
-                    width: 110px;
-                    height: 60px;
-                    border-radius: Palette.radius;
-                    background: Palette.surface;
-                    border-width: 1px;
-                    border-color: root.iaq-color;
+            VerticalLayout {
+                spacing: 14px;
+                StatBar { label: "CPU";  value: root.stats.cpu-pct;  bar-color: root.cpu-color; }
+                StatBar { label: "RAM";  value: root.stats.ram-pct;  bar-color: root.ram-color; }
+                StatBar { label: "DISK"; value: root.stats.disk-pct; bar-color: Palette.primary; }
+            }
 
-                    VerticalLayout {
-                        alignment: center;
-                        padding: 8px;
-                        spacing: 3px;
+            // ── CEREBROCORTEX-RS EXO-BRAIN VITALS ─────────────────────────
+            Rectangle {
+                border-radius: Palette.radius;
+                background: Palette.surface;
+                border-width: 1px;
+                border-color: TelemetryBridge.cerebro-online ? Palette.border-hi : Palette.border;
+                height: cerebro-col.preferred-height + 20px;
 
+                cerebro-col := VerticalLayout {
+                    padding: 12px;
+                    spacing: 5px;
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            y: 3px;
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 4px;
+                            background: TelemetryBridge.cerebro-online ? Palette.success : Palette.text-dim;
+                        }
                         Text {
-                            text: "IAQ";
+                            text: "CEREBROCORTEX · EXO-BRAIN";
                             color: Palette.text-dim;
-                            font-size: 9px;
-                            letter-spacing: 1.5px;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: round(root.stats.iaq-score) + "";
-                            color: root.iaq-color;
-                            font-size: 22px;
+                            font-size: 9px * Personas.font-scale;
                             font-weight: 700;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: root.stats.iaq-label;
-                            color: root.iaq-color;
-                            font-size: 9px;
-                            horizontal-alignment: center;
+                            letter-spacing: 1.5px;
+                            horizontal-stretch: 1;
                         }
                     }
+
+                    Text {
+                        text: TelemetryBridge.cerebro-online
+                            ? TelemetryBridge.cerebro-headline
+                            : "cerebro-api (:8765) idle or unreachable";
+                        color: Palette.text-bright;
+                        font-size: 12px * Personas.font-scale;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+
+                    if TelemetryBridge.cerebro-online && TelemetryBridge.cerebro-jepa-line != "": Text {
+                        text: TelemetryBridge.cerebro-jepa-line;
+                        color: Palette.primary;
+                        font-size: 10px * Personas.font-scale;
+                        overflow: elide;
+                    }
+                    if TelemetryBridge.cerebro-online && TelemetryBridge.cerebro-l5-line != "": Text {
+                        text: TelemetryBridge.cerebro-l5-line;
+                        color: Palette.secondary;
+                        font-size: 10px * Personas.font-scale;
+                        overflow: elide;
+                    }
+                    if TelemetryBridge.cerebro-online && TelemetryBridge.cerebro-topo-line != "": Text {
+                        text: TelemetryBridge.cerebro-topo-line;
+                        color: Palette.text-dim;
+                        font-size: 10px * Personas.font-scale;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // ── ENVIRONMENT section ────────────────────────────────────────
+            if root.stats.iaq-score > 0 || root.stats.temp-c > 0: VerticalLayout {
+                spacing: 10px;
+
+                Text {
+                    text: "ENVIRONMENT";
+                    color: Palette.text-dim;
+                    font-size: 9px * Personas.font-scale;
+                    letter-spacing: 2px;
                 }
 
-                // Temperature badge
-                if root.stats.temp-c > 0: Rectangle {
-                    width: 90px;
-                    height: 60px;
-                    border-radius: Palette.radius;
-                    background: Palette.surface;
-                    border-width: 1px;
-                    border-color: Palette.border-hi;
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: start;
 
-                    VerticalLayout {
-                        alignment: center;
-                        padding: 8px;
-                        spacing: 3px;
+                    if root.stats.iaq-score > 0: Rectangle {
+                        width: 110px;
+                        height: 60px;
+                        border-radius: Palette.radius;
+                        background: Palette.surface;
+                        border-width: 1px;
+                        border-color: root.iaq-color;
 
-                        Text {
-                            text: "TEMP";
-                            color: Palette.text-dim;
-                            font-size: 9px;
-                            letter-spacing: 1.5px;
-                            horizontal-alignment: center;
+                        VerticalLayout {
+                            alignment: center;
+                            padding: 8px;
+                            spacing: 2px;
+                            Text {
+                                text: "IAQ";
+                                color: Palette.text-dim;
+                                font-size: 9px;
+                                letter-spacing: 1.5px;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: round(root.stats.iaq-score) + "";
+                                color: root.iaq-color;
+                                font-size: 20px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: root.stats.iaq-label;
+                                color: root.iaq-color;
+                                font-size: 9px;
+                                horizontal-alignment: center;
+                            }
                         }
-                        Text {
-                            text: round(root.stats.temp-c) + "°C";
-                            color: Palette.text;
-                            font-size: 20px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
+                    }
+
+                    if root.stats.temp-c > 0: Rectangle {
+                        width: 90px;
+                        height: 60px;
+                        border-radius: Palette.radius;
+                        background: Palette.surface;
+                        border-width: 1px;
+                        border-color: Palette.border-hi;
+
+                        VerticalLayout {
+                            alignment: center;
+                            padding: 8px;
+                            spacing: 3px;
+                            Text {
+                                text: "TEMP";
+                                color: Palette.text-dim;
+                                font-size: 9px;
+                                letter-spacing: 1.5px;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: round(root.stats.temp-c * 10) / 10 + "°C";
+                                color: Palette.text-bright;
+                                font-size: 18px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
                         }
                     }
                 }
             }
         }
-
     }
 }

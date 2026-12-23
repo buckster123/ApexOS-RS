@@ -86,7 +86,7 @@ impl Provider for AnthropicProvider {
             return Err(anyhow::anyhow!("Anthropic API {status}: {text}"));
         }
 
-        Ok(Box::pin(sse_to_chunks(resp.bytes_stream())))
+        Ok(Box::pin(sse_to_chunks_for(resp.bytes_stream(), model)))
     }
 }
 
@@ -326,8 +326,16 @@ struct BlockState {
     input_json: String,
 }
 
+#[cfg(test)]
 fn sse_to_chunks(
     byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
+    sse_to_chunks_for(byte_stream, "claude-sonnet-4-6".to_string())
+}
+
+fn sse_to_chunks_for(
+    byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+    model: String,
 ) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
     const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
     const STREAM_TOTAL_CEILING: std::time::Duration = std::time::Duration::from_secs(900);
@@ -493,8 +501,16 @@ fn sse_to_chunks(
                     }
 
                     "message_stop" => {
-                        // Commit this turn's usage to the cumulative tokenomics accounting.
-                        crate::usage::record_turn_usage(u_in, u_cr, u_cw, u_out);
+                        // Commit this turn's usage to the cumulative tokenomics accounting (`UB-20`).
+                        crate::usage::record_turn_usage_for(
+                            "anthropic",
+                            &model,
+                            u_in,
+                            u_cr,
+                            u_cw,
+                            u_out,
+                            0,
+                        );
                         stop = true;
                         break;
                     }

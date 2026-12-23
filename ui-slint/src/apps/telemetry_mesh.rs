@@ -213,36 +213,127 @@ pub(crate) fn iaq_label(score: f32) -> &'static str {
     }
 }
 
-pub(crate) async fn fetch_sys_stats(
+/// Format Vast.ai status JSON (`GET /api/telemetry` `vast` block) into `(vast_state, banner)` (`UB-19`).
+pub(crate) fn format_vast_telemetry(v: &Value) -> (String, String) {
+    let status = v["status"].as_str().unwrap_or("idle");
+    if status == "idle" || status.is_empty() {
+        return ("idle".into(), String::new());
+    }
+    let recipe = v["recipe"].as_str().unwrap_or("");
+    let rec_part = if recipe.is_empty() {
+        String::new()
+    } else {
+        format!(" ({recipe})")
+    };
+    let rate = v["cost_per_hr"].as_f64().unwrap_or(0.0);
+    let rate_part = if rate > 0.0 {
+        format!(" · ${rate:.2}/hr")
+    } else {
+        String::new()
+    };
+    match status {
+        "launching" => {
+            let phase = v["launch_phase"].as_str().unwrap_or("");
+            let ph = if phase.is_empty() {
+                String::new()
+            } else {
+                format!(" [{phase}]")
+            };
+            (
+                "launching".into(),
+                format!("⚡ Vast.ai GPU Booting{rec_part}{ph}{rate_part}"),
+            )
+        }
+        "destroying" => (
+            "destroying".into(),
+            format!("⚡ Vast.ai GPU Destroying{rec_part}…"),
+        ),
+        _ => (
+            "ready".into(),
+            format!("⚡ Vast.ai GPU Active{rec_part}{rate_part}"),
+        ),
+    }
+}
+
+/// Format `cerebro` telemetry block (`GET /api/telemetry`) into `(online, headline, jepa, l5, topo)`.
+pub(crate) fn format_cerebro_telemetry(c: &Value) -> (bool, String, String, String, String) {
+    if c["online"].as_bool() != Some(true) {
+        return (
+            false,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        );
+    }
+    let mems = c["total_memories"].as_i64().unwrap_or(0);
+    let links = c["total_links"].as_i64().unwrap_or(0);
+    let embed = c["embed_model"].as_str().unwrap_or("");
+    let embed_short = embed.rsplit('/').next().unwrap_or(embed);
+    let headline = if embed_short.is_empty() {
+        format!("{mems} memories · {links} links")
+    } else {
+        format!("{mems} memories · {links} links · {embed_short}")
+    };
+
+    let jepa = &c["jepa"];
+    let jepa_line = if jepa["enabled"].as_bool() == Some(false) {
+        "Micro-JEPA: disabled".to_string()
+    } else {
+        let steps = jepa["step_count"].as_i64().unwrap_or(0);
+        let gamma = jepa["maturity_gamma"].as_f64().unwrap_or(0.0);
+        let z_part = jepa["last_surprise_z"]
+            .as_f64()
+            .map(|z| format!(" · z {z:.2}"))
+            .unwrap_or_default();
+        format!("Micro-JEPA: {steps} steps · γ {gamma:.2}{z_part}")
+    };
+
+    let l5 = &c["l5"];
+    let l5_line = if l5["enabled"].as_bool() == Some(false) {
+        "Layer-5: disabled".to_string()
+    } else {
+        let btsp = l5["btsp_memories"].as_i64().unwrap_or(0);
+        let nasc = l5["nascent_spines"].as_i64().unwrap_or(0);
+        let mat = l5["mature_rem_spines"].as_i64().unwrap_or(0);
+        let rpe = l5["rpe_alerts"].as_i64().unwrap_or(0);
+        let rpe_part = if rpe > 0 {
+            format!(" · {rpe} RPE")
+        } else {
+            String::new()
+        };
+        format!("Layer-5: {btsp} BTSP · {nasc} nascent · {mat} mature{rpe_part}")
+    };
+
+    let topo = &c["topology"];
+    let topo_line = if topo["enabled"].as_bool() != Some(true) {
+        String::new()
+    } else {
+        let dim = topo["max_dim"].as_i64().unwrap_or(0);
+        let s4 = topo["four_simplices"].as_i64().unwrap_or(0);
+        let cav = topo["unconed_cavities"].as_i64().unwrap_or(0);
+        format!("Topology: dim {dim} · {s4} 4-simplices · {cav} cavities")
+    };
+
+    (true, headline, jepa_line, l5_line, topo_line)
+}
+
+/// Pure-Rust `GET /api/telemetry` fetch (`UB-07` — replaces the 5s `POST /api/run` shell storm).
+pub(crate) async fn fetch_telemetry_snapshot(
     client: &reqwest::Client,
     base_url: &str,
-) -> Option<(f32, f32, f32)> {
-    // One command: mem_pct on line 1, disk_pct on line 2, nproc on line 3, load_1m on line 4
-    let cmd = concat!(
-        "awk '/^MemTotal/{t=$2}/^MemAvailable/{a=$2}END{printf \"%.0f\\n\",100*(t-a)/t}' /proc/meminfo",
-        " && df / | awk 'NR==2{gsub(/%/,\"\",$5);print $5}'",
-        " && nproc",
-        " && awk '{print $1}' /proc/loadavg",
-    );
+) -> Option<Value> {
     let resp = client
-        .post(format!("{base_url}/api/run"))
-        .json(&serde_json::json!({"command": cmd}))
-        .timeout(std::time::Duration::from_secs(8))
+        .get(format!("{base_url}/api/telemetry"))
+        .timeout(std::time::Duration::from_secs(5))
         .send()
         .await
         .ok()?;
-    let body: Value = resp.json().await.ok()?;
-    if body["ok"].as_bool() != Some(true) {
+    if !resp.status().is_success() {
         return None;
     }
-    let stdout = body["stdout"].as_str()?;
-    let lines: Vec<&str> = stdout.lines().collect();
-    let ram_pct: f32 = lines.first()?.trim().parse().ok()?;
-    let disk_pct: f32 = lines.get(1)?.trim().parse().ok()?;
-    let nproc: f32 = lines.get(2)?.trim().parse::<f32>().ok()?.max(1.0);
-    let loadavg: f32 = lines.get(3)?.trim().parse().ok()?;
-    let cpu_pct = (loadavg / nproc * 100.0).min(100.0);
-    Some((cpu_pct, ram_pct, disk_pct))
+    let body: Value = resp.json().await.ok()?;
+    (body["ok"].as_bool() == Some(true)).then_some(body)
 }
 
 // ── Thermal heatmap (MLX90640) ──────────────────────────────────────────────
@@ -532,6 +623,7 @@ pub(crate) struct InferenceData {
     pub(crate) base_url: String,
     pub(crate) models: Vec<ModelItem>,
     pub(crate) usage: Usage,
+    pub(crate) thinking_label: String,
 }
 
 // GET /api/backend + /api/models + /api/usage → backend + model list + cache-bank stats.
@@ -550,6 +642,12 @@ pub(crate) async fn fetch_inference(client: &reqwest::Client, base_url: &str) ->
             model_name: m["name"].as_str().unwrap_or("").into(),
         })
         .collect();
+    let thinking = usage_resp["tokens"]["thinking"].as_u64().unwrap_or(0) as i64;
+    let thinking_label = if thinking > 0 {
+        format!("{} thinking", humanize_tokens(thinking))
+    } else {
+        String::new()
+    };
     InferenceData {
         backend: backend_resp["backend"].as_str().unwrap_or("—").to_string(),
         base_url: backend_resp["oai_base_url"]
@@ -558,6 +656,7 @@ pub(crate) async fn fetch_inference(client: &reqwest::Client, base_url: &str) ->
             .to_string(),
         models,
         usage: build_usage(&usage_resp),
+        thinking_label,
     }
 }
 
@@ -624,7 +723,7 @@ pub(crate) fn spawn_telemetry_pollers(ui: &AppWindow, shared: &SharedCtx) {
     let rt = &shared.rt;
     let http_client = Arc::clone(&shared.http);
     let http_base = &shared.http_base;
-    // ── System stats polling (every 5 s) ─────────────────────────────────────
+    // ── Pure-Rust telemetry polling (zero shell subprocesses, `UB-07`, `UB-19`) ──
     let ui_weak_poll = ui.as_weak();
     let client_poll = Arc::clone(&http_client);
     let http_base_poll = http_base.clone();
@@ -632,7 +731,14 @@ pub(crate) fn spawn_telemetry_pollers(ui: &AppWindow, shared: &SharedCtx) {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
         loop {
             interval.tick().await;
-            if let Some((cpu, ram, disk)) = fetch_sys_stats(&client_poll, &http_base_poll).await {
+            if let Some(doc) = fetch_telemetry_snapshot(&client_poll, &http_base_poll).await {
+                let cpu = doc["cpu_pct"].as_f64().unwrap_or(0.0) as f32;
+                let ram = doc["ram_pct"].as_f64().unwrap_or(0.0) as f32;
+                let disk = doc["disk_pct"].as_f64().unwrap_or(0.0) as f32;
+                let cpu_temp = doc["cpu_temp_c"].as_f64().map(|v| v as f32);
+                let (v_state, v_banner) = format_vast_telemetry(&doc["vast"]);
+                let (c_on, c_head, c_jepa, c_l5, c_topo) =
+                    format_cerebro_telemetry(&doc["cerebro"]);
                 let w = ui_weak_poll.clone();
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = w.upgrade() {
@@ -642,6 +748,22 @@ pub(crate) fn spawn_telemetry_pollers(ui: &AppWindow, shared: &SharedCtx) {
                         s.disk_pct = disk;
                         s.online = true;
                         ui.set_sys_stats(s);
+
+                        let tb = ui.global::<TelemetryBridge>();
+                        if let Some(tc) = cpu_temp {
+                            tb.set_cpu_temp_c(tc);
+                        }
+                        // Preserve sticky red `tunnel-lost` alert until Vast goes `idle`!
+                        let cur_vast = tb.get_vast_state();
+                        if cur_vast != "tunnel-lost" || v_state == "idle" {
+                            tb.set_vast_state(v_state.into());
+                            tb.set_vast_banner(v_banner.into());
+                        }
+                        tb.set_cerebro_online(c_on);
+                        tb.set_cerebro_headline(c_head.into());
+                        tb.set_cerebro_jepa_line(c_jepa.into());
+                        tb.set_cerebro_l5_line(c_l5.into());
+                        tb.set_cerebro_topo_line(c_topo.into());
                     }
                 })
                 .ok();
@@ -913,10 +1035,198 @@ pub(crate) fn wire_telemetry_and_mesh(ui: &AppWindow, shared: &SharedCtx) {
                     ui.set_inference_backend(data.backend.into());
                     ui.set_inference_base_url(data.base_url.into());
                     ui.set_inference_usage(data.usage);
+                    ui.global::<TelemetryBridge>()
+                        .set_thinking_tokens_label(data.thinking_label.into());
                     replace_infer_models(data.models);
                 }
             })
             .ok();
         });
     });
+
+    // Quick Backend Switcher from `InferenceView` (`U5`)
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(&http_client);
+        let base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<TelemetryBridge>()
+            .on_switch_inference_backend(move |backend| {
+                let backend = backend.to_string();
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let res = post_json_checked(
+                        &client,
+                        format!("{base}/api/backend"),
+                        serde_json::json!({ "backend": backend }),
+                    )
+                    .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            match res {
+                                Ok(_) => {
+                                    notify(
+                                        ToastKind::Success,
+                                        format!("⚡ Switched backend to {backend}"),
+                                    );
+                                    ui.invoke_refresh_inference();
+                                    ui.invoke_refresh_settings();
+                                }
+                                Err(e) => {
+                                    notify(
+                                        ToastKind::Error,
+                                        format!("Failed to switch backend to {backend}: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // Sensor Alert Profile hydration & switcher (`SensorView`, `U5`, `UB-20`)
+    {
+        let client = Arc::clone(&http_client);
+        let base = http_base.clone();
+        let uw = ui.as_weak();
+        rt.spawn(async move {
+            let v = json_get(&client, format!("{base}/api/sensors/config")).await;
+            if let Some(p) = v["profile"].as_str() {
+                let p = p.to_string();
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw.upgrade() {
+                        ui.global::<TelemetryBridge>().set_sensor_profile(p.into());
+                    }
+                })
+                .ok();
+            }
+        });
+    }
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(&http_client);
+        let base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<TelemetryBridge>()
+            .on_set_sensor_profile(move |profile| {
+                let p = profile.to_string();
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let res = post_json_checked(
+                        &client,
+                        format!("{base}/api/sensors/config"),
+                        serde_json::json!({ "profile": p }),
+                    )
+                    .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            match res {
+                                Ok(_) => {
+                                    ui.global::<TelemetryBridge>()
+                                        .set_sensor_profile(p.clone().into());
+                                    ui.set_settings_sensor_profile(p.clone().into());
+                                    notify(
+                                        ToastKind::Success,
+                                        format!("🌡 Sensor alert profile: {p}"),
+                                    );
+                                }
+                                Err(e) => {
+                                    notify(
+                                        ToastKind::Error,
+                                        format!("Failed to save sensor profile: {e}"),
+                                    );
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // Colony Web & Observatories Hub (`WebView` + `GET /api/colony/surfaces`, `U5`)
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(&http_client);
+        let base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<ColonyBridge>().on_refresh_surfaces(move || {
+            let Some(ui) = uw.upgrade() else { return };
+            ui.global::<ColonyBridge>().set_probing(true);
+            let cerebro_url = ui.get_web_cerebro_url().to_string();
+            let sensor_url = ui.get_web_sensorhead_url().to_string();
+            let host = web_host(&base);
+            let client = Arc::clone(&client);
+            let base = base.clone();
+            let uw2 = uw.clone();
+            rt_h.spawn(async move {
+                let doc = json_get(&client, format!("{base}/api/colony/surfaces")).await;
+                let mut rows = Vec::new();
+                if let Some(arr) = doc["surfaces"].as_array() {
+                    for s in arr {
+                        let id = s["id"].as_str().unwrap_or("").to_string();
+                        let glyph = s["glyph"].as_str().unwrap_or("🌐").to_string();
+                        let name = s["name"].as_str().unwrap_or(&id).to_string();
+                        let port = s["port"].as_u64().unwrap_or(80);
+                        let path = s["path"].as_str().unwrap_or("/");
+                        let online = s["online"].as_bool().unwrap_or(false);
+                        let desc = s["description"].as_str().unwrap_or("").to_string();
+                        let url = if id == "lucida" && !cerebro_url.is_empty() {
+                            cerebro_url.clone()
+                        } else if id == "sensorhead" && !sensor_url.is_empty() {
+                            sensor_url.clone()
+                        } else {
+                            format!("http://{host}:{port}{path}")
+                        };
+                        rows.push((id, glyph, name, url, desc, online));
+                    }
+                }
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw2.upgrade() {
+                        let cb = ui.global::<ColonyBridge>();
+                        cb.set_probing(false);
+                        let items: Vec<ColonySurfaceItem> = rows
+                            .into_iter()
+                            .map(|(id, glyph, name, url, desc, online)| ColonySurfaceItem {
+                                id: id.into(),
+                                glyph: glyph.into(),
+                                name: name.into(),
+                                url: url.into(),
+                                desc: desc.into(),
+                                online,
+                            })
+                            .collect();
+                        cb.set_surfaces(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                            items,
+                        ))));
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+    {
+        let rt_h = rt.clone();
+        ui.global::<ColonyBridge>().on_copy_url(move |url| {
+            let u = url.to_string();
+            if u.is_empty() {
+                return;
+            }
+            rt_h.spawn_blocking(move || {
+                if copy_to_system_clipboard(u.clone()) {
+                    notify(ToastKind::Success, format!("Copied URL: {u}"));
+                } else {
+                    notify(ToastKind::Info, format!("URL: {u}"));
+                }
+            });
+        });
+    }
+    // Seed Colony surfaces once at boot so `WebView` opens pre-populated.
+    ui.global::<ColonyBridge>().invoke_refresh_surfaces();
 }

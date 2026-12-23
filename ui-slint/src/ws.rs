@@ -767,16 +767,17 @@ pub(crate) fn dispatch_event(
             .ok();
         }
 
-        // Sensor bridge events: BME688 (air_quality) + MLX90640 (thermal_frame)
+        // Sensor bridge events: BME688 (air_quality), CPU/ambient temp, pressure, MLX90640 (`UB-20`)
         Event::SensorReading { reading, .. } => match reading {
             SensorReading::AirQuality {
                 iaq,
+                co2_eq_ppm,
+                voc_ppm,
                 temperature_c,
                 humidity_pct,
+                pressure_hpa,
                 ..
             } => {
-                let temp = temperature_c;
-                let humid = humidity_pct;
                 let label = iaq_label(iaq).to_string();
                 let w = ui_weak.clone();
                 slint::invoke_from_event_loop(move || {
@@ -784,9 +785,52 @@ pub(crate) fn dispatch_event(
                         let mut s = ui.get_sys_stats();
                         s.iaq_score = iaq;
                         s.iaq_label = label.into();
-                        s.temp_c = temp;
-                        s.humidity_pct = humid;
+                        s.temp_c = temperature_c;
+                        s.humidity_pct = humidity_pct;
                         ui.set_sys_stats(s);
+                        let tb = ui.global::<TelemetryBridge>();
+                        tb.set_co2_ppm(co2_eq_ppm);
+                        tb.set_voc_ppm(voc_ppm);
+                        tb.set_pressure_hpa(pressure_hpa);
+                    }
+                })
+                .ok();
+            }
+            SensorReading::Temperature {
+                celsius,
+                ref sensor_id,
+            } => {
+                let is_cpu = sensor_id.contains("cpu") || sensor_id.contains("soc");
+                let w = ui_weak.clone();
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        if is_cpu {
+                            ui.global::<TelemetryBridge>().set_cpu_temp_c(celsius);
+                        } else {
+                            let mut s = ui.get_sys_stats();
+                            s.temp_c = celsius;
+                            ui.set_sys_stats(s);
+                        }
+                    }
+                })
+                .ok();
+            }
+            SensorReading::Humidity { percent, .. } => {
+                let w = ui_weak.clone();
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        let mut s = ui.get_sys_stats();
+                        s.humidity_pct = percent;
+                        ui.set_sys_stats(s);
+                    }
+                })
+                .ok();
+            }
+            SensorReading::Pressure { hpa, .. } => {
+                let w = ui_weak.clone();
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = w.upgrade() {
+                        ui.global::<TelemetryBridge>().set_pressure_hpa(hpa);
                     }
                 })
                 .ok();
@@ -812,6 +856,70 @@ pub(crate) fn dispatch_event(
             }
             _ => {}
         },
+
+        // Vast.ai Cloud GPU Rental spend & tunnel-loss alerts (`UB-19`)
+        Event::VastInstanceLaunched {
+            ref recipe,
+            cost_per_hr,
+            ..
+        } => {
+            let banner = format!("⚡ Vast.ai GPU Booting ({recipe}) · ${cost_per_hr:.2}/hr");
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    let tb = ui.global::<TelemetryBridge>();
+                    tb.set_vast_state("launching".into());
+                    tb.set_vast_banner(banner.clone().into());
+                    notify(ToastKind::Info, banner);
+                }
+            })
+            .ok();
+        }
+        Event::VastInstanceReady {
+            local_port,
+            ref model,
+            ..
+        } => {
+            let msg = format!("⚡ Vast.ai GPU Ready (:{local_port} · {model})");
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    let tb = ui.global::<TelemetryBridge>();
+                    tb.set_vast_state("ready".into());
+                    tb.set_vast_banner(msg.clone().into());
+                    ui.invoke_refresh_inference();
+                    notify(ToastKind::Success, msg);
+                }
+            })
+            .ok();
+        }
+        Event::VastInstanceDestroyed { .. } => {
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    let tb = ui.global::<TelemetryBridge>();
+                    tb.set_vast_state("idle".into());
+                    tb.set_vast_banner("".into());
+                    ui.invoke_refresh_inference();
+                    notify(ToastKind::Success, "✓ Vast.ai GPU destroyed ($0.00/hr)");
+                }
+            })
+            .ok();
+        }
+        Event::VastTunnelLost { ref instance_id } => {
+            let banner =
+                format!("⚠ VAST TUNNEL LOST ({instance_id}) — GPU instance still billing!");
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    let tb = ui.global::<TelemetryBridge>();
+                    tb.set_vast_state("tunnel-lost".into());
+                    tb.set_vast_banner(banner.clone().into());
+                    notify(ToastKind::Error, banner);
+                }
+            })
+            .ok();
+        }
 
         // ── Council (G3d) ──────────────────────────────────────────────
         Event::CouncilStarted { topic, agents, .. } => {

@@ -1,35 +1,35 @@
+import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
+import { Personas } from "../personas.slint";
+import { ColonyBridge, ColonySurfaceItem } from "../types.slint";
 
-// ── WebView (🌐) ────────────────────────────────────────────────────────────
+// ── WebView (`🌐` Colony Observatories Hub, `U5`) ─────────────────────────────
 //
-// Tier-D launcher: Lucida (cerebro-api observatory on :8765) and Sensor Head are
-// web UIs that Slint can't embed (no iframe/webview), so we surface them as tiles
-// that (a) show the URL — useful even on a kiosk with no local browser, open it
-// from your phone on the LAN — and (b) best-effort open it via the host browser.
-// Plus a free URL bar. URLs are derived by Rust from the agentd host (+ token).
-//
-// preferred/min height 0 so the parent VerticalLayout sizes us via stretch.
+// Live 250ms loopback-probed directory of every registered Colony web & API
+// observatory (`CHARTER.md` `D17`): Lucida (`:8765`), Imaginarium (`:8791`),
+// Screening Room (`:8792`), Prefrontal (`:7320`), Hadron 3D Synchrotron (`:7520`),
+// ApexAstro HUD (`:7420`), SensorHead (`:8080`), NeuralSymphony (`:7664`),
+// and ApexRouter (`:8888`) — with 1-click `OPEN` and `⧉ COPY` LAN URL handoff.
 
-component LinkTile inherits Rectangle {
-    in property <string> glyph;
-    in property <string> name;
-    in property <string> url;
+component ObservatoryTile inherits Rectangle {
+    in property <ColonySurfaceItem> item;
     callback open(string);
+    callback copy(string);
 
-    height: 64px;
+    height: 62px;
     border-radius: Palette.radius;
     background: Palette.surface;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: root.item.online ? Palette.border-hi : Palette.border;
 
     HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 12px;
-        spacing: 12px;
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
 
         Text {
-            text: root.glyph;
-            font-size: 22px;
+            text: root.item.glyph;
+            font-size: 20px;
             vertical-alignment: center;
         }
 
@@ -37,36 +37,74 @@ component LinkTile inherits Rectangle {
             alignment: center;
             spacing: 2px;
             horizontal-stretch: 1;
-            Text {
-                text: root.name;
-                color: Palette.text-bright;
-                font-size: 13px;
-                font-weight: 700;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Rectangle {
+                    y: 4px;
+                    width: 7px;
+                    height: 7px;
+                    border-radius: 4px;
+                    background: root.item.online ? Palette.success : Palette.text-dim;
+                }
+                Text {
+                    text: root.item.name;
+                    color: root.item.online ? Palette.text-bright : Palette.text;
+                    font-size: 12px * Personas.font-scale;
+                    font-weight: 700;
+                    overflow: elide;
+                }
             }
+
             Text {
-                text: root.url;
+                text: root.item.url + " · " + root.item.desc;
                 color: Palette.text-dim;
-                font-size: 10px;
+                font-size: 10px * Personas.font-scale;
                 overflow: elide;
             }
         }
 
         Rectangle {
-            width: 72px;
-            height: 30px;
-            border-radius: Palette.radius;
+            width: 56px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: Palette.radius-sm;
+            background: cp-ta.has-hover ? Palette.surface-hi : Palette.bg;
+            border-width: 1px;
+            border-color: Palette.border;
+            cp-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.copy(root.item.url); }
+            }
+            Text {
+                text: "⧉ COPY";
+                color: Palette.text-bright;
+                font-size: 9px * Personas.font-scale;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        Rectangle {
+            width: 64px;
+            height: 28px;
+            y: (parent.height - self.height) / 2;
+            border-radius: Palette.radius-sm;
             background: open-ta.has-hover ? Palette.primary : Palette.primary-dim;
             border-width: 1px;
             border-color: Palette.primary;
-            animate background { duration: 150ms; }
-            y: (parent.height - self.height) / 2;
-            open-ta := TouchArea { clicked => { root.open(root.url); } }
+            open-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.open(root.item.url); }
+            }
             Text {
                 text: "OPEN";
-                color: open-ta.has-hover ? Palette.on-primary : Palette.primary;
-                font-size: 10px;
+                color: open-ta.has-hover ? Palette.on-primary : Palette.text-bright;
+                font-size: 10px * Personas.font-scale;
                 font-weight: 700;
-                letter-spacing: 1px;
+                letter-spacing: 0.8px;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -87,55 +125,59 @@ export component WebView {
     VerticalLayout {
         // Header
         Rectangle {
-            height: 48px;
+            height: 42px;
             background: Palette.surface;
             HorizontalLayout {
-                padding-left: 20px;
+                padding-left: 16px;
+                padding-right: 12px;
                 Text {
-                    text: "WEB";
+                    text: "COLONY WEB & OBSERVATORIES HUB";
                     color: Palette.text-dim;
-                    font-size: 9px;
+                    font-size: 9px * Personas.font-scale;
                     letter-spacing: 2px;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
+                }
+                Rectangle {
+                    width: 72px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: Palette.radius-sm;
+                    background: pr-ta.has-hover ? Palette.surface-hi : Palette.bg;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    pr-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { ColonyBridge.refresh-surfaces(); }
+                    }
+                    Text {
+                        text: ColonyBridge.probing ? "PROBING…" : "⟳ PROBE";
+                        color: Palette.text-bright;
+                        font-size: 9px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
         Rectangle { height: 1px; background: Palette.border; }
 
-        // Tiles + custom URL bar
-        VerticalLayout {
-            padding: 16px;
-            spacing: 12px;
-            alignment: start;
-
-            LinkTile {
-                glyph: "🧠";
-                name: "Lucida · Cerebro";
-                url: root.cerebro-url;
-                open(u) => { root.open(u); }
-            }
-            LinkTile {
-                glyph: "👁";
-                name: "Sensor Head";
-                url: root.sensorhead-url;
-                open(u) => { root.open(u); }
-            }
-
-            Text {
-                text: "OPEN A URL";
-                color: Palette.text-dim;
-                font-size: 9px;
-                letter-spacing: 2px;
-            }
-
+        // Custom URL bar
+        Rectangle {
+            height: 46px;
+            background: Palette.bg;
             HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 7px;
+                padding-bottom: 7px;
                 spacing: 8px;
                 Rectangle {
                     horizontal-stretch: 1;
                     height: 32px;
                     border-radius: Palette.radius;
-                    background: Palette.bg;
+                    background: Palette.surface;
                     border-width: 1px;
                     border-color: url-field.has-focus ? Palette.primary : Palette.border;
                     clip: true;
@@ -145,40 +187,58 @@ export component WebView {
                         height: parent.height;
                         vertical-alignment: center;
                         single-line: true;
-                        font-size: 12px;
+                        font-size: 12px * Personas.font-scale;
                         color: Palette.text;
-                        selection-background-color: Palette.primary-dim;
                         text <=> root.custom-url;
                         accepted => { if (root.custom-url != "") { root.open(root.custom-url); } }
                     }
                     if root.custom-url == "": Text {
                         x: 10px;
-                        text: "https://…";
+                        height: parent.height;
+                        text: "https://… or LAN service URL";
                         color: Palette.text-dim;
-                        font-size: 12px;
+                        font-size: 11px * Personas.font-scale;
                         vertical-alignment: center;
                     }
                 }
                 Rectangle {
-                    width: 72px;
+                    width: 68px;
                     height: 32px;
                     border-radius: Palette.radius;
                     background: go-ta.has-hover ? Palette.primary : Palette.primary-dim;
                     border-width: 1px;
                     border-color: Palette.primary;
-                    animate background { duration: 150ms; }
                     go-ta := TouchArea {
+                        mouse-cursor: pointer;
                         clicked => { if (root.custom-url != "") { root.open(root.custom-url); } }
                     }
                     Text {
                         text: "GO";
-                        color: go-ta.has-hover ? Palette.on-primary : Palette.primary;
-                        font-size: 11px;
+                        color: go-ta.has-hover ? Palette.on-primary : Palette.text-bright;
+                        font-size: 11px * Personas.font-scale;
                         font-weight: 700;
-                        letter-spacing: 1px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            viewport-width: self.visible-width;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                alignment: start;
+
+                for surf in ColonyBridge.surfaces: ObservatoryTile {
+                    item: surf;
+                    open(u) => { root.open(u); }
+                    copy(u) => { ColonyBridge.copy-url(u); }
                 }
             }
         }

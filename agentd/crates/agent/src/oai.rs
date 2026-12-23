@@ -171,7 +171,11 @@ impl Provider for OaiProvider {
             return Err(anyhow::anyhow!("OAI API {status}: {text}"));
         }
 
-        Ok(Box::pin(sse_to_chunks(resp.bytes_stream())))
+        Ok(Box::pin(sse_to_chunks_for(
+            resp.bytes_stream(),
+            backend,
+            model,
+        )))
     }
 }
 
@@ -585,8 +589,21 @@ fn merge_reasoning_detail(acc: &mut Vec<Value>, item: &Value) -> Option<String> 
     visible_delta.filter(|s| !s.is_empty())
 }
 
+#[cfg(test)]
 fn sse_to_chunks(
     byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
+    sse_to_chunks_for(
+        byte_stream,
+        "openrouter".to_string(),
+        "google/gemini-2.5-flash".to_string(),
+    )
+}
+
+fn sse_to_chunks_for(
+    byte_stream: impl futures_core::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
+    backend: String,
+    model: String,
 ) -> impl futures_core::Stream<Item = anyhow::Result<Chunk>> + Send + 'static {
     const STREAM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(180);
     const STREAM_TOTAL_CEILING: std::time::Duration = std::time::Duration::from_secs(900);
@@ -601,7 +618,7 @@ fn sse_to_chunks(
         let mut reasoning_details: Vec<Value> = Vec::new();
         let mut tool_calls: HashMap<usize, ToolCallState> = HashMap::new();
         let mut next_unindexed_slot: usize = 0;
-        let mut usage: Option<(u64, u64, u64)> = None;
+        let mut usage: Option<(u64, u64, u64, u64)> = None;
 
         tokio::pin!(byte_stream);
 
@@ -666,7 +683,11 @@ fn sse_to_chunks(
                         .unwrap_or(0);
                     let uncached = prompt.saturating_sub(cached);
                     let completion = u["completion_tokens"].as_u64().unwrap_or(0);
-                    usage = Some((uncached, cached, completion));
+                    let reasoning = u["completion_tokens_details"]["reasoning_tokens"]
+                        .as_u64()
+                        .unwrap_or(0);
+                    let visible_out = completion.saturating_sub(reasoning);
+                    usage = Some((uncached, cached, visible_out, reasoning));
                 }
 
                 let choice = match val["choices"].get(0) {
@@ -780,8 +801,16 @@ fn sse_to_chunks(
             }
         }
 
-        if let Some((u_in, u_cr, u_out)) = usage {
-            crate::usage::record_turn_usage(u_in, u_cr, 0, u_out);
+        if let Some((u_in, u_cr, u_out, u_think)) = usage {
+            crate::usage::record_turn_usage_for(
+                &backend,
+                &model,
+                u_in,
+                u_cr,
+                0,
+                u_out,
+                u_think,
+            );
         }
 
         // Ensure every tool call has a non-empty ID (`H-02`).
