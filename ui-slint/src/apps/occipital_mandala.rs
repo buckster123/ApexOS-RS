@@ -10,6 +10,9 @@ use crate::*;
 thread_local! {
     pub(crate) static OCCIPITAL_TRAIL: UiCell<Option<Rc<slint::VecModel<ReaderLink>>>> =
         const { UiCell::new(None) };
+    /// Card ID (`"goal3"`, `"worker9"`, `"sub12"`) -> 64-bit session ID string (`U6`).
+    pub(crate) static FABRICA_CARD_SESSIONS: UiCell<std::collections::HashMap<String, String>> =
+        UiCell::new(std::collections::HashMap::new());
 }
 // ── Occipital follow-along reader (Phase 9) ─────────────────────────────────────
 // The agent's web reads (web_fetch/web_search/web_recall) return a flat,
@@ -248,6 +251,7 @@ pub(crate) fn apply_mandala_render(
     ui.set_mandala_meta(meta.into());
     ui.set_mandala_rows(slint::ModelRc::from(Rc::new(slint::VecModel::from(rows))));
     ui.set_mandala_scroll_tick(ui.get_mandala_scroll_tick() + 1);
+    ui.global::<FabricaBridge>().invoke_refresh();
     WINDOWS.with(|w| {
         if let Some(model) = w.borrow(UiThread::current()).as_ref() {
             if wm_index_by_kind(model, AppKind::Mandala).is_none() {
@@ -1141,4 +1145,1009 @@ pub(crate) fn wire_occipital(ui: &AppWindow, shared: &SharedCtx) {
             bump_scroll(&ui);
         }
     });
+}
+
+// ── U6: Interactive Fabrica, Mandala Inspector, Evidence & Schedules (`UB-17`) ──
+
+#[derive(Clone, Debug)]
+pub(crate) struct FabricaCellPlan {
+    pub(crate) mandala_id: i32,
+    pub(crate) depth: i32,
+    pub(crate) kind: String,
+    pub(crate) state: String,
+    pub(crate) addr: String,
+    pub(crate) form: String,
+    pub(crate) headline: String,
+    pub(crate) task: String,
+    pub(crate) badges: String,
+    pub(crate) k_stall: bool,
+    pub(crate) orbit_council: String,
+    pub(crate) worker_id: i32,
+    pub(crate) session_id: String,
+    pub(crate) can_cancel: bool,
+    pub(crate) can_close_mandala: bool,
+}
+
+fn is_terminal_cell_state(s: &str) -> bool {
+    matches!(s, "done" | "failed" | "cancelled" | "closed")
+}
+
+/// Pure projection of `GET /api/fabrica` into `(summary, slots_label, Vec<FabricaCellPlan>)`.
+pub(crate) fn build_fabrica_inspector_cells(
+    doc: &Value,
+    now_epoch: u64,
+) -> (String, String, Vec<FabricaCellPlan>) {
+    let empty = Vec::new();
+    let mandalas = doc["mandalas"].as_array().unwrap_or(&empty);
+    let workers = doc["workers"].as_array().unwrap_or(&empty);
+    let slots_used = doc["slots_used"].as_u64().unwrap_or(0);
+    let slots_cap = doc["slots_cap"].as_u64().unwrap_or(0);
+    let slots_label = if slots_cap > 0 {
+        format!("SLOTS {slots_used}/{slots_cap}")
+    } else {
+        String::new()
+    };
+
+    let mut worker_by_id: std::collections::HashMap<u64, &Value> = std::collections::HashMap::new();
+    for w in workers {
+        if let Some(id) = w["worker_id"].as_u64().or_else(|| w["id"].as_u64()) {
+            worker_by_id.insert(id, w);
+        }
+    }
+
+    let mut claimed_workers: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    let mut cells_out: Vec<FabricaCellPlan> = Vec::new();
+    let mut open_total = 0u64;
+
+    for m in mandalas {
+        let mid = m["mandala"].as_u64().unwrap_or(0);
+        let state = m["state"].as_str().unwrap_or("open").to_string();
+        let open = m["open_cells"].as_u64().unwrap_or(0);
+        open_total += open;
+        let lattice = m["lattice"].as_str().unwrap_or("?");
+        let budget = m["cells_budget"].as_u64().unwrap_or(64);
+        let mut head = format!("☸ Mandala #{mid} · {lattice} · {state} · {open}/{budget} open");
+        if let Some(e) = m["epoch"].as_u64().filter(|&e| e > 0) {
+            head.push_str(&format!(" · epoch {e}"));
+        }
+        if let Some(fp) = m["fingerprint"].as_str().filter(|s| !s.is_empty()) {
+            head.push_str(&format!(" ({fp})"));
+        }
+        if let Some(o) = m["orbits"].as_u64().filter(|&o| o > 0) {
+            head.push_str(&format!(" · ⚠ {o} orbit(s)"));
+        }
+        let mut m_badges = Vec::new();
+        if let Some(repo) = m["repo"].as_str().filter(|s| !s.is_empty()) {
+            m_badges.push(format!("git: {repo}"));
+        }
+        if let Some(ver) = m["verify"].as_str().filter(|s| !s.is_empty()) {
+            m_badges.push(format!("verify: `{}`", trunc_chars(ver, 56)));
+        }
+        cells_out.push(FabricaCellPlan {
+            mandala_id: mid as i32,
+            depth: 0,
+            kind: "mandala".into(),
+            state: state.clone(),
+            addr: format!("mandala #{mid}"),
+            form: lattice.into(),
+            headline: head,
+            task: m["objective"].as_str().unwrap_or("").to_string(),
+            badges: m_badges.join("  ·  "),
+            k_stall: false,
+            orbit_council: String::new(),
+            worker_id: 0,
+            session_id: String::new(),
+            can_cancel: false,
+            can_close_mandala: open == 0 && state != "closed",
+        });
+
+        if let Some(census) = m["census"].as_object() {
+            if !census.is_empty() {
+                let line = census
+                    .iter()
+                    .map(|(k, v)| format!("{k}×{v}"))
+                    .collect::<Vec<_>>()
+                    .join("  ");
+                cells_out.push(FabricaCellPlan {
+                    mandala_id: mid as i32,
+                    depth: 1,
+                    kind: "note".into(),
+                    state: String::new(),
+                    addr: String::new(),
+                    form: String::new(),
+                    headline: format!("census: {line}"),
+                    task: String::new(),
+                    badges: String::new(),
+                    k_stall: false,
+                    orbit_council: String::new(),
+                    worker_id: 0,
+                    session_id: String::new(),
+                    can_cancel: false,
+                    can_close_mandala: false,
+                });
+            }
+        }
+
+        let orbit_cid = m["orbit_council"].as_str().unwrap_or("").to_string();
+        let orbit_syn = m["orbit_synthesis"].as_str().unwrap_or("");
+        if !orbit_cid.is_empty() || !orbit_syn.is_empty() {
+            let syn_line = if orbit_syn.is_empty() {
+                format!("Orbit deliberation convened ({orbit_cid})")
+            } else {
+                format!("council: {}", trunc_chars(orbit_syn, 160))
+            };
+            cells_out.push(FabricaCellPlan {
+                mandala_id: mid as i32,
+                depth: 1,
+                kind: "note".into(),
+                state: "orbit".into(),
+                addr: String::new(),
+                form: String::new(),
+                headline: syn_line,
+                task: String::new(),
+                badges: String::new(),
+                k_stall: false,
+                orbit_council: orbit_cid,
+                worker_id: 0,
+                session_id: String::new(),
+                can_cancel: false,
+                can_close_mandala: false,
+            });
+        }
+
+        for c in m["cells"].as_array().unwrap_or(&empty) {
+            let addr = c["addr"].as_str().unwrap_or("?").to_string();
+            let depth = addr.matches('.').count() as i32 + 1;
+            let form = c["form"].as_str().unwrap_or("spine").to_string();
+            let wid_opt = c["worker"].as_u64();
+            if let Some(wid) = wid_opt {
+                claimed_workers.insert(wid);
+            }
+            let joined_wk = wid_opt.and_then(|wid| worker_by_id.get(&wid).copied());
+
+            let live_state = c["worker_state"]
+                .as_str()
+                .or_else(|| joined_wk.and_then(|w| w["state"].as_str()))
+                .unwrap_or_else(|| c["state"].as_str().unwrap_or("open"))
+                .to_string();
+
+            let session_id = c["session"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| c["session"].as_u64().map(|n| n.to_string()))
+                .or_else(|| {
+                    joined_wk.and_then(|w| {
+                        w["session"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| w["session"].as_u64().map(|n| n.to_string()))
+                    })
+                })
+                .filter(|s| s != "0")
+                .unwrap_or_default();
+
+            let task = c["summary"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("✓ {s}"))
+                .or_else(|| {
+                    c["task"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    joined_wk
+                        .and_then(|w| w["task"].as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                })
+                .unwrap_or_default();
+
+            let mut head = format!("{addr} · {form} · {live_state}");
+            if let Some(wid) = wid_opt {
+                head.push_str(&format!(" · w{wid}"));
+            }
+            if let Some(node) = c["node"].as_str().filter(|s| !s.is_empty()) {
+                head.push_str(&format!(" @ {node}"));
+                if let Some(body) = c["body"].as_str().filter(|s| !s.is_empty()) {
+                    head.push_str(&format!(" ({body})"));
+                }
+            }
+
+            let mut badges = Vec::new();
+            if let Some(b) = c["batch"]
+                .as_u64()
+                .or_else(|| joined_wk.and_then(|w| w["batch"].as_u64()))
+            {
+                badges.push(format!("batch {b}"));
+            }
+            if let Some(st) = c["step"]
+                .as_u64()
+                .or_else(|| joined_wk.and_then(|w| w["step"].as_u64()))
+            {
+                let left = c["steps_left"].as_u64().unwrap_or(0);
+                if left > 0 {
+                    badges.push(format!("step {st} (budget {left})"));
+                } else {
+                    badges.push(format!("step {st}"));
+                }
+            }
+            if c["barrier_opened"].as_bool() == Some(true) {
+                badges.push("✓ barrier open".into());
+            } else if let Some(bt) = c["barrier_timeout_s"].as_u64() {
+                if !is_terminal_cell_state(&live_state) {
+                    let created = c["created_epoch"].as_u64().unwrap_or(0);
+                    if created > 0 && now_epoch > 0 {
+                        let deadline = created.saturating_add(bt);
+                        let rem = deadline.saturating_sub(now_epoch);
+                        badges.push(format!("⏳ barrier {}m{}s", rem / 60, rem % 60));
+                    } else {
+                        badges.push(format!("⏳ barrier {bt}s"));
+                    }
+                }
+            }
+            let hist_vec: Vec<u64> = c["measure_history"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|v| v.as_u64()).collect())
+                .unwrap_or_default();
+            if !hist_vec.is_empty() {
+                let trail = hist_vec
+                    .iter()
+                    .map(|n| n.to_string())
+                    .collect::<Vec<_>>()
+                    .join("→");
+                badges.push(format!("m {trail}"));
+            } else if let Some(mcmd) = c["measure"].as_str().filter(|s| !s.is_empty()) {
+                badges.push(format!("measure: `{}`", trunc_chars(mcmd, 32)));
+            }
+            if c["voucher"].as_bool() == Some(true) {
+                badges.push("🎫 voucher".into());
+            }
+            if let Some(rp) = c["reparented_to"].as_str().filter(|s| !s.is_empty()) {
+                badges.push(format!("⤴ reparented {rp}"));
+            }
+
+            let k_stall = c["k_stall"].as_bool().unwrap_or_else(|| {
+                let n = hist_vec.len();
+                n >= 3 && hist_vec[n - 1] >= hist_vec[n - 2] && hist_vec[n - 2] >= hist_vec[n - 3]
+            });
+
+            let kind = if matches!(form.as_str(), "gate" | "diamond" | "forge" | "mandala") {
+                "gate"
+            } else {
+                "cell"
+            };
+            let wid_i32 = wid_opt.unwrap_or(0) as i32;
+            let can_cancel = wid_i32 > 0 && !is_terminal_cell_state(&live_state);
+
+            cells_out.push(FabricaCellPlan {
+                mandala_id: mid as i32,
+                depth,
+                kind: kind.into(),
+                state: live_state,
+                addr: format!("M{mid}:{addr}"),
+                form,
+                headline: head,
+                task,
+                badges: badges.join(" · "),
+                k_stall,
+                orbit_council: String::new(),
+                worker_id: wid_i32,
+                session_id,
+                can_cancel,
+                can_close_mandala: false,
+            });
+        }
+    }
+
+    // Surface standalone (non-Mandala) Fabrica workers too so plain `task_fanout` batches are inspectable!
+    let mut standalone: Vec<&Value> = workers
+        .iter()
+        .filter(|w| {
+            let wid = w["worker_id"]
+                .as_u64()
+                .or_else(|| w["id"].as_u64())
+                .unwrap_or(0);
+            wid > 0 && !claimed_workers.contains(&wid)
+        })
+        .collect();
+    standalone.sort_by_key(|w| {
+        w["worker_id"]
+            .as_u64()
+            .or_else(|| w["id"].as_u64())
+            .unwrap_or(0)
+    });
+    if !standalone.is_empty() {
+        cells_out.push(FabricaCellPlan {
+            mandala_id: 0,
+            depth: 0,
+            kind: "mandala".into(),
+            state: "open".into(),
+            addr: "workers".into(),
+            form: "batch".into(),
+            headline: format!("⚙ Standalone Fabrica Workers ({})", standalone.len()),
+            task: String::new(),
+            badges: String::new(),
+            k_stall: false,
+            orbit_council: String::new(),
+            worker_id: 0,
+            session_id: String::new(),
+            can_cancel: false,
+            can_close_mandala: false,
+        });
+        for w in standalone {
+            let wid = w["worker_id"]
+                .as_u64()
+                .or_else(|| w["id"].as_u64())
+                .unwrap_or(0);
+            let batch = w["batch"].as_u64().unwrap_or(0);
+            let st = w["state"].as_str().unwrap_or("queued").to_string();
+            let sid = w["session"]
+                .as_str()
+                .map(str::to_string)
+                .or_else(|| w["session"].as_u64().map(|n| n.to_string()))
+                .filter(|s| s != "0")
+                .unwrap_or_default();
+            let node_part = w["node"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|n| format!(" @ {n}"))
+                .unwrap_or_default();
+            let task = w["summary"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("✓ {s}"))
+                .or_else(|| w["task"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            cells_out.push(FabricaCellPlan {
+                mandala_id: 0,
+                depth: 1,
+                kind: "cell".into(),
+                state: st.clone(),
+                addr: format!("w{wid}"),
+                form: "worker".into(),
+                headline: format!("w{wid} · batch {batch} · {st}{node_part}"),
+                task,
+                badges: w["step"]
+                    .as_u64()
+                    .map(|s| format!("step {s}"))
+                    .unwrap_or_default(),
+                k_stall: false,
+                orbit_council: String::new(),
+                worker_id: wid as i32,
+                session_id: sid,
+                can_cancel: !is_terminal_cell_state(&st),
+                can_close_mandala: false,
+            });
+        }
+    }
+
+    let summary = if mandalas.is_empty() && workers.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{} mandala(s) · {} open cell(s) · {} worker(s)",
+            mandalas.len(),
+            open_total,
+            workers.len()
+        )
+    };
+    (summary, slots_label, cells_out)
+}
+
+/// Format an `agents/<id>.json` evidence JSON payload for the Evidence drawer.
+pub(crate) fn format_evidence_drawer(doc: &Value) -> String {
+    let ev = doc.get("evidence").unwrap_or(doc);
+    let mut out = String::new();
+    if let Some(st) = ev["state"].as_str() {
+        out.push_str(&format!("State:     {st}\n"));
+    }
+    if let Some(task) = ev["task"].as_str() {
+        out.push_str(&format!("Task:      {task}\n"));
+    }
+    if let Some(sum) = ev["summary"].as_str().filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\nSummary:\n{sum}\n"));
+    }
+    if let Some(arts) = ev["artifacts"].as_array().filter(|a| !a.is_empty()) {
+        out.push_str("\nArtifacts:\n");
+        for a in arts {
+            if let Some(p) = a.as_str() {
+                out.push_str(&format!("  • {p}\n"));
+            }
+        }
+    }
+    if let Some(ep) = ev["episode"].as_str().filter(|s| !s.is_empty()) {
+        out.push_str(&format!("\nCerebro Episode: {ep}\n"));
+    }
+    out.push_str("\n── Raw JSON ──\n");
+    out.push_str(&serde_json::to_string_pretty(ev).unwrap_or_default());
+    out
+}
+
+pub(crate) fn wire_fabrica(ui: &AppWindow, shared: &SharedCtx) {
+    let rt = &shared.rt;
+    let http = &shared.http;
+    let base_url = &shared.http_base;
+
+    // 1. Refresh `/api/fabrica` + `/api/schedules` + `/api/approvals/pending` (`UB-17`)
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>().on_refresh(move || {
+            let client = Arc::clone(&client);
+            let base = base.clone();
+            let uw2 = uw.clone();
+            rt_h.spawn(async move {
+                let (fab_doc, sched_doc, appr_doc) = tokio::join!(
+                    json_get(&client, format!("{base}/api/fabrica")),
+                    json_get(&client, format!("{base}/api/schedules")),
+                    json_get(&client, format!("{base}/api/approvals/pending")),
+                );
+                let now_ep = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let (summary, slots_label, plans) = build_fabrica_inspector_cells(&fab_doc, now_ep);
+
+                // Extract goals + workers for WorkBoard hydration + session click map
+                type BoardCardPlan = (u64, String, String, &'static str, (u8, u8, u8));
+                let mut card_sessions: Vec<(String, String)> = Vec::new();
+                let mut goal_cards: Vec<BoardCardPlan> = Vec::new();
+                if let Some(gs) = fab_doc["goals"].as_array() {
+                    for g in gs {
+                        let gid = g["goal_id"]
+                            .as_u64()
+                            .or_else(|| g["id"].as_u64())
+                            .unwrap_or(0);
+                        if gid == 0 {
+                            continue;
+                        }
+                        if let Some(sid) = g["session"]
+                            .as_u64()
+                            .map(|n| n.to_string())
+                            .or_else(|| g["session"].as_str().map(str::to_string))
+                        {
+                            card_sessions.push((format!("goal{gid}"), sid));
+                        }
+                        let obj = trunc_chars(g["objective"].as_str().unwrap_or(""), 60);
+                        let step = g["step"].as_u64().unwrap_or(1);
+                        let max_s = g["max_steps"].as_u64().unwrap_or(12);
+                        let yolo = g["yolo"].as_bool().unwrap_or(false);
+                        let st = g["state"].as_str().unwrap_or("acting");
+                        let (badge, rgb) = match st {
+                            "acting" => ("RUN", (96, 165, 250)),
+                            "done" => ("DONE", (52, 211, 153)),
+                            "failed" => ("FAIL", (239, 68, 68)),
+                            "blocked" => ("BLOCK", (251, 191, 36)),
+                            "cancelled" => ("STOP", (148, 163, 184)),
+                            _ => ("…", (148, 163, 184)),
+                        };
+                        let sub = if yolo {
+                            format!("⚡ AUTO · step {step}/{max_s}")
+                        } else {
+                            format!("step {step}/{max_s}")
+                        };
+                        goal_cards.push((gid, obj, sub, badge, rgb));
+                    }
+                }
+
+                let mut worker_cards: Vec<BoardCardPlan> = Vec::new();
+                if let Some(ws) = fab_doc["workers"].as_array() {
+                    for w in ws {
+                        let wid = w["worker_id"]
+                            .as_u64()
+                            .or_else(|| w["id"].as_u64())
+                            .unwrap_or(0);
+                        if wid == 0 {
+                            continue;
+                        }
+                        if let Some(sid) = w["session"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| w["session"].as_u64().map(|n| n.to_string()))
+                            .filter(|s| s != "0")
+                        {
+                            card_sessions.push((format!("worker{wid}"), sid));
+                        }
+                        let title = trunc_chars(w["task"].as_str().unwrap_or(""), 60);
+                        let batch = w["batch"].as_u64().unwrap_or(0);
+                        let st = w["state"].as_str().unwrap_or("queued");
+                        let (badge, rgb) = match st {
+                            "running" => ("RUN", (34, 211, 238)),
+                            "blocked" => ("BLOCK", (251, 191, 36)),
+                            "parked" => ("PARK", (125, 145, 175)),
+                            "done" => ("DONE", (52, 211, 153)),
+                            "failed" => ("FAIL", (239, 68, 68)),
+                            "cancelled" => ("STOP", (148, 163, 184)),
+                            _ => ("QUEUE", (148, 163, 184)),
+                        };
+                        let mut sub = format!("batch {batch}");
+                        if let Some(n) = w["node"].as_str().filter(|s| !s.is_empty()) {
+                            sub = format!("@{n} · {sub}");
+                        }
+                        worker_cards.push((wid, title, sub, badge, rgb));
+                    }
+                }
+
+                // Parse schedules + wakeups
+                let mut sched_rows: Vec<(String, bool, String, String, String, bool)> = Vec::new();
+                if let Some(arr) = sched_doc["schedules"].as_array() {
+                    for s in arr {
+                        let id = s["id"].as_str().unwrap_or("").to_string();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let spec = s["cron"].as_str().unwrap_or("").to_string();
+                        let prompt = s["prompt"].as_str().unwrap_or("").to_string();
+                        let sess = s["session_id"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| s["session_id"].as_u64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        sched_rows.push((id, false, spec, prompt, sess, false));
+                    }
+                }
+                if let Some(arr) = sched_doc["wakeups"].as_array() {
+                    for w in arr {
+                        let id = w["id"].as_str().unwrap_or("").to_string();
+                        if id.is_empty() {
+                            continue;
+                        }
+                        let spec = w["due_at"]
+                            .as_str()
+                            .map(|s| format!("at {s}"))
+                            .or_else(|| w["at"].as_u64().map(|t| format!("epoch {t}")))
+                            .unwrap_or_else(|| "one-shot".into());
+                        let prompt = w["note"]
+                            .as_str()
+                            .or_else(|| w["prompt"].as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let sess = w["session_id"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| w["session_id"].as_u64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        let fired = w.get("fired_at").is_some()
+                            || w.get("last_run").and_then(|v| v.as_u64()).is_some();
+                        sched_rows.push((id, true, spec, prompt, sess, fired));
+                    }
+                }
+
+                // Parse cross-session pending approvals
+                let mut appr_rows: Vec<(String, String, String, String, String)> = Vec::new();
+                if let Some(arr) = appr_doc["pending"].as_array() {
+                    for p in arr {
+                        let cid = p["call_id"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| p["call_id"].as_u64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        let sess = p["session"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| p["session"].as_u64().map(|n| n.to_string()))
+                            .unwrap_or_else(|| "0".into());
+                        let nonce = p["nonce_str"]
+                            .as_str()
+                            .map(str::to_string)
+                            .or_else(|| p["nonce"].as_u64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        let tool = p["tool"].as_str().unwrap_or("").to_string();
+                        let prev = trunc_chars(&p["args"].to_string(), 72);
+                        if !cid.is_empty() && !nonce.is_empty() {
+                            appr_rows.push((cid, sess, nonce, tool, prev));
+                        }
+                    }
+                }
+
+                slint::invoke_from_event_loop(move || {
+                    let ut = UiThread::current();
+                    FABRICA_CARD_SESSIONS.with(|m| {
+                        let mut map = m.borrow_mut(ut);
+                        for (k, v) in card_sessions {
+                            map.insert(k, v);
+                        }
+                    });
+                    for (gid, title, sub, badge, (r, g, b)) in goal_cards {
+                        board_goal(gid, title, sub, badge, board_color(r, g, b));
+                    }
+                    for (wid, title, sub, badge, (r, g, b)) in worker_cards {
+                        board_worker(wid, title, sub, badge, board_color(r, g, b));
+                    }
+                    if let Some(ui) = uw2.upgrade() {
+                        let fb = ui.global::<FabricaBridge>();
+                        fb.set_summary(summary.into());
+                        fb.set_slots_label(slots_label.into());
+                        let items: Vec<FabricaCellItem> = plans
+                            .into_iter()
+                            .map(|p| FabricaCellItem {
+                                mandala_id: p.mandala_id,
+                                depth: p.depth,
+                                kind: p.kind.into(),
+                                state: p.state.into(),
+                                addr: p.addr.into(),
+                                form: p.form.into(),
+                                headline: p.headline.into(),
+                                task: p.task.into(),
+                                badges: p.badges.into(),
+                                k_stall: p.k_stall,
+                                orbit_council: p.orbit_council.into(),
+                                worker_id: p.worker_id,
+                                session_id: p.session_id.into(),
+                                can_cancel: p.can_cancel,
+                                can_close_mandala: p.can_close_mandala,
+                            })
+                            .collect();
+                        fb.set_cells(slint::ModelRc::from(Rc::new(slint::VecModel::from(items))));
+
+                        let s_items: Vec<ScheduleCardItem> = sched_rows
+                            .into_iter()
+                            .map(
+                                |(id, is_wakeup, spec, prompt, session, fired)| ScheduleCardItem {
+                                    id: id.into(),
+                                    is_wakeup,
+                                    spec: spec.into(),
+                                    prompt: prompt.into(),
+                                    session: session.into(),
+                                    fired,
+                                },
+                            )
+                            .collect();
+                        fb.set_schedules(slint::ModelRc::from(Rc::new(slint::VecModel::from(
+                            s_items,
+                        ))));
+
+                        let a_items: Vec<PendingApprovalItem> = appr_rows
+                            .into_iter()
+                            .map(
+                                |(call_id, session, nonce, tool, preview)| PendingApprovalItem {
+                                    call_id: call_id.into(),
+                                    session: session.into(),
+                                    nonce: nonce.into(),
+                                    tool: tool.into(),
+                                    preview: preview.into(),
+                                },
+                            )
+                            .collect();
+                        fb.set_pending_approvals(slint::ModelRc::from(Rc::new(
+                            slint::VecModel::from(a_items),
+                        )));
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // 2. Inspect Evidence (`GET /api/fabrica/evidence/{wid}`)
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>()
+            .on_inspect_evidence(move |wid, label| {
+                let wid = wid.max(0) as u64;
+                let label = label.to_string();
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let doc = json_get(&client, format!("{base}/api/fabrica/evidence/{wid}")).await;
+                    let body = if doc["ok"].as_bool() == Some(true) {
+                        format_evidence_drawer(&doc)
+                    } else {
+                        doc["error"]
+                            .as_str()
+                            .unwrap_or("No terminal evidence recorded yet (worker may still be live or parked).")
+                            .to_string()
+                    };
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            let fb = ui.global::<FabricaBridge>();
+                            fb.set_evidence_title(format!("{label} (agents/{wid}.json)").into());
+                            fb.set_evidence_body(body.into());
+                            fb.set_evidence_open(true);
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    {
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>().on_close_evidence(move || {
+            if let Some(ui) = uw.upgrade() {
+                ui.global::<FabricaBridge>().set_evidence_open(false);
+            }
+        });
+    }
+
+    // 3. Nudge / Revive composer & sender
+    {
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>()
+            .on_open_nudge(move |sid, label| {
+                if let Some(ui) = uw.upgrade() {
+                    let fb = ui.global::<FabricaBridge>();
+                    fb.set_nudge_session(sid);
+                    fb.set_nudge_target_label(label);
+                }
+            });
+    }
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>().on_send_nudge(move |sid, msg| {
+            let sid_s = sid.trim().to_string();
+            let msg_s = msg.trim().to_string();
+            if sid_s.is_empty() || msg_s.is_empty() {
+                return;
+            }
+            let client = Arc::clone(&client);
+            let base = base.clone();
+            let uw2 = uw.clone();
+            rt_h.spawn(async move {
+                let res = post_json_checked(
+                    &client,
+                    format!("{base}/api/fabrica/action"),
+                    serde_json::json!({
+                        "action": "nudge",
+                        "session": sid_s,
+                        "message": msg_s,
+                    }),
+                )
+                .await;
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw2.upgrade() {
+                        match res {
+                            Ok(_) => {
+                                ui.global::<FabricaBridge>().set_nudge_session("".into());
+                                notify(ToastKind::Success, "⚡ Steer prompt delivered");
+                                ui.global::<FabricaBridge>().invoke_refresh();
+                            }
+                            Err(e) => notify(ToastKind::Error, format!("Steer failed: {e}")),
+                        }
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+
+    // 4. Cancel Worker / Close Mandala / Cancel Goal / Resume Goal
+    let wire_fab_action = |rt_h: tokio::runtime::Handle,
+                           client: Arc<reqwest::Client>,
+                           base: String,
+                           uw2: slint::Weak<AppWindow>,
+                           payload: Value,
+                           ok_msg: String| {
+        rt_h.spawn(async move {
+            let res =
+                post_json_checked(&client, format!("{base}/api/fabrica/action"), payload).await;
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = uw2.upgrade() {
+                    match res {
+                        Ok(_) => {
+                            notify(ToastKind::Success, ok_msg);
+                            ui.global::<FabricaBridge>().invoke_refresh();
+                        }
+                        Err(e) => notify(ToastKind::Error, format!("Action refused: {e}")),
+                    }
+                }
+            })
+            .ok();
+        });
+    };
+
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        let act = wire_fab_action;
+        ui.global::<FabricaBridge>().on_cancel_worker(move |wid| {
+            act(
+                rt_h.clone(),
+                Arc::clone(&client),
+                base.clone(),
+                uw.clone(),
+                serde_json::json!({ "action": "worker_cancel", "worker": wid.max(0) }),
+                format!("Cancelled worker w{wid}"),
+            );
+        });
+    }
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        let act = wire_fab_action;
+        ui.global::<FabricaBridge>().on_close_mandala(move |mid| {
+            act(
+                rt_h.clone(),
+                Arc::clone(&client),
+                base.clone(),
+                uw.clone(),
+                serde_json::json!({ "action": "mandala_close", "mandala": mid.max(0) }),
+                format!("Closed Mandala #{mid}"),
+            );
+        });
+    }
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        let act = wire_fab_action;
+        ui.global::<FabricaBridge>().on_cancel_goal(move |gid| {
+            act(
+                rt_h.clone(),
+                Arc::clone(&client),
+                base.clone(),
+                uw.clone(),
+                serde_json::json!({ "action": "goal_cancel", "goal_id": gid.max(0) }),
+                format!("Cancelled Goal #{gid}"),
+            );
+        });
+    }
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        let act = wire_fab_action;
+        ui.global::<FabricaBridge>().on_resume_goal(move |gid| {
+            act(
+                rt_h.clone(),
+                Arc::clone(&client),
+                base.clone(),
+                uw.clone(),
+                serde_json::json!({ "action": "goal_resume", "goal_id": gid.max(0) }),
+                format!("Resumed Goal #{gid}"),
+            );
+        });
+    }
+
+    // 5. Open Worker / Goal / Sub-agent session & Orbit Council deep-link
+    {
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>()
+            .on_open_worker_session(move |sid| {
+                if let Some(ui) = uw.upgrade() {
+                    ui.invoke_launch_app(kind_ordinal(AppKind::Chat));
+                    ui.invoke_restore_session(sid);
+                }
+            });
+    }
+    {
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>()
+            .on_open_orbit_council(move |cid| {
+                if let Some(ui) = uw.upgrade() {
+                    ui.invoke_launch_app(kind_ordinal(AppKind::Council));
+                    ui.global::<CouncilBridge>().invoke_select_council(cid);
+                }
+            });
+    }
+    {
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>()
+            .on_board_card_clicked(move |card_id| {
+                let cid = card_id.as_str();
+                let Some(ui) = uw.upgrade() else { return };
+                if let Some(sid) = cid.strip_prefix("sub") {
+                    ui.invoke_launch_app(kind_ordinal(AppKind::Chat));
+                    ui.invoke_restore_session(sid.into());
+                    return;
+                }
+                let mapped =
+                    FABRICA_CARD_SESSIONS.with(|m| m.borrow(UiThread::current()).get(cid).cloned());
+                if let Some(sid) = mapped {
+                    ui.invoke_launch_app(kind_ordinal(AppKind::Chat));
+                    ui.invoke_restore_session(sid.into());
+                } else if cid.starts_with("worker") || cid.starts_with("batchappr") {
+                    ui.invoke_launch_app(kind_ordinal(AppKind::Mandala));
+                } else {
+                    ui.invoke_launch_app(kind_ordinal(AppKind::Chat));
+                }
+            });
+    }
+
+    // 6. Cross-session approval decision (`POST /api/approvals/decide`) & Schedule cancel
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>().on_decide_approval(
+            move |session, call_id, nonce, approved| {
+                let session = session.to_string();
+                let call_id = call_id.to_string();
+                let nonce = nonce.to_string();
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let res = post_json_checked(
+                        &client,
+                        format!("{base}/api/approvals/decide"),
+                        serde_json::json!({
+                            "session": session,
+                            "call_id": call_id,
+                            "nonce": nonce,
+                            "approved": approved,
+                        }),
+                    )
+                    .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            match res {
+                                Ok(_) => {
+                                    board_clear_blocked(&call_id);
+                                    notify(
+                                        ToastKind::Success,
+                                        if approved {
+                                            "✓ Approved pending tool call"
+                                        } else {
+                                            "✕ Declined pending tool call"
+                                        },
+                                    );
+                                    ui.global::<FabricaBridge>().invoke_refresh();
+                                }
+                                Err(e) => notify(ToastKind::Error, format!("Approval failed: {e}")),
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            },
+        );
+    }
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(http);
+        let base = base_url.clone();
+        let uw = ui.as_weak();
+        ui.global::<FabricaBridge>()
+            .on_cancel_schedule(move |id, is_wakeup| {
+                let id_s = id.to_string();
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let res = post_json_checked(
+                        &client,
+                        format!("{base}/api/schedules/cancel"),
+                        serde_json::json!({
+                            "id": id_s,
+                            "wakeup": is_wakeup,
+                        }),
+                    )
+                    .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            match res {
+                                Ok(_) => {
+                                    notify(ToastKind::Success, format!("Cancelled {id_s}"));
+                                    ui.global::<FabricaBridge>().invoke_refresh();
+                                }
+                                Err(e) => notify(ToastKind::Error, format!("Cancel failed: {e}")),
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+
+    // Hydrate once at startup so `WorkBoard` & `MandalaView` wake with truth.
+    ui.global::<FabricaBridge>().invoke_refresh();
 }

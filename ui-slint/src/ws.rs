@@ -921,14 +921,19 @@ pub(crate) fn dispatch_event(
             .ok();
         }
 
-        // ── Council (G3d) ──────────────────────────────────────────────
-        Event::CouncilStarted { topic, agents, .. } => {
+        // ── Council (G3d + U6 multi-round history, agreements & butt-in) ──
+        Event::CouncilStarted {
+            council_id,
+            topic,
+            agents,
+        } => {
             let agents: Vec<CouncilAgent> = agents
                 .iter()
                 .enumerate()
                 .map(|(i, a)| {
                     let id = a.id.as_str();
                     let persona = a.persona.as_str();
+                    let meta = format_council_agent_meta(a.backend.as_deref(), a.model.as_deref());
                     CouncilAgent {
                         id: id.into(),
                         persona: if persona.is_empty() {
@@ -939,18 +944,29 @@ pub(crate) fn dispatch_event(
                         accent: council_accent(a.color.as_deref(), i),
                         text: "".into(),
                         done: false,
+                        meta: meta.into(),
                     }
                 })
                 .collect();
             let topic2 = topic.clone();
+            let cid = council_id.clone();
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
+                let ut = UiThread::current();
+                COUNCIL_ROUNDS.with(|r| r.borrow_mut(ut).clear());
                 if let Some(ui) = w.upgrade() {
                     COUNCIL.with(|c| {
-                        if let Some(model) = c.borrow(UiThread::current()).as_ref() {
+                        if let Some(model) = c.borrow(ut).as_ref() {
                             model.set_vec(agents);
                         }
                     });
+                    let cb = ui.global::<CouncilBridge>();
+                    cb.set_active_id(cid.into());
+                    cb.set_current_agreements("".into());
+                    cb.set_rounds(slint::ModelRc::from(Rc::new(slint::VecModel::<
+                        CouncilRoundItem,
+                    >::default(
+                    ))));
                     ui.set_council_topic(topic2.into());
                     ui.set_council_round(0);
                     ui.set_council_convergence(0.0);
@@ -970,8 +986,13 @@ pub(crate) fn dispatch_event(
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
+                    let prev_round = ui.get_council_round();
+                    if prev_round >= 1 && round > prev_round {
+                        snapshot_completed_council_round(&ui, prev_round);
+                    }
                     ui.set_council_round(round);
-                    // New round → clear each agent's transcript + done flag.
+                    ui.global::<CouncilBridge>()
+                        .set_current_agreements("".into());
                     COUNCIL.with(|c| {
                         if let Some(model) = c.borrow(UiThread::current()).as_ref() {
                             for i in 0..model.row_count() {
@@ -1026,12 +1047,17 @@ pub(crate) fn dispatch_event(
         }
 
         Event::CouncilRoundDone {
-            convergence: conv, ..
+            convergence: conv,
+            agreements,
+            ..
         } => {
+            let agr = agreements.join(" · ");
             let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 if let Some(ui) = w.upgrade() {
                     ui.set_council_convergence(conv);
+                    ui.global::<CouncilBridge>()
+                        .set_current_agreements(agr.into());
                 }
             })
             .ok();
@@ -1058,6 +1084,7 @@ pub(crate) fn dispatch_event(
                     ui.set_council_status(status.into());
                     ui.set_council_round(rounds);
                     ui.set_council_synthesis(syn2.into());
+                    ui.global::<CouncilBridge>().invoke_refresh();
                     let t = ui.get_council_scroll_tick();
                     ui.set_council_scroll_tick(t.wrapping_add(1));
                 }
@@ -1126,7 +1153,30 @@ pub(crate) fn dispatch_event(
             .ok();
         }
 
-        // Downtime beacon: a peer crossed the up↔down boundary → board notification.
+        Event::MeshMemoryShared {
+            from_node, preview, ..
+        } => {
+            let prev_short = trunc_chars(&preview, 90);
+            notify(
+                ToastKind::Info,
+                format!("🧠 Shared memory from {from_node}: {prev_short}"),
+            );
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                board_push_recent(
+                    format!("Memory ← {from_node}"),
+                    prev_short,
+                    "FED",
+                    board_color(167, 139, 250),
+                );
+                if let Some(ui) = w.upgrade() {
+                    ui.invoke_refresh_mesh();
+                }
+            })
+            .ok();
+        }
+
+        // Downtime beacon (`UB-18`): a peer crossed the up↔down boundary → board notification + live roster refresh!
         Event::MeshNodeStatus {
             node_id,
             status,
@@ -1148,7 +1198,26 @@ pub(crate) fn dispatch_event(
             } else {
                 ("UP", board_color(52, 211, 153))
             };
-            slint::invoke_from_event_loop(move || board_push_recent(title, detail, badge, c)).ok();
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                board_push_recent(title, detail, badge, c);
+                if let Some(ui) = w.upgrade() {
+                    ui.invoke_refresh_mesh();
+                    ui.global::<MeshBridge>().invoke_refresh_apexnet();
+                }
+            })
+            .ok();
+        }
+
+        Event::PeerSeen { .. } | Event::PeerRegistered { .. } | Event::PeerLost { .. } => {
+            let w = ui_weak.clone();
+            slint::invoke_from_event_loop(move || {
+                if let Some(ui) = w.upgrade() {
+                    ui.invoke_refresh_mesh();
+                    ui.global::<MeshBridge>().invoke_refresh_apexnet();
+                }
+            })
+            .ok();
         }
 
         // Work Board: an autonomous goal advanced → upsert its card in the GOALS lane.
@@ -1252,8 +1321,12 @@ pub(crate) fn dispatch_event(
             });
             let title = format!("Batch {batch} reported");
             let subtitle = format!("{done} done · {failed} failed · {timed_out} timed out");
+            let w = ui_weak.clone();
             slint::invoke_from_event_loop(move || {
                 board_push_recent(title, subtitle, "BATCH", board_color(34, 211, 238));
+                if let Some(ui) = w.upgrade() {
+                    ui.global::<FabricaBridge>().invoke_refresh();
+                }
             })
             .ok();
         }

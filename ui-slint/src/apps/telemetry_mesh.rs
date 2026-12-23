@@ -496,10 +496,15 @@ pub(crate) async fn fetch_events(
         .rev()
         .map(|ev| {
             let ty = ev["type"].as_str().unwrap_or("event");
+            let when = ev["_time"]
+                .as_str()
+                .or_else(|| ev["_date"].as_str())
+                .unwrap_or("");
             EventLogItem {
                 ev_type: ty.into(),
                 summary: event_summary(ev).into(),
                 accent: event_accent(ty),
+                when: when.into(),
             }
         })
         .collect()
@@ -1229,4 +1234,163 @@ pub(crate) fn wire_telemetry_and_mesh(ui: &AppWindow, shared: &SharedCtx) {
     }
     // Seed Colony surfaces once at boot so `WebView` opens pre-populated.
     ui.global::<ColonyBridge>().invoke_refresh_surfaces();
+
+    // ── 4-Tier ApexNET Connectivity, BLE Brainstem & USB Courier (`MeshBridge`, `U6`) ──
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(&http_client);
+        let base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<MeshBridge>().on_refresh_apexnet(move || {
+            let client = Arc::clone(&client);
+            let base = base.clone();
+            let uw2 = uw.clone();
+            rt_h.spawn(async move {
+                let (conn_doc, cour_doc) = tokio::join!(
+                    json_get(&client, format!("{base}/api/connectivity")),
+                    json_get(&client, format!("{base}/api/courier/status")),
+                );
+                let (tier, transports, bs_up, bs_head, bs_det) =
+                    format_apexnet_connectivity(&conn_doc);
+                let (c_head, c_det) = format_courier_telemetry(&cour_doc);
+                slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = uw2.upgrade() {
+                        let mb = ui.global::<MeshBridge>();
+                        mb.set_connectivity_tier(tier.into());
+                        mb.set_transports_line(transports.into());
+                        mb.set_brainstem_up(bs_up);
+                        mb.set_brainstem_headline(bs_head.into());
+                        mb.set_brainstem_detail(bs_det.into());
+                        mb.set_courier_headline(c_head.into());
+                        mb.set_courier_detail(c_det.into());
+                    }
+                })
+                .ok();
+            });
+        });
+    }
+    {
+        let rt_h = rt.clone();
+        let client = Arc::clone(&http_client);
+        let base = http_base.clone();
+        let uw = ui.as_weak();
+        ui.global::<MeshBridge>()
+            .on_send_radio_ping(move |target_str, text| {
+                let target_id: u16 = match target_str.trim().parse::<u16>() {
+                    Ok(n) if n > 0 && n < u16::MAX => n,
+                    _ => {
+                        notify(ToastKind::Warn, "Enter a valid unicast radio ID (1..65534)");
+                        return;
+                    }
+                };
+                let msg = text.trim().to_string();
+                if msg.is_empty() {
+                    return;
+                }
+                let client = Arc::clone(&client);
+                let base = base.clone();
+                let uw2 = uw.clone();
+                rt_h.spawn(async move {
+                    let res = post_json_checked(
+                        &client,
+                        format!("{base}/api/mesh/gossip"),
+                        serde_json::json!({
+                            "to": target_id,
+                            "text": msg,
+                        }),
+                    )
+                    .await;
+                    slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = uw2.upgrade() {
+                            match res {
+                                Ok(_) => {
+                                    notify(
+                                        ToastKind::Success,
+                                        format!("📡 Queued BLE gossip frame to radio #{target_id}"),
+                                    );
+                                    ui.global::<MeshBridge>().invoke_refresh_apexnet();
+                                }
+                                Err(e) => {
+                                    notify(ToastKind::Error, format!("Radio gossip failed: {e}"))
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+                });
+            });
+    }
+    ui.global::<MeshBridge>().invoke_refresh_apexnet();
+}
+
+/// Pure formatter for `GET /api/connectivity` (`U6`, `UB-18`).
+pub(crate) fn format_apexnet_connectivity(doc: &Value) -> (String, String, bool, String, String) {
+    let tier = doc["state"].as_str().unwrap_or("full").to_string();
+    let transports = doc["transports"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|t| {
+                    let id = t["id"].as_str()?;
+                    let h = t["health"].as_str().unwrap_or("?");
+                    Some(format!("{id}: {h}"))
+                })
+                .collect::<Vec<_>>()
+                .join("  ·  ")
+        })
+        .unwrap_or_default();
+
+    let ml = &doc["mesh_link"];
+    let bridges = ml["connected_bridges"]
+        .as_u64()
+        .or_else(|| ml["connected"].as_u64())
+        .unwrap_or(0);
+    let rx = ml["rx_frames"].as_u64().unwrap_or(0);
+    let tx = ml["tx_frames"].as_u64().unwrap_or(0);
+    let bs = &ml["brainstem"];
+    if bridges == 0 && bs.is_null() {
+        return (
+            tier,
+            transports,
+            false,
+            "Tier 2a BLE Brainstem: link down".into(),
+            "No ESP32-S3 radio bridge connected on /mesh-bridge".into(),
+        );
+    }
+    let radio_id = bs["node_id"].as_u64().unwrap_or(0);
+    let neighbors = bs["neighbors"].as_u64().unwrap_or(0);
+    let queued = bs["outbox_queued"]
+        .as_u64()
+        .or_else(|| bs["queued"].as_u64())
+        .unwrap_or(0);
+    let head = if radio_id > 0 {
+        format!("Tier 2a ESP32-S3 BLE Brainstem · radio #{radio_id} online")
+    } else {
+        format!("Tier 2a BLE Brainstem · {bridges} bridge(s) online")
+    };
+    let detail = format!("{neighbors} air neighbor(s) · rx {rx} · tx {tx} · flash outbox {queued}");
+    (tier, transports, bridges > 0, head, detail)
+}
+
+/// Pure formatter for `GET /api/courier/status` (`U6`).
+pub(crate) fn format_courier_telemetry(doc: &Value) -> (String, String) {
+    let psk = doc["psk_present"].as_bool().unwrap_or(false);
+    let outbox = doc["outbox_pending"]
+        .as_u64()
+        .or_else(|| doc["outbox"].as_array().map(|a| a.len() as u64))
+        .unwrap_or(0);
+    let delivered = doc["delivered_count"]
+        .as_u64()
+        .or_else(|| doc["inbox_count"].as_u64())
+        .unwrap_or(0);
+    let sticks = doc["mounted_sticks"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    let head = format!("Tier 4 USB Courier · {outbox} queued · {sticks} stick(s) mounted");
+    let detail = format!(
+        "Colony PSK: {} · {delivered} delivered cargo item(s)",
+        if psk { "ready" } else { "not provisioned" }
+    );
+    (head, detail)
 }

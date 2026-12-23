@@ -1,6 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
-import { MeshNode, InboxThread } from "../types.slint";
+import { Personas } from "../personas.slint";
+import { MeshNode, InboxThread, MeshBridge } from "../types.slint";
 
 // ── MeshView (🕸) ─────────────────────────────────────────────────────────────
 //
@@ -55,11 +56,41 @@ export component MeshView {
                 spacing: 8px;
 
                 Text {
-                    text: "MESH";
-                    color: Palette.text-dim;
-                    font-size: 9px;
-                    letter-spacing: 2px;
+                    text: "🛰 APEXNET · MESH";
+                    color: Palette.primary;
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    letter-spacing: 1.8px;
                     vertical-alignment: center;
+                }
+
+                // ConnectivityState badge (`full` | `degraded` | `minimal` | `isolated`)
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 20px;
+                    width: tier-txt.preferred-width + 14px;
+                    border-radius: 10px;
+                    background: MeshBridge.connectivity-tier == "full" ? Palette.success.with-alpha(0.18)
+                              : MeshBridge.connectivity-tier == "degraded" ? Palette.warning.with-alpha(0.20)
+                              : Palette.error.with-alpha(0.22);
+                    border-width: 1px;
+                    border-color: MeshBridge.connectivity-tier == "full" ? Palette.success
+                                : MeshBridge.connectivity-tier == "degraded" ? Palette.warning
+                                : Palette.error;
+                    tier-txt := Text {
+                        text: MeshBridge.connectivity-tier == "full" ? "TIER: FULL"
+                            : MeshBridge.connectivity-tier == "degraded" ? "TIER: DEGRADED"
+                            : MeshBridge.connectivity-tier == "minimal" ? "TIER: MINIMAL (RADIO)"
+                            : "TIER: ISOLATED";
+                        color: MeshBridge.connectivity-tier == "full" ? Palette.success
+                             : MeshBridge.connectivity-tier == "degraded" ? Palette.warning
+                             : Palette.error;
+                        font-family: "monospace";
+                        font-size: 9px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
 
                 // Unread-mail pill (total across all peer threads).
@@ -117,7 +148,12 @@ export component MeshView {
                     y: (parent.height - self.height) / 2;
                     animate background, border-color { duration: 150ms; }
 
-                    ref_ta := TouchArea { clicked => { root.refresh(); } }
+                    ref_ta := TouchArea {
+                        clicked => {
+                            root.refresh();
+                            MeshBridge.refresh-apexnet();
+                        }
+                    }
 
                     Text {
                         text: "REFRESH";
@@ -147,6 +183,149 @@ export component MeshView {
                 padding: 12px;
                 spacing: 8px;
                 alignment: start;
+
+                // ── 4-Tier ApexNET Radio Brainstem & USB Courier Deck (`U6`) ──
+                Rectangle {
+                    height: apexnet-col.preferred-height;
+                    border-radius: Palette.radius;
+                    background: Palette.surface;
+                    border-width: 1px;
+                    border-color: MeshBridge.brainstem-up ? Palette.primary.with-alpha(0.5) : Palette.border;
+
+                    apexnet-col := VerticalLayout {
+                        padding: 11px;
+                        spacing: 6px;
+
+                        if MeshBridge.transports-line != "": Text {
+                            text: "Transports · " + MeshBridge.transports-line;
+                            color: Palette.info;
+                            font-family: "monospace";
+                            font-size: 10px * Personas.font-scale;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                y: 4px;
+                                width: 8px;
+                                height: 8px;
+                                border-radius: 4px;
+                                background: MeshBridge.brainstem-up ? Palette.success : Palette.text-dim;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: MeshBridge.brainstem-headline;
+                                    color: Palette.text-bright;
+                                    font-size: 11px * Personas.font-scale;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: MeshBridge.brainstem-detail;
+                                    color: Palette.text-dim;
+                                    font-family: "monospace";
+                                    font-size: 9px * Personas.font-scale;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if MeshBridge.brainstem-up: HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                width: 62px;
+                                height: 26px;
+                                border-radius: Palette.radius-sm;
+                                background: Palette.bg;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                rid-in := TextInput {
+                                    x: 6px;
+                                    width: parent.width - 12px;
+                                    height: parent.height;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    text: "2";
+                                    color: Palette.text-bright;
+                                    font-family: "monospace";
+                                    font-size: 10px * Personas.font-scale;
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 26px;
+                                border-radius: Palette.radius-sm;
+                                background: Palette.bg;
+                                border-width: 1px;
+                                border-color: Palette.border;
+                                gmsg-in := TextInput {
+                                    x: 8px;
+                                    width: parent.width - 16px;
+                                    height: parent.height;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    color: Palette.text-bright;
+                                    font-size: 10px * Personas.font-scale;
+                                    accepted => {
+                                        if (self.text != "") {
+                                            MeshBridge.send-radio-ping(rid-in.text, self.text);
+                                            self.text = "";
+                                        }
+                                    }
+                                }
+                                if gmsg-in.text == "": Text {
+                                    x: 8px;
+                                    text: "BLE gossip ping to radio #…";
+                                    color: Palette.text-dim;
+                                    font-size: 10px * Personas.font-scale;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Rectangle {
+                                width: 68px;
+                                height: 26px;
+                                border-radius: Palette.radius-sm;
+                                background: gta.has-hover ? Palette.primary : Palette.primary-dim;
+                                border-width: 1px;
+                                border-color: Palette.primary;
+                                gta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (gmsg-in.text != "") {
+                                            MeshBridge.send-radio-ping(rid-in.text, gmsg-in.text);
+                                            gmsg-in.text = "";
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: "📡 GOSSIP";
+                                    color: Palette.text-bright;
+                                    font-size: 9px * Personas.font-scale;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle { height: 1px; background: Palette.border; }
+
+                        Text {
+                            text: "💾 " + MeshBridge.courier-headline;
+                            color: Palette.text-bright;
+                            font-size: 11px * Personas.font-scale;
+                            font-weight: 600;
+                        }
+                        if MeshBridge.courier-detail != "": Text {
+                            text: MeshBridge.courier-detail;
+                            color: Palette.text-dim;
+                            font-family: "monospace";
+                            font-size: 9px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
 
                 // ── INBOX: a2a threads (peer → this node) ───────────────────
                 if root.threads.length > 0: Text {
@@ -243,24 +422,29 @@ export component MeshView {
                 }
 
                 for item in root.nodes: Rectangle {
-                    height: 60px;
+                    height: 62px;
                     border-radius: Palette.radius;
                     background: Palette.surface;
                     border-width: 1px;
-                    border-color: item.is-peer ? Palette.primary.with-alpha(0.4) : Palette.border;
+                    border-color: item.is-peer && item.status == "dark" ? Palette.error.with-alpha(0.6)
+                                : item.is-peer ? Palette.primary.with-alpha(0.4)
+                                : Palette.border;
 
                     HorizontalLayout {
                         padding-left: 14px;
                         padding-right: 12px;
                         spacing: 12px;
 
-                        // a2a-readiness dot: green = peer w/ token, amber = peer w/o, dim = discovered
+                        // UB-18: live downtime-beacon liveness + token readiness dot:
+                        // red = saved peer DARK, green = saved peer alive w/ token,
+                        // amber = saved peer without token, dim = discovered.
                         Rectangle {
                             width: 8px; height: 8px;
                             border-radius: 4px;
                             y: (parent.height - self.height) / 2;
                             background: !item.is-peer ? Palette.text-dim
-                                      : item.has-token ? Palette.primary
+                                      : item.status == "dark" ? Palette.error
+                                      : item.has-token ? Palette.success
                                       : #f59e0b;
                         }
 
@@ -283,27 +467,34 @@ export component MeshView {
                                 font-size: 10px;
                                 overflow: elide;
                             }
-                            // Federation flow (receiver-side counters); hidden
-                            // until this peer has sent/queried something.
                             if item.fed-line != "": Text {
                                 text: item.fed-line;
-                                color: Palette.primary-dim;
+                                color: Palette.info;
                                 font-size: 10px;
                                 overflow: elide;
                             }
                         }
 
-                        // Role / status badge
+                        // Role / live beacon status badge (`UB-18`)
                         Rectangle {
                             width: rbadge.preferred-width + 14px;
                             height: 20px;
                             border-radius: Palette.radius-sm;
-                            background: Palette.surface-hi;
+                            background: item.is-peer && item.status == "dark"
+                                ? Palette.error.with-alpha(0.18)
+                                : Palette.surface-hi;
+                            border-width: 1px;
+                            border-color: item.is-peer && item.status == "dark"
+                                ? Palette.error.with-alpha(0.55)
+                                : Palette.border;
                             y: (parent.height - self.height) / 2;
                             rbadge := Text {
-                                text: item.is-peer ? item.role : item.status;
-                                color: Palette.text-dim;
+                                text: item.is-peer
+                                    ? (item.status == "dark" ? "DARK · " + item.role : item.role)
+                                    : item.status;
+                                color: item.is-peer && item.status == "dark" ? Palette.error : Palette.text-dim;
                                 font-size: 9px;
+                                font-weight: item.is-peer && item.status == "dark" ? 700 : 400;
                                 letter-spacing: 0.5px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;

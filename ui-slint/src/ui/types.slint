@@ -64,6 +64,7 @@ export struct CouncilAgent {
     accent:  color,
     text:    string,
     done:    bool,
+    meta:    string,   // "gemini · gemini-2.5-pro" (`U6`)
 }
 
 export struct WindowDesc {
@@ -319,6 +320,7 @@ export struct EventLogItem {
     ev-type: string,   // raw Event "type" (e.g. "tool_requested", "wake_triggered")
     summary: string,   // one-line detail derived from the event's notable fields
     accent:  color,    // severity/category tint
+    when:    string,   // "21:14:08" or "2026-12-23" (`U6`)
 }
 
 // One node in the Mesh app (🕸). `is-peer` true = saved peer (peers.toml);
@@ -727,4 +729,109 @@ export global ColonyBridge {
 
     callback refresh-surfaces();
     callback copy-url(string);
+}
+
+// ── U6: Fabrica, Mandala, Schedules, Council & 4-Tier ApexNET Bridges ────────
+
+export struct FabricaCellItem {
+    mandala-id:        int,
+    depth:             int,
+    kind:              string, // "mandala" | "gate" | "cell" | "note"
+    state:             string, // "open" | "running" | "parked" | "blocked" | "done" | "failed" | "cancelled" | "closed" | "orbit"
+    addr:              string,
+    form:              string,
+    headline:          string,
+    task:              string,
+    badges:            string,
+    k-stall:           bool,
+    orbit-council:     string,
+    worker-id:         int,
+    session-id:        string,
+    can-cancel:        bool,
+    can-close-mandala: bool,
+}
+
+export struct ScheduleCardItem {
+    id:        string,
+    is-wakeup: bool,
+    spec:      string,
+    prompt:    string,
+    session:   string,
+    fired:     bool,
+}
+
+export struct PendingApprovalItem {
+    call-id: string,
+    session: string,
+    nonce:   string,
+    tool:    string,
+    preview: string,
+}
+
+export global FabricaBridge {
+    in-out property <[FabricaCellItem]>     cells;
+    in-out property <string>                summary: "";
+    in-out property <string>                slots-label: "";
+    in-out property <bool>                  evidence-open: false;
+    in-out property <string>                evidence-title: "";
+    in-out property <string>                evidence-body: "";
+    in-out property <string>                nudge-session: "";
+    in-out property <string>                nudge-target-label: "";
+    in-out property <[ScheduleCardItem]>    schedules;
+    in-out property <[PendingApprovalItem]> pending-approvals;
+    in-out property <bool>                  show-schedules-lane: false;
+
+    callback refresh();
+    callback inspect-evidence(int, string);          // worker_id, addr_or_label
+    callback close-evidence();
+    callback open-nudge(string, string);             // session_id, target_label
+    callback send-nudge(string, string);             // session_id, message
+    callback cancel-worker(int);                     // worker_id
+    callback close-mandala(int);                     // mandala_id
+    callback open-worker-session(string);            // 64-bit session_id
+    callback open-orbit-council(string);             // council_id
+    callback board-card-clicked(string);             // card.id ("goal3", "worker9", "sub12", call_id)
+    callback cancel-goal(int);
+    callback resume-goal(int);
+    callback decide-approval(string, string, string, bool); // session, call_id, nonce, approved
+    callback cancel-schedule(string, bool);          // id, is_wakeup
+}
+
+export struct CouncilRoundItem {
+    round:           int,
+    convergence-pct: int,
+    agreements:      string,
+    transcript:      string,
+    expanded:        bool,
+}
+
+export struct CouncilSessionChoice {
+    id:     string,
+    label:  string,
+    status: string,
+}
+
+export global CouncilBridge {
+    in-out property <string>                 active-id: "";
+    in-out property <[CouncilSessionChoice]> history;
+    in-out property <[CouncilRoundItem]>     rounds;
+    in-out property <string>                 current-agreements: "";
+
+    callback refresh();
+    callback select-council(string);
+    callback toggle-round(int);
+    callback send-butt-in(string);
+}
+
+export global MeshBridge {
+    in-out property <string> connectivity-tier: "full"; // "full" | "degraded" | "minimal" | "isolated"
+    in-out property <string> transports-line: "";
+    in-out property <bool>   brainstem-up: false;
+    in-out property <string> brainstem-headline: "Tier 2a BLE Brainstem: link down";
+    in-out property <string> brainstem-detail: "Connect ESP32-S3 over /mesh-bridge for off-LAN gossip";
+    in-out property <string> courier-headline: "Tier 4 USB Courier: idle";
+    in-out property <string> courier-detail: "";
+
+    callback refresh-apexnet();
+    callback send-radio-ping(string, string); // target_radio_id_str, text
 }
