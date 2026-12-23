@@ -34,7 +34,7 @@
 # re-verified on a key-less re-run.
 #   APEXOS_MODE=kiosk|headless|desktop      APEXOS_TIER=nano|micro|standard|pro
 #   APEXOS_NO_UI=1   APEXOS_NO_SENSOR=0   APEXOS_NO_CEREBRO_API=0   APEXOS_VOICE=1
-#   APEXOS_IMAGINARIUM=1   APEXOS_SONUS=1   APEXOS_ADITUS=1   APEXOS_ASTRO=1
+#   APEXOS_IMAGINARIUM=1   APEXOS_SONUS=1   APEXOS_ADITUS=1   APEXOS_ASTRO=1   APEXOS_HADRON=1
 #   APEXOS_CEREBRO_VULKAN=1
 #
 # Idempotency: the resolved choices are saved to /etc/agentd/install.conf and
@@ -54,6 +54,7 @@
 #   --sonus                 Install Sonus-RS music generation (Suno via sunoapi.org, BYOK — opt-in)
 #   --aditus                Install Aditus-RS third-party MCP/OpenAPI/skill airlock (opt-in)
 #   --astro                 Install ApexAstro-RS astronomical discovery workbench (opt-in)
+#   --hadron                Install Hadron-RS 4-ring cybernetic particle accelerator (opt-in)
 #   --cerebro-vulkan        Build CerebroCortex-RS with opt-in CubeCL Vulkan UMA GPU acceleration (Micro+)
 #   --no-voice              Skip whisper + piper wake-word
 #   --api-key=KEY           Set ANTHROPIC_API_KEY non-interactively
@@ -238,8 +239,9 @@ _parse_key_file() {
   FOUND_SONUS=$(_envval "$f" APEXOS_SONUS)
   FOUND_ADITUS=$(_envval "$f" APEXOS_ADITUS)
   FOUND_ASTRO=$(_envval "$f" APEXOS_ASTRO)
+  FOUND_HADRON=$(_envval "$f" APEXOS_HADRON)
   FOUND_CEREBRO_VULKAN=$(_envval "$f" APEXOS_CEREBRO_VULKAN)
-  [[ -n "${FOUND_ANTHROPIC}${FOUND_GEMINI}${FOUND_OPENROUTER}${FOUND_XAI}${FOUND_OAI}${FOUND_BACKEND}${FOUND_MODEL}${FOUND_OAI_URL}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}${FOUND_ASTRO}${FOUND_CEREBRO_VULKAN}" ]]
+  [[ -n "${FOUND_ANTHROPIC}${FOUND_GEMINI}${FOUND_OPENROUTER}${FOUND_XAI}${FOUND_OAI}${FOUND_BACKEND}${FOUND_MODEL}${FOUND_OAI_URL}${FOUND_MODE}${FOUND_TIER}${FOUND_NO_UI}${FOUND_NO_SENSOR}${FOUND_NO_CEREBRO_API}${FOUND_VOICE}${FOUND_NO_OCCIPITAL}${FOUND_IMAGINARIUM}${FOUND_SONUS}${FOUND_ADITUS}${FOUND_ASTRO}${FOUND_HADRON}${FOUND_CEREBRO_VULKAN}" ]]
 }
 
 # Scan mounted media + the SD boot partition, then probe UNmounted removable
@@ -313,6 +315,7 @@ load_boot_provisioning() {
   [[ -n "$FOUND_SONUS"          ]] && ! $SONUS_CLI          && { _truthy "$FOUND_SONUS"          && NO_SONUS=false      || NO_SONUS=true; }
   [[ -n "$FOUND_ADITUS"         ]] && ! $ADITUS_CLI         && { _truthy "$FOUND_ADITUS"         && NO_ADITUS=false     || NO_ADITUS=true; }
   [[ -n "$FOUND_ASTRO"          ]] && ! $ASTRO_CLI          && { _truthy "$FOUND_ASTRO"          && NO_ASTRO=false      || NO_ASTRO=true; }
+  [[ -n "$FOUND_HADRON"         ]] && ! $HADRON_CLI         && { _truthy "$FOUND_HADRON"         && NO_HADRON=false     || NO_HADRON=true; }
   [[ -n "$FOUND_CEREBRO_VULKAN" ]] && ! $CEREBRO_VULKAN_CLI && { _truthy "$FOUND_CEREBRO_VULKAN" && CEREBRO_VULKAN=true || CEREBRO_VULKAN=false; }
   local what="settings"; [[ -n "$FOUND_ANTHROPIC" ]] && what="key + settings"
   ok "Provisioned from ${FOUND_KEY_SRC} ($what)"
@@ -339,7 +342,7 @@ load_persisted_config() {
     fi
     return 0
   fi
-  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_astro c_cerebro_vulkan c_ui_root c_repo_dir
+  local c_mode c_tier c_no_ui c_no_sensor c_no_api c_voice c_no_occipital c_imaginarium c_sonus c_aditus c_astro c_hadron c_cerebro_vulkan c_ui_root c_repo_dir
   c_mode=$(_envval "$CONF_FILE" APEXOS_MODE)
   c_tier=$(_envval "$CONF_FILE" APEXOS_TIER)
   c_no_ui=$(_envval "$CONF_FILE" APEXOS_NO_UI)
@@ -351,6 +354,7 @@ load_persisted_config() {
   c_sonus=$(_envval "$CONF_FILE" APEXOS_SONUS)
   c_aditus=$(_envval "$CONF_FILE" APEXOS_ADITUS)
   c_astro=$(_envval "$CONF_FILE" APEXOS_ASTRO)
+  c_hadron=$(_envval "$CONF_FILE" APEXOS_HADRON)
   c_cerebro_vulkan=$(_envval "$CONF_FILE" APEXOS_CEREBRO_VULKAN)
   c_ui_root=$(_envval "$CONF_FILE" APEXOS_UI_AS_ROOT)
   c_repo_dir=$(_envval "$CONF_FILE" APEXOS_REPO_DIR)
@@ -371,6 +375,7 @@ load_persisted_config() {
   [[ -n "$c_sonus" ]] && ! $SONUS_CLI && { _truthy "$c_sonus" && NO_SONUS=false || NO_SONUS=true; }
   [[ -n "$c_aditus" ]] && ! $ADITUS_CLI && { _truthy "$c_aditus" && NO_ADITUS=false || NO_ADITUS=true; }
   [[ -n "$c_astro"  ]] && ! $ASTRO_CLI  && { _truthy "$c_astro"  && NO_ASTRO=false  || NO_ASTRO=true; }
+  [[ -n "$c_hadron" ]] && ! $HADRON_CLI && { _truthy "$c_hadron" && NO_HADRON=false || NO_HADRON=true; }
   [[ -n "$c_cerebro_vulkan" ]] && ! $CEREBRO_VULKAN_CLI && { _truthy "$c_cerebro_vulkan" && CEREBRO_VULKAN=true || CEREBRO_VULKAN=false; }
   [[ -n "$c_ui_root" ]] && ! $UI_AS_ROOT_CLI && { _truthy "$c_ui_root" && UI_AS_ROOT=true || UI_AS_ROOT=false; }
   ok "Restored install choices from $CONF_FILE (mode=$MODE tier=$TIER)"
@@ -409,6 +414,10 @@ ADITUS_ENV=/etc/aditus/env
 # ApexAstro-RS (astronomical discovery workbench, sibling repo) defaults OFF —
 # opt-in: --astro / --apex-astro / TUI add-on / APEXOS_ASTRO=1.
 NO_ASTRO=true; ASTRO_INSTALLED=false
+# Hadron-RS (4-ring cybernetic particle accelerator, sibling repo) defaults OFF —
+# opt-in: --hadron / TUI add-on / APEXOS_HADRON=1.
+NO_HADRON=true; HADRON_INSTALLED=false
+HADRON_ENV=/etc/hadron/env
 # CerebroCortex-RS opt-in CubeCL Vulkan UMA GPU acceleration (Micro+ only, D5/D18).
 CEREBRO_VULKAN=false
 API_KEY=""; GEMINI_KEY=""; OPENROUTER_KEY=""; XAI_KEY=""; OPENAI_KEY=""
@@ -421,7 +430,7 @@ IS_DESKTOP=false   # MODE==desktop → build the UI but launch a winit window, n
 # user did NOT pass. (Precedence: CLI > USB file > install.conf > auto-detect.)
 MODE_CLI=false; TIER_CLI=false; REPO_DIR_CLI=false
 NO_UI_CLI=false; NO_CEREBRO_API_CLI=false; NO_SENSOR_CLI=false; NO_VOICE_CLI=false
-NO_OCCIPITAL_CLI=false; IMAGINARIUM_CLI=false; SONUS_CLI=false; ADITUS_CLI=false; ASTRO_CLI=false
+NO_OCCIPITAL_CLI=false; IMAGINARIUM_CLI=false; SONUS_CLI=false; ADITUS_CLI=false; ASTRO_CLI=false; HADRON_CLI=false
 CEREBRO_VULKAN_CLI=false
 # Kiosk DRM fallback (SA-13). Default is User=apexos-ui; persist via install.conf.
 UI_AS_ROOT=false; UI_AS_ROOT_CLI=false
@@ -445,6 +454,8 @@ for arg in "$@"; do
     --no-aditus)           NO_ADITUS=true;  ADITUS_CLI=true ;;
     --astro|--apex-astro)  NO_ASTRO=false;  ASTRO_CLI=true ;;
     --no-astro|--no-apex-astro) NO_ASTRO=true; ASTRO_CLI=true ;;
+    --hadron)              NO_HADRON=false; HADRON_CLI=true ;;
+    --no-hadron)           NO_HADRON=true;  HADRON_CLI=true ;;
     --cerebro-vulkan)      CEREBRO_VULKAN=true;  CEREBRO_VULKAN_CLI=true ;;
     --no-cerebro-vulkan)   CEREBRO_VULKAN=false; CEREBRO_VULKAN_CLI=true ;;
     --no-voice)            NO_VOICE=true;  NO_VOICE_CLI=true ;;
@@ -719,6 +730,7 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
   SONUS_STATE="OFF";  $NO_SONUS       || SONUS_STATE="ON"
   ADITUS_STATE="OFF"; $NO_ADITUS      || ADITUS_STATE="ON"
   ASTRO_STATE="OFF";  $NO_ASTRO       || ASTRO_STATE="ON"
+  HADRON_STATE="OFF"; $NO_HADRON      || HADRON_STATE="ON"
   VOICE_STATE="OFF";  $NO_VOICE       || VOICE_STATE="ON"
 
   ADDONS=$(tui_checklist "Components" \
@@ -730,6 +742,7 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
     "sonus"       "Sonus            Suno music generation (paid key)"           "$SONUS_STATE" \
     "aditus"      "Aditus           Third-party MCP/OpenAPI/skill airlock"      "$ADITUS_STATE" \
     "astro"       "ApexAstro        Autonomous sky surveillance & triage"       "$ASTRO_STATE" \
+    "hadron"      "Hadron           4-ring cybernetic particle accelerator"     "$HADRON_STATE" \
     "sensor"      "Sensor Head      BME688 air quality + MLX90640 thermal cam"  "$SENSOR_STATE" \
     "voice"       "Voice            Wake-word + whisper transcription"          "$VOICE_STATE")
 
@@ -741,6 +754,7 @@ if ! $YES && [[ "$STYLE" == "manual" ]]; then
   echo "$ADDONS" | grep -q '"sonus"'       && NO_SONUS=false || NO_SONUS=true
   echo "$ADDONS" | grep -q '"aditus"'      && NO_ADITUS=false || NO_ADITUS=true
   echo "$ADDONS" | grep -q '"astro"'       && NO_ASTRO=false || NO_ASTRO=true
+  echo "$ADDONS" | grep -q '"hadron"'      && NO_HADRON=false || NO_HADRON=true
   echo "$ADDONS" | grep -q '"sensor"'      && NO_SENSOR=false || NO_SENSOR=true
   echo "$ADDONS" | grep -q '"voice"'       && NO_VOICE=false  || NO_VOICE=true
 fi
@@ -864,6 +878,7 @@ if ! $YES; then
   ! $NO_SONUS       && ADDONS_LIST+="  ✓ sonus         (Suno music generation)\n"
   ! $NO_ADITUS      && ADDONS_LIST+="  ✓ aditus        (third-party MCP/OpenAPI/skill airlock)\n"
   ! $NO_ASTRO       && ADDONS_LIST+="  ✓ apex-astro    (autonomous astronomical discovery workbench)\n"
+  ! $NO_HADRON      && ADDONS_LIST+="  ✓ hadron        (4-ring cybernetic particle accelerator)\n"
   ! $NO_SENSOR      && ADDONS_LIST+="  ✓ sensor-head   (BME688 + MLX90640)\n"
   ! $NO_VOICE       && ADDONS_LIST+="  ✓ voice         (whisper transcription)\n"
   KEY_STATUS=""
@@ -1930,6 +1945,78 @@ if ! $NO_ASTRO; then
   fi
 fi
 
+# ── Hadron-RS (4-ring cybernetic particle accelerator, opt-in --hadron) ──────
+# Pure-Rust sibling repo (github.com/buckster123/Hadron-RS). Uses 0640 root:agentd
+# /etc/hadron/env (`HADRON_ENV_FILE`) so RF Cavity keys and `CEREBRO_API_TOKEN`
+# (`CerebroMode::Auto` 0 MB duplicate BGE RSS) never traverse agentd's `plugin_env`
+# `NEVER` denylist, while `/etc/hadron` stays masked in tool/UI systemd units and
+# excluded from `hadron-sandbox` Landlock `ro_paths` (`UB-22`).
+if ! $NO_HADRON; then
+  hdr "Hadron-RS (cybernetic particle accelerator)"
+  HADRON_DIR="$(dirname "$REPO_DIR")/Hadron-RS"
+
+  hadron_provision() {
+    ensure_bootstrap_deps
+    if [[ -d "$HADRON_DIR/.git" ]]; then
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$HADRON_DIR"
+      info "Updating Hadron-RS clone at $HADRON_DIR …"
+      local GIT_HADRON=(git -C "$HADRON_DIR")
+      [[ "$BUILD_USER" != "root" ]] && GIT_HADRON=(sudo -u "$BUILD_USER" git -C "$HADRON_DIR")
+      "${GIT_HADRON[@]}" checkout -- Cargo.lock 2>/dev/null || true
+      "${GIT_HADRON[@]}" pull --ff-only || warn "Hadron-RS git pull --ff-only skipped — building existing checkout"
+    else
+      info "Cloning Hadron-RS …"
+      git clone --depth=1 https://github.com/buckster123/Hadron-RS "$HADRON_DIR" || return 1
+      [[ "$BUILD_USER" != "root" ]] && chown -hR "$HADRON_DIR"
+    fi
+
+    local HADRON_PKGS=(-p hadron-mcp)
+    if [[ "$TIER" == "nano" ]]; then
+      HADRON_PKGS+=(--no-default-features)
+      info "Building hadron-mcp (Nano lean profile) …"
+    else
+      HADRON_PKGS+=(-p hadron-cli)
+      info "Building hadron-mcp + hadron CLI (with 3D observatory :7520) …"
+    fi
+    local HADRON_LOCK=()
+    [[ -f "$HADRON_DIR/Cargo.lock" ]] && HADRON_LOCK=(--locked)
+    run_sibling_cargo_build "hadron" "(^[[:space:]]*Compiling hadron|Finished|^error)" \
+      build --release "${HADRON_LOCK[@]}" "${HADRON_PKGS[@]}" \
+      --manifest-path "$HADRON_DIR/Cargo.toml" || { remove_build_swap; return 1; }
+    remove_build_swap
+
+    [[ -x "$HADRON_DIR/target/release/hadron-mcp" ]] \
+      || { warn "hadron-mcp build produced no binary"; return 1; }
+    install -m 755 "$HADRON_DIR/target/release/hadron-mcp" /usr/local/bin/hadron-mcp
+    if [[ -x "$HADRON_DIR/target/release/hadron" ]]; then
+      install -m 755 "$HADRON_DIR/target/release/hadron" /usr/local/bin/hadron
+    fi
+
+    install -d -o agentd -g agentd /var/lib/agentd/hadron
+    install -d -o agentd -g agentd /var/lib/agentd/hadron/runs
+
+    install -d -m 750 -o root -g agentd /etc/hadron
+    if [[ ! -f "$HADRON_ENV" ]]; then
+      {
+        echo "# Hadron-RS node env (0640 root:agentd) — self-loaded via HADRON_ENV_FILE."
+        echo "# Masked from apexos-tools-*, apexos-rs-ui, and Landlock test children (UB-22)."
+        echo "CEREBRO_URL=http://127.0.0.1:8765"
+        echo "HADRON_DATA_DIR=/var/lib/agentd/hadron"
+      } > "$HADRON_ENV"
+    fi
+    chmod 640 "$HADRON_ENV"
+    chown root:agentd "$HADRON_ENV"
+    ok "hadron-mcp → /usr/local/bin/ (data: /var/lib/agentd/hadron, env: $HADRON_ENV)"
+    return 0
+  }
+
+  if hadron_provision; then
+    HADRON_INSTALLED=true
+  else
+    warn "Hadron-RS not installed — node runs without accelerator tools; apexos-update retries"
+  fi
+fi
+
 # ── Config ─────────────────────────────────────────────────────────────────────
 hdr "Configuration"
 
@@ -2256,6 +2343,26 @@ if $ASTRO_INSTALLED && [[ -f /etc/agentd/plugins.toml ]] \
   ok "ApexAstro plugin registered in /etc/agentd/plugins.toml"
 fi
 
+# Enable the Hadron-RS MCP plugin when installed (`--hadron` / `APEXOS_HADRON=1`).
+if $HADRON_INSTALLED && [[ -f /etc/agentd/plugins.toml ]] \
+   && ! grep -qE '^[[:space:]]*id[[:space:]]*=[[:space:]]*"hadron"' /etc/agentd/plugins.toml; then
+  {
+    echo ""
+    echo "[[plugin]]"
+    echo 'id      = "hadron"'
+    echo 'cmd     = "/usr/local/bin/hadron-mcp"'
+    echo "args    = []"
+    echo 'restart = "always"'
+    echo "[plugin.env]"
+    echo 'HADRON_DATA_DIR     = "/var/lib/agentd/hadron"'
+    echo 'HADRON_ENV_FILE     = "/etc/hadron/env"'
+    echo 'CEREBRO_URL         = "http://127.0.0.1:8765"'
+    echo 'FASTEMBED_CACHE_DIR = "/var/lib/agentd/cerebro/models"'
+    echo 'RUST_LOG            = "warn"'
+  } >> /etc/agentd/plugins.toml
+  ok "Hadron plugin registered in /etc/agentd/plugins.toml"
+fi
+
 # ── policy-sync ───────────────────────────────────────────────────────────────
 # policy.toml is seed-if-absent (self-evolved rules must survive updates), which
 # meant a rule shipped AFTER a node's first install never reached it — the tool
@@ -2461,6 +2568,7 @@ write_install_conf() {
     echo "APEXOS_SONUS=$( $NO_SONUS && echo false || echo true )"
     echo "APEXOS_ADITUS=$( $NO_ADITUS && echo false || echo true )"
     echo "APEXOS_ASTRO=$( $NO_ASTRO && echo false || echo true )"
+    echo "APEXOS_HADRON=$( $NO_HADRON && echo false || echo true )"
     echo "APEXOS_CEREBRO_VULKAN=$CEREBRO_VULKAN"
     echo "APEXOS_UI_AS_ROOT=$UI_AS_ROOT"
     [[ -n "$REPO_DIR" && "$REPO_DIR" != "/opt/ApexOS-RS" ]] && echo "APEXOS_REPO_DIR=$REPO_DIR"
@@ -2779,6 +2887,34 @@ $STT_INSTALLED   && install_svc apex-stt || true
 # imaginarium: unit installed whenever the binary landed (ready for activation),
 # but enabled only when ACTIVE — a keyless `imaginarium serve` refuses to start.
 $IMAGINARIUM_INSTALLED && install_svc imaginarium || true
+if $HADRON_INSTALLED && [[ -x /usr/local/bin/hadron ]]; then
+  install_svc hadron-viz || true
+  # Sync CEREBRO_API_TOKEN (and initial provider keys if unset) into /etc/hadron/env
+  # so `CerebroMode::Auto` attaches to cerebro-api :8765 with 0 MB duplicate BGE RSS.
+  if [[ -f "$HADRON_ENV" && -f "$ENV_FILE" ]]; then
+    _cb_tok=$(_envval "$ENV_FILE" CEREBRO_API_TOKEN)
+    [[ -z "$_cb_tok" ]] && _cb_tok=$(_envval "$ENV_FILE" AGENTD_TOKEN)
+    for _hk in CEREBRO_API_TOKEN GEMINI_API_KEY ANTHROPIC_API_KEY OPENROUTER_API_KEY OAI_API_KEY; do
+      _cur_hv=$(_envval "$HADRON_ENV" "$_hk")
+      if [[ "$_hk" == "CEREBRO_API_TOKEN" && -n "$_cb_tok" ]]; then
+        _htmp=$(mktemp "${HADRON_ENV}.XXXXXX")
+        chmod 640 "$_htmp"; chown root:agentd "$_htmp"
+        grep -v "^CEREBRO_API_TOKEN=" "$HADRON_ENV" 2>/dev/null > "$_htmp" || true
+        printf 'CEREBRO_API_TOKEN=%s\n' "$_cb_tok" >> "$_htmp"
+        mv "$_htmp" "$HADRON_ENV"
+      elif [[ -z "$_cur_hv" ]]; then
+        _src_v=$(_envval "$ENV_FILE" "$_hk")
+        if [[ -n "$_src_v" ]]; then
+          _htmp=$(mktemp "${HADRON_ENV}.XXXXXX")
+          chmod 640 "$_htmp"; chown root:agentd "$_htmp"
+          grep -v "^${_hk}=" "$HADRON_ENV" 2>/dev/null > "$_htmp" || true
+          printf '%s=%s\n' "$_hk" "$_src_v" >> "$_htmp"
+          mv "$_htmp" "$HADRON_ENV"
+        fi
+      fi
+    done
+  fi
+fi
 
 systemctl daemon-reload
 

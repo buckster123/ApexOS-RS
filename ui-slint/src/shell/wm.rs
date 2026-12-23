@@ -31,6 +31,8 @@ pub(crate) fn kind_from_ordinal(o: i32) -> AppKind {
         19 => AppKind::Board,
         20 => AppKind::Imagine,
         21 => AppKind::Mandala,
+        22 => AppKind::Hadron,
+        23 => AppKind::Astro,
         _ => AppKind::Chat,
     }
 }
@@ -64,6 +66,8 @@ pub(crate) const APP_TABLE: &[(AppKind, &str)] = &[
     (AppKind::Board, "board"),
     (AppKind::Imagine, "imaginarium"),
     (AppKind::Mandala, "mandala"),
+    (AppKind::Hadron, "hadron"),
+    (AppKind::Astro, "astro"),
 ];
 
 pub(crate) fn kind_ordinal(k: AppKind) -> i32 {
@@ -82,6 +86,9 @@ pub(crate) fn kind_from_slug(s: &str) -> Option<AppKind> {
     let trimmed = s.trim();
     if trimmed == "imagine" {
         return Some(AppKind::Imagine);
+    }
+    if trimmed == "apex-astro" {
+        return Some(AppKind::Astro);
     }
     APP_TABLE
         .iter()
@@ -144,6 +151,7 @@ pub(crate) const START_CATALOG: &[(i32, &str, &str, bool)] = &[
     (16, "🧮", "Calculator", false),
     (17, "📁", "Files", false),
     (20, "🖼", "Imaginarium", false),
+    (23, "🔭", "ApexAstro", false),
     (2, "🌡", "Sensors", true),
     (5, "⌨", "Terminal", true),
     (6, "⚖", "Council", true),
@@ -155,6 +163,7 @@ pub(crate) const START_CATALOG: &[(i32, &str, &str, bool)] = &[
     (18, "📖", "Occipital", true),
     (19, "🗂", "Work Board", true),
     (21, "☸", "Mandalas", true),
+    (22, "⚛", "Hadron", true),
 ];
 
 /// Pure search/surface filter for `StartMenu`, `Win98StartMenu`, and Focus App Drawer (`U1`).
@@ -464,6 +473,8 @@ pub(crate) fn kind_title(k: AppKind) -> &'static str {
         AppKind::Board => "Work Board",
         AppKind::Imagine => "Imaginarium",
         AppKind::Mandala => "Mandalas",
+        AppKind::Hadron => "Hadron",
+        AppKind::Astro => "ApexAstro",
     }
 }
 
@@ -493,6 +504,8 @@ pub(crate) fn default_geom(kind: AppKind, n: i32) -> (f32, f32, f32, f32) {
         AppKind::Board => (1040.0, 600.0), // 6 columns since the WORKERS lane (W1a)
         AppKind::Imagine => (940.0, 650.0),
         AppKind::Mandala => (640.0, 620.0),
+        AppKind::Hadron => (920.0, 620.0),
+        AppKind::Astro => (760.0, 580.0),
     };
     let step = (n % 6) as f32 * 30.0;
     (72.0 + step, 32.0 + step, w, h)
@@ -626,13 +639,10 @@ pub(crate) fn wm_launch(ui: &AppWindow, model: &Rc<slint::VecModel<WindowDesc>>,
 /// Apply an agent `ui_open` / `ui_close` / `ui_focus` verb (adaptive UI, Loop 6
 /// — docs/adaptive-ui.md). Slint thread only. Unknown or inapplicable targets
 /// are ignored, not errors — the UI is the last validator; the agent discovers
-/// True when the `Face` view (windowed, Focus, or chromeless screensaver) is visible (`UB-06b`, `UB-15`).
-pub(crate) fn face_is_visible(ui: &AppWindow) -> bool {
-    if ui.global::<FaceGl>().get_screensaver() {
-        return true;
-    }
+/// True when `kind` is currently open and non-minimized (Desktop) or active (Focus).
+pub(crate) fn app_kind_is_visible(ui: &AppWindow, kind: AppKind) -> bool {
     if ui.get_shell_mode() == ShellMode::Focus {
-        return ui.get_current_view() == kind_ordinal(AppKind::Face);
+        return ui.get_current_view() == kind_ordinal(kind);
     }
     let ut = UiThread::current();
     WINDOWS.with(|cell| {
@@ -642,8 +652,16 @@ pub(crate) fn face_is_visible(ui: &AppWindow) -> bool {
         };
         (0..model.row_count())
             .filter_map(|i| model.row_data(i))
-            .any(|w| w.kind == AppKind::Face && !w.minimized)
+            .any(|w| w.kind == kind && !w.minimized)
     })
+}
+
+/// True when the `Face` view (windowed, Focus, or chromeless screensaver) is visible (`UB-06b`, `UB-15`).
+pub(crate) fn face_is_visible(ui: &AppWindow) -> bool {
+    if ui.global::<FaceGl>().get_screensaver() {
+        return true;
+    }
+    app_kind_is_visible(ui, AppKind::Face)
 }
 
 fn stop_app_media_on_close(ui: &AppWindow, kind: AppKind) {
@@ -744,6 +762,8 @@ pub(crate) fn wire_window_manager(
                     AppKind::Explorer => ui.invoke_refresh_explorer(),
                     AppKind::Imagine => ui.invoke_refresh_imagine(),
                     AppKind::Web => ui.global::<ColonyBridge>().invoke_refresh_surfaces(),
+                    AppKind::Hadron => ui.global::<HadronBridge>().invoke_refresh(),
+                    AppKind::Astro => ui.global::<AstroBridge>().invoke_refresh(),
                     // (Occipital: the menu launch's generic latch-clear above IS
                     // the auto-reveal re-invitation since A3 — no separate flag.)
                     _ => {}

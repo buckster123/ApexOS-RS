@@ -24,7 +24,7 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/agentd/workspace -/var/lib/agentd/notifications.jsonl /run/apexos/net
 ReadOnlyPaths=/var/lib/agentd/events
-InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus -/etc/aditus -/var/lib/aditus/secrets
+InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus -/etc/aditus -/var/lib/aditus/secrets -/etc/hadron
 
 [Install]
 WantedBy=multi-user.target

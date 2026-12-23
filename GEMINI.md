@@ -12,7 +12,7 @@ Machine-wide rules (`~/.gemini/GEMINI.md`) and domain rules (`~/.gemini/config/r
 
 **Read [`docs/CHARTER.md`](docs/CHARTER.md) (`D1`–`D18`) and grep [`docs/gotchas.md`](docs/gotchas.md) for your subsystem before modifying any code.** Amend `docs/CHARTER.md` (dated) whenever a locked decision changes, and append failure-earned **"don't do X"** invariants to `docs/gotchas.md` in the same PR.
 
-Siblings: `../CerebroCortex-RS` (mandatory cognitive substrate — 67-tool `cerebro-mcp`, `:8765` `cerebro-api` + Lucida, `cerebro` CLI) · `../Occipital-RS` (default-on web cortex) · `../Imaginarium-RS` · `../Sonus-RS` · `../Aditus-RS` · `../ApexAstro-RS` · `../ApexOS-RV` (`no_std` RISC-V kernel pinning `apexos-protocol`) · Read-only reference: `../ApexOS` (**do NOT modify**).
+Siblings: `../CerebroCortex-RS` (mandatory cognitive substrate — 67-tool `cerebro-mcp`, `:8765` `cerebro-api` + Lucida, `cerebro` CLI) · `../Occipital-RS` (default-on web cortex) · `../Imaginarium-RS` · `../Sonus-RS` · `../Aditus-RS` · `../ApexAstro-RS` · `../Hadron-RS` (opt-in `--hadron` 4-ring accelerator + `:7520` 3D collider) · `../ApexOS-RV` (`no_std` RISC-V kernel pinning `apexos-protocol`) · Read-only reference: `../ApexOS` (**do NOT modify**).
 
 ---
 
@@ -48,6 +48,7 @@ install.sh           # Idempotent one-shot provisioner & `apexos-update` driver 
 | :--- | :--- | :--- | :--- |
 | `127.0.0.1:7320` | `prefrontald` | `Prefrontal-RS` | Project garden index |
 | `127.0.0.1:7420` | `astro-hud` | `ApexAstro-RS` | Cosmic discovery HUD bridge |
+| `127.0.0.1:7520` | `hadron-viz` | `Hadron-RS` | 3D GPU Synchrotron Collider Observatory |
 | `127.0.0.1:7664` | `neuralsymphony` | `NeuralSymphony-RS` | Memory graph sonification |
 | `127.0.0.1:8080` | `sensorhead-api` | `SensorHead-RS` | External BME688/MLX90640 sensor service |
 | `127.0.0.1:8765` | `cerebro-api` | `CerebroCortex-RS` | Cognitive REST API + embedded Lucida Web |

@@ -26,7 +26,7 @@ PrivateTmp=yes
 PrivateNetwork=yes
 ReadWritePaths=/var/lib/agentd/workspace /run/apexos/dev
 ReadOnlyPaths=/var/lib/agentd/events
-InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus -/etc/aditus -/var/lib/aditus/secrets
+InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus -/etc/aditus -/var/lib/aditus/secrets -/etc/hadron
 # udev/gpio/camera enumerate over netlink (kiosk #385).
 BindReadOnlyPaths=/run/udev
 DeviceAllow=/dev/video* rw

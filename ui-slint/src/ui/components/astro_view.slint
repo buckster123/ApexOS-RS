@@ -1,0 +1,284 @@
+// AstroView (`🔭`, `U7`, `AppKind::Astro`, ordinal `23`, slug `"astro"`):
+// KMS-safe (~220 LOC) Cosmic Discovery & Nordic Space-Weather Deck:
+// - Nordic INTERMAGNET aurora magnetometer selector (`ABK` Abisko / `SOD` Sodankylä / `NUR` / `LER`),
+//   `|dB/dt|`, `Kp`, `IMF Bz`, solar wind speed, and aurora substorm alert banner
+// - FITS / ZTF / DESI sky-plate triplet viewer (`/api/astro/plate`)
+// - 1-click NOAA Space Weather, Morning Digest, NASA DSN, and Kongsberg (`IU.KONO`) FDSN seismology triggers.
+
+import { ScrollView } from "std-widgets.slint";
+import { Palette } from "../palette.slint";
+import { Personas } from "../personas.slint";
+import { AstroBridge } from "../types.slint";
+
+component ABtn inherits Rectangle {
+    in property <string> label;
+    in property <bool>   active: false;
+    in property <color>  tone: Palette.primary;
+    callback clicked;
+
+    height: 24px;
+    width: txt.preferred-width + 14px;
+    border-radius: Palette.radius-sm;
+    background: root.active ? Palette.primary-dim : (ta.has-hover ? root.tone.with-alpha(0.24) : Palette.surface-hi);
+    border-width: 1px;
+    border-color: root.active ? Palette.primary : root.tone.with-alpha(0.55);
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    txt := Text {
+        text: root.label;
+        color: root.active ? Palette.primary : Palette.text-bright;
+        font-size: 9px * Personas.font-scale;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component MetricTile inherits Rectangle {
+    in property <string> title;
+    in property <string> value;
+    in property <color>  accent: Palette.primary;
+
+    horizontal-stretch: 1;
+    height: 48px;
+    border-radius: Palette.radius;
+    background: Palette.surface;
+    border-width: 1px;
+    border-color: root.accent.with-alpha(0.45);
+
+    VerticalLayout {
+        padding: 7px;
+        spacing: 2px;
+        alignment: center;
+        Text {
+            text: root.title;
+            color: Palette.text-dim;
+            font-size: 8.5px * Personas.font-scale;
+            letter-spacing: 1px;
+        }
+        Text {
+            text: root.value;
+            color: Palette.text-bright;
+            font-family: "monospace";
+            font-size: 12px * Personas.font-scale;
+            font-weight: 700;
+            overflow: elide;
+        }
+    }
+}
+
+export component AstroView {
+    preferred-height: 0px;
+    min-height: 0px;
+
+    VerticalLayout {
+        // ── Header + Nordic Station Selector (`ABK`, `SOD`, `NUR`, `LER`) ──
+        Rectangle {
+            height: 46px;
+            background: Palette.surface;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 6px;
+
+                Text {
+                    text: "🔭 APEXASTRO · SKY & AURORA";
+                    color: Palette.primary;
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    letter-spacing: 1.8px;
+                    vertical-alignment: center;
+                }
+
+                for st in ["ABK", "SOD", "NUR", "LER"]: ABtn {
+                    y: (parent.height - self.height) / 2;
+                    label: st;
+                    active: AstroBridge.station == st;
+                    clicked => { AstroBridge.select-station(st); }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if AstroBridge.hud-online: ABtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "🖥 HUD :7420 ●";
+                    tone: Palette.success;
+                    clicked => { AstroBridge.open-hud-browser(); }
+                }
+
+                ABtn {
+                    y: (parent.height - self.height) / 2;
+                    label: AstroBridge.busy ? "…" : "⟳ SPACE WX";
+                    clicked => { AstroBridge.run-action("space_weather"); }
+                }
+                ABtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "☀ DIGEST";
+                    tone: Palette.info;
+                    clicked => { AstroBridge.run-action("morning_digest"); }
+                }
+                ABtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "📡 DSN";
+                    tone: Palette.info;
+                    clicked => { AstroBridge.run-action("spacecraft_dsn"); }
+                }
+                ABtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "🌋 SEISMO";
+                    tone: Palette.warning;
+                    clicked => { AstroBridge.run-action("seismo"); }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+
+        // ── High-Visibility Nordic Aurora Substorm Alert Banner ─────────
+        if AstroBridge.aurora-banner != "": Rectangle {
+            height: 28px;
+            background: AstroBridge.aurora-alert ? #064e3b : Palette.surface-hi;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 14px;
+                Text {
+                    text: "✦ " + AstroBridge.aurora-banner;
+                    color: AstroBridge.aurora-alert ? #6ee7b7 : Palette.primary;
+                    font-family: "monospace";
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+        }
+
+        // ── Body: Aurora Magnetometers + Sky-Plate Triplet + DSN/Seismo ──
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            viewport-width: self.visible-width;
+            viewport-height: astro-col.preferred-height;
+
+            astro-col := VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                alignment: start;
+
+                // 4 Nordic Aurora & Solar-Wind Telemetry Tiles
+                HorizontalLayout {
+                    spacing: 8px;
+                    MetricTile {
+                        title: "STATION |dB/dt| (" + AstroBridge.station + ")";
+                        value: AstroBridge.mag-dbdt-label;
+                        accent: AstroBridge.aurora-alert ? Palette.success : Palette.primary;
+                    }
+                    MetricTile {
+                        title: "PLANETARY Kp";
+                        value: AstroBridge.kp-label;
+                        accent: Palette.info;
+                    }
+                    MetricTile {
+                        title: "SOLAR IMF Bz";
+                        value: AstroBridge.bz-label;
+                        accent: Palette.warning;
+                    }
+                    MetricTile {
+                        title: "SOLAR WIND";
+                        value: AstroBridge.wind-label;
+                        accent: Palette.info;
+                    }
+                }
+
+                // Sky-Plate FITS / ZTF / DESI Triplet Stage
+                Rectangle {
+                    height: AstroBridge.has-plate ? 250px : 110px;
+                    border-radius: Palette.radius;
+                    background: #06080d;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+                        Text {
+                            text: "✦ SKY PLATE · " + AstroBridge.plate-title;
+                            color: Palette.primary;
+                            font-family: "monospace";
+                            font-size: 10px * Personas.font-scale;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        if AstroBridge.has-plate: Image {
+                            vertical-stretch: 1;
+                            source: AstroBridge.sky-plate;
+                            image-fit: contain;
+                        }
+                        if !AstroBridge.has-plate: Text {
+                            text: "No FITS/ZTF/DESI triplet plate in `/var/lib/apex-astro/artifacts` yet — ask APEX to run `astro_inspect_fink_object` or `astro_render_triplet`, and the sky plate renders here automatically.";
+                            color: Palette.text-dim;
+                            font-size: 11px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Space Weather & Digest Readout Card
+                Rectangle {
+                    height: wx-col.preferred-height;
+                    border-radius: Palette.radius;
+                    background: Palette.surface;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    wx-col := VerticalLayout {
+                        padding: 10px;
+                        spacing: 5px;
+                        Text {
+                            text: AstroBridge.weather-summary;
+                            color: Palette.text;
+                            font-family: "monospace";
+                            font-size: 10px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                        if AstroBridge.digest-line != "": Text {
+                            text: "☀ " + AstroBridge.digest-line;
+                            color: Palette.primary;
+                            font-size: 10px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // NASA DSN + Kongsberg FDSN Seismology Footer
+                Rectangle {
+                    height: foot-col.preferred-height;
+                    border-radius: Palette.radius;
+                    background: Palette.surface;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    foot-col := VerticalLayout {
+                        padding: 10px;
+                        spacing: 4px;
+                        Text {
+                            text: "📡 " + AstroBridge.dsn-line;
+                            color: Palette.info;
+                            font-family: "monospace";
+                            font-size: 9.5px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "🌋 " + AstroBridge.seismo-line;
+                            color: Palette.text-dim;
+                            font-family: "monospace";
+                            font-size: 9.5px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

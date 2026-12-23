@@ -271,7 +271,7 @@ mod legacy_suite {
             assert_eq!(kind_from_slug(slug), Some(*kind));
             assert_eq!(kind_slug(*kind), *slug);
         }
-        assert_eq!(APP_TABLE.len(), 22);
+        assert_eq!(APP_TABLE.len(), 24);
         // Slugs fit the u32 latch bitmasks and stay unique.
         assert!(APP_TABLE.len() <= 32);
         let mut slugs: Vec<_> = APP_TABLE.iter().map(|(_, s)| *s).collect();
@@ -1902,5 +1902,233 @@ mod u6_fabrica_council_and_apexnet_tests {
         let (chead, cdet) = format_courier_telemetry(&cour);
         assert!(chead.contains("2 queued") && chead.contains("1 stick(s)"));
         assert!(cdet.contains("ready") && cdet.contains("5 delivered"));
+    }
+}
+
+mod u7_hadron_and_astro_ui_tests {
+    use crate::{
+        astro_follow_along_detected, decode_astro_plate_rgba, filter_app_catalog,
+        hadron_follow_along_run_id, hadron_isotope_label, hadron_ring_radius_px, kind_from_ordinal,
+        kind_from_slug, parse_astro_state_snapshot, parse_hadron_poll_snapshot,
+        parse_hadron_run_choices, project_synchrotron_pip, AppKind, HADRON_STAGE_H_PX,
+        HADRON_STAGE_W_PX,
+    };
+
+    #[test]
+    fn u7_ordinals_slugs_and_persona_visibility_match_decisions_q2_q3() {
+        assert_eq!(kind_from_ordinal(22), AppKind::Hadron);
+        assert_eq!(kind_from_ordinal(23), AppKind::Astro);
+        assert_eq!(kind_from_slug("hadron"), Some(AppKind::Hadron));
+        assert_eq!(kind_from_slug("astro"), Some(AppKind::Astro));
+        assert_eq!(kind_from_slug("apex-astro"), Some(AppKind::Astro));
+
+        // Decision Q3: everyone sees ApexAstro (`is_tech = false`), while Decision Q2
+        // keeps Hadron under Deep Tech (`is_tech = true`).
+        let simple = filter_app_catalog("", false);
+        assert!(simple.iter().any(|&(ord, _, _, _)| ord == 23));
+        assert!(!simple.iter().any(|&(ord, _, _, _)| ord == 22));
+        let full = filter_app_catalog("", true);
+        assert!(full.iter().any(|&(ord, _, _, _)| ord == 22));
+    }
+
+    #[test]
+    fn synchrotron_pips_counter_rotate_on_exact_ring_circle_perimeters() {
+        for (ring, expected_r) in [
+            ("linac", 27.0_f32),
+            ("ps", 50.0),
+            ("sps", 73.0),
+            ("lhc", 96.0),
+        ] {
+            assert_eq!(hadron_ring_radius_px(ring), expected_r);
+            let (mx, my) = project_synchrotron_pip(ring, "matter", "P3", 1, 0);
+            let dx_px = (mx - 0.5) * HADRON_STAGE_W_PX;
+            let dy_px = (my - 0.5) * HADRON_STAGE_H_PX;
+            let dist = (dx_px * dx_px + dy_px * dy_px).sqrt();
+            assert!(
+                (dist - expected_r).abs() < 0.5,
+                "ring {ring} pip drifted off circular perimeter: dist={dist} vs r={expected_r}"
+            );
+        }
+
+        // At octant P3 (90° from top P1), Matter (↻ clockwise) sits on the right (+x)
+        // while Antimatter (↺ counter-clockwise) mirrors to the left (-x)!
+        let (mx, _) = project_synchrotron_pip("sps", "matter", "P3", 0, 0);
+        let (ax, _) = project_synchrotron_pip("sps", "antimatter", "P3", 0, 0);
+        assert!(mx > 0.5, "matter ↻ should project clockwise (+x): {mx}");
+        assert!(
+            ax < 0.5,
+            "antimatter ↺ should project counter-clockwise (-x): {ax}"
+        );
+        assert!(((mx - 0.5) + (ax - 0.5)).abs() < 1e-4);
+
+        assert_eq!(hadron_isotope_label(Some("Hydrogen"), 900), "H");
+        assert_eq!(hadron_isotope_label(Some("argon"), 50), "Ar");
+        assert_eq!(hadron_isotope_label(None, 240), "He");
+        assert_eq!(hadron_isotope_label(None, 1250), "Ar");
+    }
+
+    #[test]
+    fn parse_hadron_poll_and_follow_along_extract_s3_d24_and_particles() {
+        let poll = serde_json::json!({
+            "run_id": "f7b018c8-bc8c-43fc-8f02-92842860b407",
+            "task": "harden COBS framing against adversarial fuzzing",
+            "reaction": "pp -> H + He",
+            "coulomb_ignitions": 2,
+            "phase": "circulating",
+            "current_ring": "sps",
+            "target_ring": "lhc",
+            "total_orbits": 3,
+            "total_tokens": 24800,
+            "cloud_tokens": 18000,
+            "local_tokens": 6800,
+            "wavefronts": [["apexos-mesh-proto"], ["apexos-mesh-bridge"]],
+            "active_wavefront_idx": 1,
+            "cross_crate_backtracks": 0,
+            "energy_summary": {
+                "last_collision_passed": true,
+                "collision_passed_tests": 14,
+                "collision_total_tests": 14,
+                "min_composite": 0.92
+            },
+            "s3_homeostat": {
+                "u": 0.18,
+                "ema_failure": 0.09,
+                "permits": 4,
+                "max_permits": 4,
+                "diff_cap": 320,
+                "s3_ema_sparkline": [0.35, 0.20, 0.09]
+            },
+            "cognitive": {
+                "jepa_steps": 12,
+                "jepa_maturity_gamma": 0.64,
+                "peak_surprise_z": 3.4,
+                "l5_it_tokens": 600,
+                "l5_pt_tokens": 1200,
+                "schemas_matched": 3,
+                "schemas_minted": 1,
+                "micro_dreams": 1
+            },
+            "particles": [
+                {
+                    "id": "p-1",
+                    "package_name": "apexos-mesh-bridge",
+                    "module_name": "cobs",
+                    "polarity": "matter",
+                    "ring": "sps",
+                    "octant": "P5",
+                    "element_tier": "carbon",
+                    "coulomb_active": true,
+                    "fissioned": false,
+                    "orbit": 3,
+                    "loc": 420,
+                    "composite": 0.94,
+                    "energy": { "kinetic": 1.0, "focus": 0.92, "luminosity": 0.95, "coherence": 0.89 },
+                    "last_diagnostic": ""
+                },
+                {
+                    "id": "p-fissioned",
+                    "module_name": "old_monolith",
+                    "polarity": "matter",
+                    "fissioned": true,
+                    "loc": 1400
+                }
+            ],
+            "feed": [
+                { "tag": "COLLIDE", "ok": true, "summary": "14/14 blind Antimatter tests passed" }
+            ]
+        });
+
+        let snap = parse_hadron_poll_snapshot(&poll);
+        assert_eq!(snap.phase, "circulating");
+        assert_eq!(snap.current_ring, "sps");
+        assert!(snap.reaction_line.contains("2↯ Coulomb"));
+        assert!(snap.tokens_line.contains("cloud 18000"));
+        assert!(snap.collision_line.contains("14/14"));
+        assert!(snap
+            .wavefront_line
+            .contains("TT10 Wavefront 2/2: apexos-mesh-bridge"));
+        assert!(snap.s3_line.contains("permits 4/4"));
+        assert_eq!(snap.s3_sparkline.len(), 3);
+        assert!(snap.cognitive_line.contains("D24 JEPA"));
+        assert_eq!(
+            snap.particles.len(),
+            1,
+            "fissioned ancestors must be filtered"
+        );
+        assert_eq!(snap.pips.len(), 1);
+        assert_eq!(snap.pips[0].label, "C");
+        assert!(snap.pips[0].coulomb);
+        assert_eq!(snap.feed.len(), 1);
+
+        let choices = parse_hadron_run_choices(&serde_json::json!({
+            "runs": [{ "run_id": "f7b018c8-bc8c-43fc-8f02-92842860b407", "current_ring": "lhc", "status": "extracted" }]
+        }));
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].2, "extracted");
+
+        assert_eq!(
+            hadron_follow_along_run_id("hadron_start", &poll),
+            Some(Some("f7b018c8-bc8c-43fc-8f02-92842860b407".to_string()))
+        );
+        assert_eq!(
+            hadron_follow_along_run_id("read_file", &serde_json::json!({})),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_astro_snapshot_unwraps_aux_response_and_flags_oslo_band_aurora() {
+        let state_doc = serde_json::json!({
+            "ok": true,
+            "hud_online": false,
+            "station": "nur",
+            "plate_name": "ZTF26abc_triplet.png",
+            "plate_title": "ZTF26abc · PSF-diff SNR 14.2",
+            "space_weather": {
+                "status": "ok",
+                "summary": "Substorm onset over Nurmijärvi (60.5°N Oslo-band): |dB/dt|=78.4 nT/min, Bz=-11.2 nT",
+                "data": {
+                    "alert_level": "substorm_alert",
+                    "kiosk_alert_recommended": true,
+                    "latest_mag": { "bz_gsm_nt": -11.2 },
+                    "latest_plasma": { "speed_kms": 612.0 },
+                    "latest_kp": { "kp": 5.67 },
+                    "magnetometer": {
+                        "station": "NUR",
+                        "station_name": "Nurmijärvi (60.5°N Oslo-band)",
+                        "latest_db_dt_nt_min": -78.4,
+                        "max_abs_db_dt_60m_nt_min": 84.1
+                    }
+                }
+            },
+            "dsn": { "summary": "DSS-54 tracking Voyager 1 (X-band -159.2 dBm)" },
+            "seismo": { "summary": "IU.KONO Kongsberg quiet (RMS 18.4 counts)" },
+            "digest": { "summary": "3 high-surprise ZTF optical transients queued" }
+        });
+
+        let parsed = parse_astro_state_snapshot(&state_doc);
+        assert_eq!(parsed.station, "NUR");
+        assert!(parsed.aurora_alert);
+        assert!(parsed.aurora_banner.contains("NORDIC AURORA"));
+        assert_eq!(parsed.mag_dbdt_label, "78.4 nT/min");
+        assert_eq!(parsed.kp_label, "Kp 5.7");
+        assert_eq!(parsed.bz_label, "-11.2 nT");
+        assert_eq!(parsed.wind_label, "612 km/s");
+        assert!(parsed.weather_summary.contains("Nurmijärvi"));
+        assert!(parsed.dsn_line.contains("Voyager 1"));
+        assert!(parsed.seismo_line.contains("Kongsberg"));
+        assert!(parsed.digest_line.contains("ZTF"));
+
+        // Verify off-thread PNG -> SharedPixelBuffer<Rgba8Pixel> decoder (`D9`)
+        let mut png_bytes = Vec::new();
+        {
+            let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([245, 158, 11, 255]));
+            let mut cur = std::io::Cursor::new(&mut png_bytes);
+            img.write_to(&mut cur, image::ImageFormat::Png).unwrap();
+        }
+        let buf = decode_astro_plate_rgba(&png_bytes).expect("decoded 4x3 sky plate");
+        assert_eq!((buf.width(), buf.height()), (4, 3));
+        assert!(astro_follow_along_detected("astro_space_weather"));
+        assert!(!astro_follow_along_detected("hadron_poll"));
     }
 }

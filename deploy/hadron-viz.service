@@ -1,0 +1,26 @@
+[Unit]
+Description=Hadron-RS 3D WebGPU/WebGL2 Synchrotron Collider Observatory (:7520)
+Documentation=file:///usr/local/share/doc/apexos/gotchas.md
+After=network-online.target agentd.service
+Wants=agentd.service
+
+[Service]
+Type=simple
+User=agentd
+Group=agentd
+WorkingDirectory=/var/lib/agentd/workspace
+Environment=HADRON_DATA_DIR=/var/lib/agentd/hadron
+Environment=RUST_LOG=warn
+ExecStart=/usr/local/bin/hadron viz --bind 127.0.0.1:7520
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadOnlyPaths=/var/lib/agentd/hadron /var/lib/agentd/workspace
+InaccessiblePaths=-/etc/agentd/env -/etc/agentd/ui.env -/etc/agentd/apexnet.psk -/etc/hadron -/etc/imaginarium -/etc/sonus -/etc/aditus -/var/lib/aditus/secrets
+
+[Install]
+WantedBy=multi-user.target
