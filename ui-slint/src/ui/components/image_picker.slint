@@ -16,7 +16,7 @@ export component ImagePicker inherits Rectangle {
     background: Palette.surface;
     border-width: 1px;
     border-color: Palette.border-hi;
-    drop-shadow-blur: 40px;
+    drop-shadow-blur: Palette.effects-high ? 40px : 0px;
     drop-shadow-color: #000000aa;
     drop-shadow-offset-y: 8px;
 

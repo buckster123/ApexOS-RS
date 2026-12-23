@@ -273,7 +273,7 @@ export component SessionView {
             border-radius: Palette.radius-lg;
             border-width: 1px;
             border-color: Palette.border-hi;
-            drop-shadow-blur: 32px;
+            drop-shadow-blur: Palette.effects-high ? 32px : 0px;
             drop-shadow-color: #000000aa;
 
             dlg := VerticalLayout {

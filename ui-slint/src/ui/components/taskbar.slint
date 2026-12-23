@@ -144,7 +144,7 @@ export component Taskbar inherits Rectangle {
     border-radius: root.win98 ? 0px : Palette.radius-lg;
     border-width: root.win98 ? 0px : 1px;
     border-color: Palette.border-hi;
-    drop-shadow-blur: root.win98 ? 0px : 24px;
+    drop-shadow-blur: Palette.effects-high && !root.win98 ? 24px : 0px;
     drop-shadow-color: #00000066;
     drop-shadow-offset-y: root.win98 ? 0px : 6px;
 

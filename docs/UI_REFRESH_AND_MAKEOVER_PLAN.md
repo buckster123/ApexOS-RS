@@ -176,10 +176,10 @@ Each slice lands on its own fresh branch off `origin/main`, passes the full `GEM
 
 ---
 
-## 5. Open Architecture & UX Decisions to Confirm Before `U0`
+## 5. Locked Architecture & UX Decisions (`Confirmed 2026-12-23`)
 
-1. **Flagship Visual Aesthetic (`U1`):** Should we promote **Cyber-Aurum** (deep obsidian glass + alchemical gold + crisp phosphor cyan/green semantic telemetry, zero FBO blur on Pi KMS) as the unified default `Apex` theme while keeping `Win-98`, `Ubuntu Dad`, `macOS`, and `Simple (Mom)` as 1-tap personas?
-2. **`Hadron-RS` Provisioning Default (`U7`):** Keep `--hadron` (`APEXOS_HADRON=1`) **opt-in** in `install.sh` (like `--imaginarium` and `--astro`, auto- omitted or `--no-default-features` on 512 MB `Nano` boards, full `hadron-mcp` + `hadron viz :7520` on `Micro+` workstations/Pi 5)?
-3. **Native `AstroView` (`U7`):** Thumbs-up on including the lightweight ~220-LOC native `astro_view.slint` deck (Nordic Aurora `ABK`/`SOD` magnetometer + solar wind + sky-plate triplet viewer + DSN/Kongsberg seismology, working on both desktop and KMS kiosks without needing `eframe` `astro-hud`)?
-4. **Terminal Scope (`U5`):** Do you want **Tier-1 practical PTY polish** first (fix `env_clear` + fd leak + window-close teardown + `\r` progress bars + `Ctrl+C`/`Ctrl+D`/history/copy buttons) or go straight to an embedded **`vt100` (`Apache-2.0`) full ANSI cell grid** so TUI apps (`htop`, `hadron top`) render inside `ui-slint`?
-5. **Execution Order (`U0` $\rightarrow$ `U8`):** Happy starting straight at **`U0` (`ui-slint/src/main.rs` 13.3k-LOC modularization + `!Send` `UiThread` guard + Pi V3D texture-leak fix)** so every feature slice (`U1`–`U8`) lands cleanly into small modules?
+1. **Flagship Visual Aesthetic (`U1` — LOCKED: Cyber-Aurum Default):** Promote **Cyber-Aurum** (deep obsidian glass + alchemical gold + crisp phosphor cyan/green semantic telemetry, zero FBO blur on Pi KMS) as the unified default `Apex` theme, while preserving `Win-98`, `Ubuntu Dad`, `macOS`, and `Simple (Mom)` as 1-tap welcoming personas.
+2. **`Hadron-RS` Provisioning Default (`U7` — LOCKED: Opt-In `--hadron`):** Keep `--hadron` (`APEXOS_HADRON=1`) **opt-in** in `install.sh` (matching `--imaginarium` and `--astro`, `--no-default-features` on 512 MB `Nano`, full `hadron-mcp` + `hadron viz :7520` on `Micro+`).
+3. **Native `AstroView` (`U7` — LOCKED: Yes):** Build the lightweight ~220-LOC KMS-safe native `astro_view.slint` deck (`AppKind::Astro`, Nordic Aurora `ABK`/`SOD` magnetometers + solar wind + FITS/ZTF sky-plate viewer + NASA DSN & Kongsberg seismology).
+4. **Terminal Scope (`U5` — LOCKED: Full ANSI/VT Grid):** Go all the way to an embedded pure-Rust `Apache-2.0`/`MIT` VT/ANSI cell grid + raw keystroke `FocusScope` + `TIOCSWINSZ` resize + `env_clear` + fd hygiene so real TUI apps (`htop`, `hadron top`) render natively inside `ui-slint`.
+5. **Execution Order (`U0` $\rightarrow$ `U8` — LOCKED: Start at `U0`):** Execute `U0` (`ui-slint/src/main.rs` 13.3k-LOC modularization + `!Send` `UiThread` guard + Pi V3D texture-leak & KMS FBO fixes) first so `U1`–`U8` land cleanly into small domain modules.

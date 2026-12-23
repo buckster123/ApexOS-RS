@@ -120,7 +120,7 @@ export component IdentityWizard inherits Rectangle {
         border-radius: Palette.radius-lg;
         border-width: 1px;
         border-color: Palette.border-hi;
-        drop-shadow-blur: 60px;
+        drop-shadow-blur: Palette.effects-high ? 60px : 0px;
         drop-shadow-color: #000000cc;
 
         VerticalLayout {

@@ -77,7 +77,7 @@ export component StartMenu inherits Rectangle {
     border-radius: Palette.radius-lg;
     border-width: 1px;
     border-color: Palette.border-hi;
-    drop-shadow-blur: 32px;
+    drop-shadow-blur: Palette.effects-high ? 32px : 0px;
     drop-shadow-color: #000000aa;
     drop-shadow-offset-y: 8px;
 
@@ -195,7 +195,7 @@ export component Win98StartMenu inherits Rectangle {
     // 11 core rows + (optional separator + 11 tech rows), all 26px; + pads (`L-11`).
     height: (Personas.show-tech-apps ? 11 * 26px + 9px + 11 * 26px : 11 * 26px) + 8px;
     background: Win98.face;
-    drop-shadow-blur: 6px;
+    drop-shadow-blur: Palette.effects-high ? 6px : 0px;
     drop-shadow-color: #00000088;
     drop-shadow-offset-y: 3px;
 

@@ -363,7 +363,7 @@ export component AppWindowFrame inherits Rectangle {
     border-width: root.win98 ? 0px : 1px;
     border-color: root.focused ? Palette.border-hi : Palette.border;
     clip: true;
-    drop-shadow-blur: root.win98 ? 8px : (root.focused ? 36px : 18px);
+    drop-shadow-blur: Palette.effects-high ? (root.win98 ? 8px : (root.focused ? 36px : 18px)) : 0px;
     drop-shadow-color: root.win98 ? #00000066 : (root.focused ? #000000aa : #00000066);
     drop-shadow-offset-y: root.win98 ? 3px : 8px;
 
