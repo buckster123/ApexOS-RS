@@ -37,7 +37,7 @@ export component MessageBubble {
                 : (Palette.scanlines && root.streaming
                     ? rgba(0, 212, 255, root.glow-alpha * 0.7 + 0.15)
                     : Palette.border);
-            drop-shadow-blur:   Palette.scanlines && root.streaming ? 8px : 0px;
+            drop-shadow-blur:   Palette.effects-high && Palette.scanlines && root.streaming ? 8px : 0px;
             drop-shadow-color:  rgba(0, 212, 255, root.glow-alpha * 0.5);
             drop-shadow-offset-y: 0px;
 

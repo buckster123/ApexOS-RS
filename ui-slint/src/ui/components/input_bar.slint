@@ -29,7 +29,7 @@ export component InputBar {
         border-color: Palette.scanlines
             ? rgba(0, 212, 255, root.glow-alpha * 0.4 + 0.1)
             : Palette.border-hi;
-        drop-shadow-blur:  Palette.scanlines ? 6px : 0px;
+        drop-shadow-blur:  Palette.effects-high && Palette.scanlines ? 6px : 0px;
         drop-shadow-color: rgba(0, 212, 255, root.glow-alpha * 0.3);
         drop-shadow-offset-y: 0px;
 

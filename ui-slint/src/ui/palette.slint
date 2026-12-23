@@ -19,6 +19,9 @@ export enum Theme { ApexOS, Aurum, MacOS, Gnome, Windows, Jarvis }
 export global Palette {
     // ── Active theme ──────────────────────────────────────────────────
     in-out property <Theme> theme: Theme.ApexOS;
+    // Tier-gated FBO shadow effects (`UB-06` / `APEXOS_UI_EFFECTS`): disabled automatically
+    // on `linuxkms` / software renderers to protect Raspberry Pi V3D CMA memory & 60fps.
+    in-out property <bool> effects-high: true;
 
     // ── Background layers ─────────────────────────────────────────────
     // bg: deepest background (window fill)
