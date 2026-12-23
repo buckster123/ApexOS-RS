@@ -257,18 +257,22 @@ udev note: `ID_FS_LABEL` (only `APEX-*` sticks are claimed), `UDISKS_IGNORE`, an
 
 | Var | Default | Purpose |
 |-----|---------|---------|
-| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` (384-dim, ~33 MB) | fastembed text model. **Explicit empty string is the documented Nano mode**: no embedder loads (~23 MB RSS, FTS5-only search) — unset gets the default, `""` survives. Also the tier signal that flips CLIP visual embedding off by default |
+| `CEREBRO_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` (384-dim, ~33 MB Q8_0) | pure-Rust `cerebro-infer` text model. **Explicit empty string is the documented Nano mode**: no embedder loads (~23 MB RSS, FTS5 + directed topology) — unset gets the default, `""` survives. Also the tier signal that flips CLIP/VL-JEPA visual embedding off by default |
+| `CEREBRO_MODEL_DIR` | `/var/lib/agentd/cerebro/models` | pure-Rust `cerebro-infer` `.q8.safetensors` / tokenizer cache root (falls back to `FASTEMBED_CACHE_DIR`, then `~/.cache/cerebro-models`; checks `$HF_HOME` offline snapshots first) |
 | `CEREBRO_DATA_DIR` | `$HOME/.cerebro-cortex` (unit: `/var/lib/agentd/cerebro`) | data root — derives `cerebro.db` and `exports/` |
 | `CEREBRO_API_ADDR` | `127.0.0.1:8765` | cerebro-api listen address. Safety interlock: a non-loopback addr with empty `AGENTD_TOKEN` refuses to start. LAN form: `0.0.0.0:8765` |
-| `CEREBRO_VISION_BACKEND` | auto | `describe_image` VLM transport — `ollama`/`lan`/`local` · `anthropic`/`api` · `off`/`none`. Auto = Ollama first, Anthropic if keyed, else honest error. Unrecognized values fall to auto, not error |
+| `CEREBRO_INFER_PRECISION` / `CEREBRO_INFER_SIMD` / `CEREBRO_INFER_DEVICE` | `q8_0` / auto / auto | `cerebro-infer` runtime knobs: `q8_0` vs `f32` weights, SIMD ISA override, and `cpu` vs `vulkan` (when built with `--cerebro-vulkan` / `--features vulkan`) |
+| `CEREBRO_VL_JEPA_PATH` | auto (`$CEREBRO_MODEL_DIR/vl-jepa/...`) | optional explicit path to a `vl_jepa_bge384_*.safetensors` 384d visual-language predictor checkpoint |
+| `CEREBRO_JEPA_*` / `CEREBRO_L5_*` / `CEREBRO_TOPO_*` | enabled (`true`) | Micro-JEPA (`MIN_STEPS`, `RECALL_SEEDS`, `SURPRISE_GAIN`, `OFFLINE_REM`), Layer-5 (`APICAL_GAIN`, `BASAL_FLOOR`, `NASCENT_TTL_DAYS`, `SPINE_LTP_DELTA`, `BTSP_*`), and Directed Simplicial/Cavity Topology (`GAIN`, `MAX_CAVITY_SCHEMAS`, `MAX_1SIMPLEX_*`) tuning knobs |
+| `CEREBRO_VISION_BACKEND` | auto | `describe_image` VLM transport — `ollama`/`lan`/`local` · `gemini` · `openai`/`apexrouter` · `anthropic` · `off`/`none`. Auto = reachable Ollama → Gemini → OpenAI/ApexRouter → Anthropic → honest error |
 | `CEREBRO_VISION_URL` | `http://localhost:11434` | Ollama base for vision — Pi-local and LAN are the same transport, so repointing hot-swaps the cluster's vision backend |
 | `CEREBRO_VISION_MODEL` | `moondream` (~1.6B) | Ollama vision model name |
-| `CEREBRO_VISION_EMBED` | follow embed tier | CLIP visual embedding: unset/`auto` follows `CEREBRO_EMBED_MODEL` (on for Micro+, off for Nano); `off`/`0`/`false`/`""` force off; **any other value force-enables**. The ~350 MB model lazy-loads on first use |
+| `CEREBRO_VISION_EMBED` | follow embed tier | CLIP / 384d VL-JEPA visual embedding (`ClipVitB32Encoder`): unset/`auto` follows `CEREBRO_EMBED_MODEL` (on for Micro+, off for Nano); `off`/`0`/`false`/`""` force off; **any other value force-enables** |
 | `CEREBRO_RETAIN_VERSIONS` | `10` | version snapshots kept per edited memory (`0` = keep forever) |
 | `CEREBRO_RETAIN_DREAM_REPORTS` | `90` | dream reports kept (~3 months) (`0` = forever) |
 | `CEREBRO_RETAIN_AUDIT_ROWS` | `20000` | audit-log rows kept (`0` = forever); the dream's retention sweep audits what it pruned |
 | `CEREBRO_AGENT` | unset | cerebro-cli only: default `--agent` scope for subcommands |
-| `FASTEMBED_CACHE_DIR` | `/var/lib/agentd/cerebro/models` | on-disk ONNX model cache (Occipital gets its own under `occipital/models`) |
+| `FASTEMBED_CACHE_DIR` | `/var/lib/agentd/cerebro/models` | legacy model-cache alias (kept for backwards compatibility with `CEREBRO_MODEL_DIR` and `Occipital-RS`) |
 
 ## Sibling nodes & plugins
 
