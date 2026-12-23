@@ -56,12 +56,14 @@ component LinkTile inherits Rectangle {
             height: 30px;
             border-radius: Palette.radius;
             background: open-ta.has-hover ? Palette.primary : Palette.primary-dim;
+            border-width: 1px;
+            border-color: Palette.primary;
             animate background { duration: 150ms; }
             y: (parent.height - self.height) / 2;
             open-ta := TouchArea { clicked => { root.open(root.url); } }
             Text {
                 text: "OPEN";
-                color: Palette.bg;
+                color: open-ta.has-hover ? Palette.on-primary : Palette.primary;
                 font-size: 10px;
                 font-weight: 700;
                 letter-spacing: 1px;
@@ -162,13 +164,15 @@ export component WebView {
                     height: 32px;
                     border-radius: Palette.radius;
                     background: go-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                    border-width: 1px;
+                    border-color: Palette.primary;
                     animate background { duration: 150ms; }
                     go-ta := TouchArea {
                         clicked => { if (root.custom-url != "") { root.open(root.custom-url); } }
                     }
                     Text {
                         text: "GO";
-                        color: Palette.bg;
+                        color: go-ta.has-hover ? Palette.on-primary : Palette.primary;
                         font-size: 11px;
                         font-weight: 700;
                         letter-spacing: 1px;

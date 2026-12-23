@@ -111,6 +111,8 @@ export component NotesView {
                             height: 26px;
                             border-radius: Palette.radius;
                             background: add-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                            border-width: 1px;
+                            border-color: Palette.primary;
                             animate background { duration: 150ms; }
                             add-ta := TouchArea {
                                 clicked => {
@@ -119,7 +121,7 @@ export component NotesView {
                             }
                             Text {
                                 text: "+";
-                                color: Palette.bg;
+                                color: add-ta.has-hover ? Palette.on-primary : Palette.primary;
                                 font-size: 16px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
@@ -214,6 +216,8 @@ export component NotesView {
                             background: root.current-name == ""
                                 ? Palette.surface-hi
                                 : (save-ta.has-hover ? Palette.primary : Palette.primary-dim);
+                            border-width: 1px;
+                            border-color: root.current-name == "" ? Palette.border : Palette.primary;
                             animate background { duration: 150ms; }
                             y: (parent.height - self.height) / 2;
                             save-ta := TouchArea {
@@ -223,7 +227,9 @@ export component NotesView {
                             }
                             Text {
                                 text: "SAVE";
-                                color: root.current-name == "" ? Palette.text-dim : Palette.bg;
+                                color: root.current-name == ""
+                                    ? Palette.text-dim
+                                    : (save-ta.has-hover ? Palette.on-primary : Palette.primary);
                                 font-size: 10px;
                                 font-weight: 700;
                                 letter-spacing: 1px;

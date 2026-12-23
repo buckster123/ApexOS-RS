@@ -1,18 +1,11 @@
-// AppWindowFrame (glowup G2) — a draggable / resizable / focusable window
-// frame that hosts any app by `kind`. Chrome = caption bar (title + minimise /
-// maximise / close) over a clipped content area.
-//
-// Geometry model: Rust owns base x/y/w/h (the WindowDesc row); the frame keeps
-// LOCAL drag/resize deltas for smooth pointer tracking and commits them to Rust
-// on release. Focus (raise-to-front) also fires on release — deliberately, not
-// on press: raising reorders the Rust model, and a `for` repeater keys by index,
-// so reordering mid-drag would reassign this instance to another window's data.
-// Releasing first means no pointer capture is active when the reorder happens.
+// AppWindowFrame (`G2` + `U1` click-anywhere focus `UB-09`, screen-clamped drag,
+// double-click maximize, half-screen snap zones, 8-way edge/corner resize, &
+// `chromeless: true` full-screen host for `ShellMode::Focus` across all 22+ apps).
 
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
 import { Win98, BevelEdges, Win98Button } from "win98.slint";
-import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, AppKind, CouncilAgent, ChromeKind, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ExplorerEntry, UsbCandidate, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, ImageItem, BoardCard, MandalaRow, WmState } from "../types.slint";
+import { MessageItem, SysStats, SessionItem, ModelItem, EndpointItem, Usage, AppKind, CouncilAgent, ChromeKind, EventLogItem, MeshNode, InboxThread, AudioFileItem, SonusFileItem, NoteItem, SketchStroke, ExplorerEntry, UsbCandidate, ReaderBlock, ReaderLink, ImagineJobItem, CutSegItem, ImageItem, BoardCard, MandalaRow, WmState, ShellBridge } from "../types.slint";
 import { ChatView } from "chat_view.slint";
 import { InputBar } from "input_bar.slint";
 import { Dashboard } from "dashboard.slint";
@@ -42,30 +35,28 @@ component CaptionButton inherits Rectangle {
     in property <color> hover-bg: Palette.surface-hi;
     in property <color> glyph-color: Palette.text-dim;
     callback clicked;
-    width: 26px;
-    height: 22px;
+    width: Palette.touch-mode ? 34px : 26px;
+    height: Palette.touch-mode ? 28px : 22px;
     border-radius: Palette.radius-sm;
     background: touch.has-hover ? root.hover-bg : transparent;
     animate background { duration: 120ms; }
     touch := TouchArea { clicked => { root.clicked(); } }
     Text {
         text: root.glyph;
-        color: root.glyph-color;
+        color: touch.has-hover ? Palette.text-bright : root.glyph-color;
         font-size: 13px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
 
-// macOS traffic-light dot (close / minimise / maximise). Coloured circle that
-// reveals its glyph on hover of the cluster.
 component MacDot inherits Rectangle {
     in property <color> dot;
     in property <string> glyph;
     callback clicked;
-    width: 12px;
-    height: 12px;
-    border-radius: 6px;
+    width: Palette.touch-mode ? 18px : 13px;
+    height: Palette.touch-mode ? 18px : 13px;
+    border-radius: self.width / 2;
     background: root.dot;
     dot-ta := TouchArea { clicked => { root.clicked(); } }
     Text {
@@ -77,19 +68,76 @@ component MacDot inherits Rectangle {
     }
 }
 
+// Reusable 8-way edge/corner resize handle (`dir-x` / `dir-y` in {-1, 0, 1}).
+component ResizeEdge inherits TouchArea {
+    in property <int> dir-x: 0;
+    in property <int> dir-y: 0;
+    in property <int> win-id: 0;
+    in property <length> base-x;
+    in property <length> base-y;
+    in property <length> base-w;
+    in property <length> base-h;
+    in property <length> min-w: 220px;
+    in property <length> min-h: 140px;
+
+    in-out property <length> dx;
+    in-out property <length> dy;
+    in-out property <length> dw;
+    in-out property <length> dh;
+
+    callback finished();
+
+    property <length> p-ax;
+    property <length> p-ay;
+
+    pointer-event(ev) => {
+        if (ev.kind == PointerEventKind.down) {
+            WmState.dragging-id = root.win-id;
+            root.p-ax = self.absolute-position.x + self.mouse-x;
+            root.p-ay = self.absolute-position.y + self.mouse-y;
+        }
+        if (ev.kind == PointerEventKind.up) {
+            WmState.dragging-id = 0;
+            root.finished();
+        }
+    }
+    moved => {
+        if (root.dir-x == 1) {
+            root.dw = max(root.min-w - root.base-w,
+                          (self.absolute-position.x + self.mouse-x - root.p-ax));
+        } else if (root.dir-x == -1) {
+            // Left-edge drag: clamp so width >= min-w and x >= 0.
+            root.dx = clamp(self.absolute-position.x + self.mouse-x - root.p-ax,
+                            -root.base-x,
+                            root.base-w - root.min-w);
+            root.dw = -root.dx;
+        }
+        if (root.dir-y == 1) {
+            root.dh = max(root.min-h - root.base-h,
+                          (self.absolute-position.y + self.mouse-y - root.p-ay));
+        } else if (root.dir-y == -1) {
+            root.dy = clamp(self.absolute-position.y + self.mouse-y - root.p-ay,
+                            -root.base-y,
+                            root.base-h - root.min-h);
+            root.dh = -root.dy;
+        }
+    }
+}
+
 export component AppWindowFrame inherits Rectangle {
     // ── Window identity / geometry (from the Rust WindowDesc) ────────────
-    in property <int>     win-id;
+    in property <bool>    chromeless: false;  // true in `ShellMode::Focus`
+    in property <int>     win-id: 0;
     in property <AppKind> kind;
-    in property <string>  title;
-    in property <length>  base-x;
-    in property <length>  base-y;
-    in property <length>  base-w;
-    in property <length>  base-h;
-    in property <bool>    maximized;
-    in property <bool>    focused;
-    in property <length>  area-w;      // desktop area, for maximise + clamping
-    in property <length>  area-h;
+    in property <string>  title: "";
+    in property <length>  base-x: 0px;
+    in property <length>  base-y: 0px;
+    in property <length>  base-w: 640px;
+    in property <length>  base-h: 480px;
+    in property <bool>    maximized: false;
+    in property <bool>    focused: true;
+    in property <length>  area-w: 1280px;
+    in property <length>  area-h: 720px;
 
     // ── App data (pass-through; only the active kind reads its slice) ────
     in property <[MessageItem]>  messages;
@@ -132,14 +180,12 @@ export component AppWindowFrame inherits Rectangle {
     in property <string>         council-status;
     in property <string>         council-synthesis;
     in property <int>            council-scroll-tick;
-    // Work Board (🗂) — live columns from the WS event stream.
     in property <[BoardCard]> board-goals;
     in property <[BoardCard]> board-workers;
     in property <[BoardCard]> board-active;
     in property <[BoardCard]> board-blocked;
     in property <[BoardCard]> board-subagents;
     in property <[BoardCard]> board-recent;
-    // Tier-A parity apps (Event Log / Mesh / Inference).
     in property <[EventLogItem]> event-log;
     in property <[MeshNode]>     mesh-nodes;
     in property <[InboxThread]>  mesh-threads;
@@ -175,7 +221,6 @@ export component AppWindowFrame inherits Rectangle {
     in-out property <string>     web-custom-url;
     in property <string>         calc-display;
     in property <string>         staged-image-name;
-    // Occipital (📖) follow-along reader
     in property <string>         occipital-mode;
     in property <string>         occipital-title;
     in property <string>         occipital-url;
@@ -186,11 +231,9 @@ export component AppWindowFrame inherits Rectangle {
     in property <[ReaderLink]>   occipital-links;
     in property <[ReaderLink]>   occipital-trail;
     in-out property <string>     occipital-url-input;
-    // Mandala (☸) — the Fabrica tree window
     in property <[MandalaRow]>   mandala-rows;
     in property <string>         mandala-meta;
     in property <int>            mandala-scroll-tick;
-    // Explorer (📁 Files)
     in property <[ExplorerEntry]> explorer-entries;
     in property <string>         explorer-current-path;
     in property <string>         explorer-selected-path;
@@ -203,7 +246,6 @@ export component AppWindowFrame inherits Rectangle {
     in property <[UsbCandidate]> explorer-drive-candidates;
     in property <bool>           explorer-drive-busy;
     in property <string>         explorer-drive-result;
-    // Imagine (🖼) Imaginarium studio
     in property <string>           imagine-status;
     in property <string>           imagine-node-url;
     in property <bool>             imagine-busy;
@@ -235,19 +277,18 @@ export component AppWindowFrame inherits Rectangle {
     callback send-message(string);
     callback attach-image();
     callback clear-attachment();
-    // Explorer
     callback refresh-explorer();
-    callback explorer-navigate(string);            // dir rel path
+    callback explorer-navigate(string);
     callback explorer-up();
-    callback explorer-select(string, string, string); // path, abs, ext
+    callback explorer-select(string, string, string);
     callback explorer-attach();
-    callback explorer-eject(string);               // safe-eject an exo-workspace stick
-    callback explorer-mkdir(string);               // create folder (name) in current dir
-    callback explorer-rename(string, string);      // path, new-name
-    callback explorer-delete(string);              // path
-    callback explorer-paste(string, string);       // src-path, mode → into current dir
-    callback explorer-drive-scan(string);          // mode → list adoptable USB sticks
-    callback explorer-drive-prep(string, string, string); // dev, name, mode → adopt
+    callback explorer-eject(string);
+    callback explorer-mkdir(string);
+    callback explorer-rename(string, string);
+    callback explorer-delete(string);
+    callback explorer-paste(string, string);
+    callback explorer-drive-scan(string);
+    callback explorer-drive-prep(string, string, string);
     callback toggle-recording();
     callback stop-turn();
     callback restore-session(string);
@@ -275,44 +316,41 @@ export component AppWindowFrame inherits Rectangle {
     callback filter-models(string);
     callback refresh-settings();
     callback terminal-send(string);
-    // Tier-A parity apps.
     callback refresh-events(string, int);
     callback refresh-mesh();
-    callback add-peer(string, string, string);   // node_id, ws_url, token
-    callback remove-peer(string);        // node_id
+    callback add-peer(string, string, string);
+    callback remove-peer(string);
     callback start-pairing();
-    callback redeem-pairing(string, string);     // peer ws_url, code
-    callback open-mesh-thread(string);           // peer thread SessionId → restore
+    callback redeem-pairing(string, string);
+    callback open-mesh-thread(string);
     callback refresh-inference();
     callback refresh-audio();
-    callback select-audio(string, string);   // path, name
-    callback process-audio(string, string);  // path, op
+    callback select-audio(string, string);
+    callback process-audio(string, string);
     callback refresh-sonus();
-    callback play-sonus(string);              // name
+    callback play-sonus(string);
     callback stop-sonus();
     callback refresh-notes();
-    callback open-note(string);               // name
-    callback save-note(string, string);       // name, text
-    callback create-note(string);             // new note name
+    callback open-note(string);
+    callback save-note(string, string);
+    callback create-note(string);
     callback sketch-down(float, float);
     callback sketch-move(float, float);
     callback sketch-up();
     callback sketch-clear();
-    callback sketch-send(float, float);       // canvas px w, h
-    callback sketch-report-canvas(float, float); // canvas px w, h → Rust
+    callback sketch-send(float, float);
+    callback sketch-report-canvas(float, float);
     callback sketch-set-color(int);
     callback sketch-set-width(int);
     callback sketch-set-tool(int);
     callback open-url(string);
     callback calc-key(string);
-    callback occipital-steer(string);   // a clicked link / URL-bar "go here" nudge
-    // Imagine
-    callback imagine-generate(string, string, string, int);  // prompt, model|"auto", aspect, n
-    // prompt, model|"auto", duration s, res|"default", aspect|"default", source id|"", source kind|""
+    callback occipital-steer(string);
+    callback imagine-generate(string, string, string, int);
     callback imagine-generate-video(string, string, int, string, string, string, string);
-    callback imagine-pick-job(string);                       // job id → preview
+    callback imagine-pick-job(string);
     callback refresh-imagine();
-    callback imagine-video-play(int, int);                   // stage px w, h
+    callback imagine-video-play(int, int);
     callback imagine-video-stop();
     callback imagine-prompt-files-refresh();
     callback imagine-prompt-load(string);
@@ -326,16 +364,15 @@ export component AppWindowFrame inherits Rectangle {
     callback imagine-cut-score(string);
     callback imagine-cut-score-compose();
     callback imagine-edit-add(string);
-    callback imagine-edit-remove(string);                    // workspace-relative path
-    // set-model is shared with Settings (declared above).
+    callback imagine-edit-remove(string);
 
     // ── Window-management callbacks ─────────────────────────────────────
     callback req-focus();
     callback req-close();
     callback req-minimize();
     callback req-maximize();
-    callback commit-move(length, length);     // new x, y
-    callback commit-resize(length, length);   // new w, h
+    callback commit-move(length, length);
+    callback commit-resize(length, length);
 
     // ── Local drag / resize deltas ──────────────────────────────────────
     property <length> dx: 0;
@@ -346,33 +383,49 @@ export component AppWindowFrame inherits Rectangle {
     property <length> press-ay;
     property <length> orig-a;
     property <length> orig-b;
+    property <string> snap-zone: "";
 
     property <length> min-w: 220px;
     property <length> min-h: 140px;
+    property <bool>   win98: Personas.chrome == ChromeKind.win;
+    property <length> caption-h: root.chromeless ? 0px : (root.win98 ? 24px : (Palette.touch-mode ? 36px : 30px));
+    property <length> edge-t: Palette.touch-mode ? 10px : 6px;
+    property <length> corner-t: Palette.touch-mode ? 22px : 14px;
 
-    // Win-98 chrome: grey beveled frame instead of the rounded dark card.
-    property <bool> win98: Personas.chrome == ChromeKind.win;
+    x:      (root.chromeless || root.maximized) ? 0px         : root.base-x + root.dx;
+    y:      (root.chromeless || root.maximized) ? 0px         : root.base-y + root.dy;
+    width:  (root.chromeless || root.maximized) ? root.area-w : root.base-w + root.dw;
+    height: (root.chromeless || root.maximized) ? root.area-h : root.base-h + root.dh;
 
-    x:      root.maximized ? 0px       : root.base-x + root.dx;
-    y:      root.maximized ? 0px       : root.base-y + root.dy;
-    width:  root.maximized ? root.area-w : root.base-w + root.dw;
-    height: root.maximized ? root.area-h : root.base-h + root.dh;
-
-    background: root.win98 ? Win98.face : Palette.bg;
-    border-radius: root.win98 ? 0px : (root.maximized ? 0px : Palette.radius-lg);
-    border-width: root.win98 ? 0px : 1px;
+    background: (!root.chromeless && root.win98) ? Win98.face : Palette.bg;
+    border-radius: (root.chromeless || root.win98 || root.maximized) ? 0px : Palette.radius-lg;
+    border-width: (root.chromeless || root.win98) ? 0px : 1px;
     border-color: root.focused ? Palette.border-hi : Palette.border;
     clip: true;
-    drop-shadow-blur: Palette.effects-high ? (root.win98 ? 8px : (root.focused ? 36px : 18px)) : 0px;
-    drop-shadow-color: root.win98 ? #00000066 : (root.focused ? #000000aa : #00000066);
-    drop-shadow-offset-y: root.win98 ? 3px : 8px;
+    drop-shadow-blur: (!root.chromeless && Palette.effects-high) ? (root.win98 ? 8px : (root.focused ? 36px : 18px)) : 0px;
+    drop-shadow-color: root.win98 ? #00000066 : (root.focused ? Palette.shadow : #00000066);
+    drop-shadow-offset-y: root.chromeless ? 0px : (root.win98 ? 3px : 8px);
+
+    function finish-resize() {
+        ShellBridge.commit-rect(
+            root.win-id,
+            root.base-x + root.dx,
+            root.base-y + root.dy,
+            root.base-w + root.dw,
+            root.base-h + root.dh);
+        root.dx = 0;
+        root.dy = 0;
+        root.dw = 0;
+        root.dh = 0;
+        root.req-focus();
+    }
 
     VerticalLayout {
-        padding: root.win98 ? 3px : 0px;
+        padding: (!root.chromeless && root.win98) ? 3px : 0px;
 
-        // ── Caption bar (drag handle) ───────────────────────────────────
-        Rectangle {
-            height: root.win98 ? 22px : 30px;
+        // ── Caption bar (drag handle + snap + double-click maximize) ────
+        if !root.chromeless: Rectangle {
+            height: root.caption-h;
             background: root.win98
                 ? (root.focused
                     ? @linear-gradient(90deg, Win98.title-1 0%, Win98.title-2 100%)
@@ -380,22 +433,18 @@ export component AppWindowFrame inherits Rectangle {
                 : (root.focused ? Palette.surface-hi : Palette.surface);
             animate background { duration: 150ms; }
 
-            // Modern chrome under-line; the Win-98 navy bar runs edge-to-edge.
             if !root.win98: Rectangle {
                 y: parent.height - 1px;
                 height: 1px;
-                background: Palette.border;
+                background: root.focused ? Palette.border-hi : Palette.border;
             }
 
             caption-ta := TouchArea {
                 mouse-cursor: move;
                 pointer-event(ev) => {
                     if (ev.kind == PointerEventKind.down) {
-                        // Adaptive-UI drag guard: while the hand is on this
-                        // window, agent verbs leave it alone.
                         WmState.dragging-id = root.win-id;
-                    }
-                    if (ev.kind == PointerEventKind.down && !root.maximized) {
+                        root.snap-zone = "";
                         root.orig-a = root.dx;
                         root.orig-b = root.dy;
                         root.press-ax = self.absolute-position.x + self.mouse-x;
@@ -403,51 +452,96 @@ export component AppWindowFrame inherits Rectangle {
                     }
                     if (ev.kind == PointerEventKind.up) {
                         WmState.dragging-id = 0;
-                        if (!root.maximized) {
+                        if (abs((self.absolute-position.x + self.mouse-x - root.press-ax) / 1px) < 6
+                            && abs((self.absolute-position.y + self.mouse-y - root.press-ay) / 1px) < 6) {
+                            root.dx = 0;
+                            root.dy = 0;
+                            root.snap-zone = "";
+                            root.req-focus();
+                            ShellBridge.caption-clicked(
+                                root.win-id,
+                                self.absolute-position.x + self.mouse-x,
+                                self.absolute-position.y + self.mouse-y);
+                        } else if (root.snap-zone != "") {
+                            ShellBridge.snap-window(root.win-id, root.snap-zone);
+                            root.dx = 0;
+                            root.dy = 0;
+                            root.snap-zone = "";
+                            root.req-focus();
+                        } else if (!root.maximized) {
                             root.commit-move(root.base-x + root.dx, root.base-y + root.dy);
                             root.dx = 0;
                             root.dy = 0;
+                            root.req-focus();
+                        } else {
+                            root.req-focus();
                         }
-                        root.req-focus();   // raise on release (see header note)
                     }
                 }
                 moved => {
                     if (!root.maximized) {
-                        root.dx = root.orig-a + (self.absolute-position.x + self.mouse-x - root.press-ax);
-                        root.dy = root.orig-b + (self.absolute-position.y + self.mouse-y - root.press-ay);
+                        // Screen-clamped live drag (`UB-09`): always keep >=96px of titlebar reachable.
+                        root.dx = clamp(
+                            root.orig-a + (self.absolute-position.x + self.mouse-x - root.press-ax),
+                            min(96px, root.base-w) - root.base-w - root.base-x,
+                            max(0px, root.area-w - min(96px, root.base-w)) - root.base-x);
+                        root.dy = clamp(
+                            root.orig-b + (self.absolute-position.y + self.mouse-y - root.press-ay),
+                            -root.base-y,
+                            max(0px, root.area-h - 32px) - root.base-y);
+
+                        // Edge snap zones (left 18px, right 18px, top 6px).
+                        if (root.base-x + root.dx + self.mouse-x <= 18px) {
+                            root.snap-zone = "left";
+                        } else if (root.base-x + root.dx + self.mouse-x >= root.area-w - 18px) {
+                            root.snap-zone = "right";
+                        } else if (root.base-y + root.dy + self.mouse-y <= 6px) {
+                            root.snap-zone = "max";
+                        } else {
+                            root.snap-zone = "";
+                        }
                     }
+                }
+            }
+
+            // Live Snap preview badge
+            if root.snap-zone != "": Rectangle {
+                width: snap-txt.preferred-width + 16px;
+                height: 18px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 9px;
+                background: Palette.primary;
+                snap-txt := Text {
+                    text: root.snap-zone == "left" ? "◧ SNAP LEFT"
+                        : root.snap-zone == "right" ? "◨ SNAP RIGHT"
+                        : "▢ MAXIMIZE";
+                    color: Palette.on-primary;
+                    font-size: 9px;
+                    font-weight: 700;
+                    letter-spacing: 0.8px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
                 }
             }
 
             // ── macOS chrome: traffic-lights left, title centred ─────────
             if Personas.chrome == ChromeKind.mac: Rectangle {
-                // Centred title (pointer events pass through to the drag area).
-                Text {
+                if root.snap-zone == "": Text {
                     text: root.title;
                     color: Palette.text-bright;
-                    font-size: 11px;
+                    font-size: 11px * Personas.font-scale;
                     font-weight: 600;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                // Traffic-lights left; each dot reveals its glyph on its own
-                // hover. Dragging works from anywhere on the bar but the dots.
                 HorizontalLayout {
                     padding-left: 12px;
                     spacing: 8px;
                     alignment: start;
-                    MacDot {
-                        dot: #ff5f57; glyph: "✕";
-                        clicked => { root.req-close(); }
-                    }
-                    MacDot {
-                        dot: #febc2e; glyph: "—";
-                        clicked => { root.req-minimize(); }
-                    }
-                    MacDot {
-                        dot: #28c840; glyph: "+";
-                        clicked => { root.req-maximize(); }
-                    }
+                    MacDot { dot: #ff5f57; glyph: "✕"; clicked => { root.req-close(); } }
+                    MacDot { dot: #febc2e; glyph: "—"; clicked => { root.req-minimize(); } }
+                    MacDot { dot: #28c840; glyph: "+"; clicked => { root.req-maximize(); } }
                     Rectangle { horizontal-stretch: 1; }
                 }
             }
@@ -460,8 +554,8 @@ export component AppWindowFrame inherits Rectangle {
 
                 Text {
                     text: root.title;
-                    color: Palette.text-bright;
-                    font-size: 11px;
+                    color: root.focused ? Palette.text-bright : Palette.text-dim;
+                    font-size: 11px * Personas.font-scale;
                     font-weight: 700;
                     letter-spacing: Personas.chrome == ChromeKind.hud ? 1.5px : 0.5px;
                     vertical-alignment: center;
@@ -471,21 +565,24 @@ export component AppWindowFrame inherits Rectangle {
 
                 CaptionButton {
                     glyph: Personas.chrome == ChromeKind.hud ? "⎯" : "—";
+                    y: (parent.height - self.height) / 2;
                     clicked => { root.req-minimize(); }
                 }
                 CaptionButton {
                     glyph: root.maximized ? "❐" : "▢";
+                    y: (parent.height - self.height) / 2;
                     clicked => { root.req-maximize(); }
                 }
                 CaptionButton {
                     glyph: "✕";
                     hover-bg: rgba(239, 68, 68, 0.25);
                     glyph-color: Palette.text-dim;
+                    y: (parent.height - self.height) / 2;
                     clicked => { root.req-close(); }
                 }
             }
 
-            // ── Win-98 caption: icon + white bold title + 3 beveled buttons.
+            // ── Win-98 caption ───────────────────────────────────────────
             if Personas.chrome == ChromeKind.win: HorizontalLayout {
                 padding-left: 3px;
                 padding-right: 2px;
@@ -493,7 +590,6 @@ export component AppWindowFrame inherits Rectangle {
                 padding-bottom: 2px;
                 spacing: 4px;
 
-                // Window icon (persona glyph) on a tiny plate.
                 Text {
                     text: Personas.glyph;
                     color: Win98.title-text;
@@ -513,28 +609,15 @@ export component AppWindowFrame inherits Rectangle {
 
                 Rectangle { horizontal-stretch: 1; }
 
-                Win98Button {
-                    width: 18px;
-                    glyph: "▁";
-                    bold: true;
-                    clicked => { root.req-minimize(); }
-                }
-                Win98Button {
-                    width: 18px;
-                    glyph: root.maximized ? "❐" : "❒";
-                    clicked => { root.req-maximize(); }
-                }
-                Win98Button {
-                    width: 18px;
-                    glyph: "✕";
-                    bold: true;
-                    clicked => { root.req-close(); }
-                }
+                Win98Button { width: 20px; glyph: "▁"; bold: true; clicked => { root.req-minimize(); } }
+                Win98Button { width: 20px; glyph: root.maximized ? "❐" : "❒"; clicked => { root.req-maximize(); } }
+                Win98Button { width: 20px; glyph: "✕"; bold: true; clicked => { root.req-close(); } }
             }
         }
 
         // ── Content area: app by kind ───────────────────────────────────
         if root.kind == AppKind.chat: VerticalLayout {
+            vertical-stretch: 1;
             ChatView {
                 vertical-stretch: 1;
                 messages: root.messages;
@@ -863,54 +946,113 @@ export component AppWindowFrame inherits Rectangle {
         }
     }
 
-    // ── Win-98 raised frame bevel (overlays the whole window edge) ───────
-    if root.win98 && !root.maximized: BevelEdges { }
+    // ── Click-anywhere-to-focus overlay on unfocused windows (`UB-09`) ──
+    if !root.chromeless && !root.focused: TouchArea {
+        x: 0px;
+        y: root.caption-h;
+        width: parent.width;
+        height: max(0px, parent.height - root.caption-h);
+        clicked => { root.req-focus(); }
+    }
 
-    // ── Resize grip (bottom-right) ──────────────────────────────────────
-    if !root.maximized: Rectangle {
-        width: 16px;
-        height: 16px;
+    // ── Win-98 raised frame bevel ───────────────────────────────────────
+    if !root.chromeless && root.win98 && !root.maximized: BevelEdges { }
+
+    // ── 8-way Edge & Corner Resize Handles (`U1`) ───────────────────────
+    if !root.chromeless && !root.maximized: ResizeEdge {
+        // North edge
+        x: root.corner-t; y: 0px;
+        width: max(0px, parent.width - root.corner-t * 2); height: root.edge-t;
+        mouse-cursor: ns-resize;
+        dir-x: 0; dir-y: -1; win-id: root.win-id;
+        base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+        min-w: root.min-w; min-h: root.min-h;
+        dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+        finished => { root.finish-resize(); }
+    }
+    if !root.chromeless && !root.maximized: ResizeEdge {
+        // South edge
+        x: root.corner-t; y: parent.height - root.edge-t;
+        width: max(0px, parent.width - root.corner-t * 2); height: root.edge-t;
+        mouse-cursor: ns-resize;
+        dir-x: 0; dir-y: 1; win-id: root.win-id;
+        base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+        min-w: root.min-w; min-h: root.min-h;
+        dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+        finished => { root.finish-resize(); }
+    }
+    if !root.chromeless && !root.maximized: ResizeEdge {
+        // West edge
+        x: 0px; y: root.corner-t;
+        width: root.edge-t; height: max(0px, parent.height - root.corner-t * 2);
+        mouse-cursor: ew-resize;
+        dir-x: -1; dir-y: 0; win-id: root.win-id;
+        base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+        min-w: root.min-w; min-h: root.min-h;
+        dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+        finished => { root.finish-resize(); }
+    }
+    if !root.chromeless && !root.maximized: ResizeEdge {
+        // East edge
+        x: parent.width - root.edge-t; y: root.corner-t;
+        width: root.edge-t; height: max(0px, parent.height - root.corner-t * 2);
+        mouse-cursor: ew-resize;
+        dir-x: 1; dir-y: 0; win-id: root.win-id;
+        base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+        min-w: root.min-w; min-h: root.min-h;
+        dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+        finished => { root.finish-resize(); }
+    }
+    if !root.chromeless && !root.maximized: ResizeEdge {
+        // NW corner
+        x: 0px; y: 0px; width: root.corner-t; height: root.corner-t;
+        mouse-cursor: nwse-resize;
+        dir-x: -1; dir-y: -1; win-id: root.win-id;
+        base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+        min-w: root.min-w; min-h: root.min-h;
+        dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+        finished => { root.finish-resize(); }
+    }
+    if !root.chromeless && !root.maximized: ResizeEdge {
+        // NE corner
+        x: parent.width - root.corner-t; y: 0px; width: root.corner-t; height: root.corner-t;
+        mouse-cursor: nesw-resize;
+        dir-x: 1; dir-y: -1; win-id: root.win-id;
+        base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+        min-w: root.min-w; min-h: root.min-h;
+        dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+        finished => { root.finish-resize(); }
+    }
+    if !root.chromeless && !root.maximized: ResizeEdge {
+        // SW corner
+        x: 0px; y: parent.height - root.corner-t; width: root.corner-t; height: root.corner-t;
+        mouse-cursor: nesw-resize;
+        dir-x: -1; dir-y: 1; win-id: root.win-id;
+        base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+        min-w: root.min-w; min-h: root.min-h;
+        dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+        finished => { root.finish-resize(); }
+    }
+    if !root.chromeless && !root.maximized: Rectangle {
+        // SE corner + visual hatch dots
+        width: root.corner-t;
+        height: root.corner-t;
         x: parent.width - self.width;
         y: parent.height - self.height;
 
-        resize-ta := TouchArea {
+        ResizeEdge {
+            width: parent.width;
+            height: parent.height;
             mouse-cursor: nwse-resize;
-            pointer-event(ev) => {
-                if (ev.kind == PointerEventKind.down) {
-                    WmState.dragging-id = root.win-id;   // drag guard (see caption)
-                    root.orig-a = root.dw;
-                    root.orig-b = root.dh;
-                    root.press-ax = self.absolute-position.x + self.mouse-x;
-                    root.press-ay = self.absolute-position.y + self.mouse-y;
-                }
-                if (ev.kind == PointerEventKind.up) {
-                    WmState.dragging-id = 0;
-                    root.commit-resize(root.base-w + root.dw, root.base-h + root.dh);
-                    root.dw = 0;
-                    root.dh = 0;
-                    root.req-focus();
-                }
-            }
-            moved => {
-                root.dw = max(root.min-w - root.base-w,
-                              root.orig-a + (self.absolute-position.x + self.mouse-x - root.press-ax));
-                root.dh = max(root.min-h - root.base-h,
-                              root.orig-b + (self.absolute-position.y + self.mouse-y - root.press-ay));
-            }
+            dir-x: 1; dir-y: 1; win-id: root.win-id;
+            base-x: root.base-x; base-y: root.base-y; base-w: root.base-w; base-h: root.base-h;
+            min-w: root.min-w; min-h: root.min-h;
+            dx <=> root.dx; dy <=> root.dy; dw <=> root.dw; dh <=> root.dh;
+            finished => { root.finish-resize(); }
         }
 
-        // little corner hatch (two dots)
-        Rectangle {
-            x: 10px; y: 10px; width: 2px; height: 2px;
-            background: Palette.text-dim;
-        }
-        Rectangle {
-            x: 10px; y: 6px; width: 2px; height: 2px;
-            background: Palette.text-dim;
-        }
-        Rectangle {
-            x: 6px; y: 10px; width: 2px; height: 2px;
-            background: Palette.text-dim;
-        }
+        Rectangle { x: parent.width - 6px; y: parent.height - 6px; width: 2px; height: 2px; background: Palette.text-dim; }
+        Rectangle { x: parent.width - 6px; y: parent.height - 10px; width: 2px; height: 2px; background: Palette.text-dim; }
+        Rectangle { x: parent.width - 10px; y: parent.height - 6px; width: 2px; height: 2px; background: Palette.text-dim; }
     }
 }

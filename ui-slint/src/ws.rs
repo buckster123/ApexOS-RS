@@ -53,6 +53,7 @@ pub(crate) fn spawn_ws_loop(
                     let b = backoff_secs;
                     slint::invoke_from_event_loop(move || {
                         if let Some(ui) = w.upgrade() {
+                            ui.global::<ShellBridge>().set_ws_online(false);
                             ui.set_status(
                                 format!("Connection failed — retrying in {b}s").into()
                             );
@@ -81,6 +82,7 @@ pub(crate) fn spawn_ws_loop(
                 let w = ui_weak.clone();
                 slint::invoke_from_event_loop(move || {
                     if let Some(ui) = w.upgrade() {
+                        ui.global::<ShellBridge>().set_ws_online(true);
                         ui.set_status("Connected".into());
                     }
                 })
@@ -111,6 +113,7 @@ pub(crate) fn spawn_ws_loop(
                                 let b = backoff_secs;
                                 slint::invoke_from_event_loop(move || {
                                     if let Some(ui) = w.upgrade() {
+                                        ui.global::<ShellBridge>().set_ws_online(false);
                                         ui.set_status(
                                             format!("Disconnected — reconnecting in {b}s").into()
                                         );

@@ -50,11 +50,22 @@ impl IdState {
     }
 }
 
-pub(crate) fn reexec_with_token(token: &str) -> std::io::Error {
-    use std::os::unix::process::CommandExt;
+/// Pure 4–8 digit PIN validator (`UB-11` — matches `gateway` and `web/` `/^[0-9]{4,8}$/`).
+pub(crate) fn validate_pin_digits(pin: &str) -> Result<(), &'static str> {
+    let len = pin.chars().count();
+    if !(MIN_PIN_DIGITS..=MAX_PIN_DIGITS).contains(&len) {
+        return Err("PIN must be 4–8 digits");
+    }
+    if !pin.chars().all(|c| c.is_ascii_digit()) {
+        return Err("PIN must contain only digits 0–9");
+    }
+    Ok(())
+}
+
+fn clean_current_exe() -> std::path::PathBuf {
     // Strip Linux's `" (deleted)"` suffix on `/proc/self/exe` if `apexos-update`
     // replaced `/usr/local/bin/apexos-rs-ui` while the login wizard was open (`M-20`).
-    let exe = std::env::current_exe()
+    std::env::current_exe()
         .map(|p| {
             let s = p.to_string_lossy();
             match s.strip_suffix(" (deleted)") {
@@ -62,10 +73,24 @@ pub(crate) fn reexec_with_token(token: &str) -> std::io::Error {
                 None => p,
             }
         })
-        .unwrap_or_else(|_| std::path::PathBuf::from("apexos-rs-ui"));
-    std::process::Command::new(exe)
+        .unwrap_or_else(|_| std::path::PathBuf::from("apexos-rs-ui"))
+}
+
+pub(crate) fn reexec_with_token(token: &str) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new(clean_current_exe())
         .args(std::env::args().skip(1))
         .env("AGENTD_TOKEN", token)
+        .env_remove("APEXOS_SKIP_AUTO_LOGIN")
+        .exec()
+}
+
+pub(crate) fn reexec_to_login() -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    std::process::Command::new(clean_current_exe())
+        .args(std::env::args().skip(1))
+        .env_remove("AGENTD_TOKEN")
+        .env("APEXOS_SKIP_AUTO_LOGIN", "1")
         .exec()
 }
 
@@ -288,6 +313,7 @@ pub(crate) fn wire_identity(ui: &AppWindow, _ut: UiThread, shared: &SharedCtx) {
                         ui.set_identity_step(0);
                         ui.set_identity_pin_filled(0);
                         ui.set_identity_pin_error(false);
+                        ui.set_identity_can_dismiss(false);
                         ui.set_identity_wizard_open(true);
                     }
                 })
@@ -313,12 +339,19 @@ pub(crate) fn wire_identity(ui: &AppWindow, _ut: UiThread, shared: &SharedCtx) {
 
                 // Auto-skip (slice 3e): if a default profile is set, an OPEN one
                 // logs in with zero taps; a PIN one jumps straight to the keypad.
-                // Never auto-skip while the node is unclaimed.
-                let default_user = v["default_user"].as_str().map(|s| s.to_string());
+                // Never auto-skip while the node is unclaimed OR right after explicit Sign Out (`U1`).
+                let skip_auto = std::env::var("APEXOS_SKIP_AUTO_LOGIN")
+                    .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                    .unwrap_or(false);
+                let default_user = if skip_auto {
+                    None
+                } else {
+                    v["default_user"].as_str().map(|s| s.to_string())
+                };
                 let default_profile = default_user
                     .as_ref()
                     .and_then(|du| users.iter().find(|u| &u.id == du).cloned());
-                if !setup_required {
+                if !setup_required && !skip_auto {
                     if let Some(dp) = default_profile.as_ref().filter(|u| !u.has_pin) {
                         do_login(&client, &base, dp.id.clone(), String::new(), ui_w.clone()).await;
                     }
@@ -354,6 +387,7 @@ pub(crate) fn wire_identity(ui: &AppWindow, _ut: UiThread, shared: &SharedCtx) {
                     });
                     ui.set_identity_pin_filled(0);
                     ui.set_identity_pin_error(false);
+                    ui.set_identity_can_dismiss(false);
                     if setup_required && !login_open {
                         ui.set_identity_pin_message("Claim this node on the device.".into());
                         ui.set_identity_step(0);
@@ -444,6 +478,11 @@ pub(crate) fn wire_identity(ui: &AppWindow, _ut: UiThread, shared: &SharedCtx) {
                     let s = s.borrow(UiThread::current());
                     (s.selected.clone(), s.pin.clone(), s.login, s.setup)
                 });
+                if let Err(msg) = validate_pin_digits(&pin) {
+                    ui.set_identity_pin_error(true);
+                    ui.set_identity_pin_message(msg.into());
+                    return;
+                }
                 let ui_w2 = ui_w.clone();
                 let client = Arc::clone(&client_c);
                 let base = base_c.clone();
@@ -506,10 +545,10 @@ pub(crate) fn wire_identity(ui: &AppWindow, _ut: UiThread, shared: &SharedCtx) {
                     })
                     .ok();
                 });
-            } else {
+            } else if k.chars().count() == 1 && k.chars().all(|c| c.is_ascii_digit()) {
                 let n = ID_STATE.with(|s| {
                     let mut s = s.borrow_mut(UiThread::current());
-                    if s.pin.chars().count() < 6 {
+                    if s.pin.chars().count() < MAX_PIN_DIGITS {
                         s.pin.push_str(&k);
                     }
                     s.pin.chars().count()
@@ -530,6 +569,7 @@ pub(crate) fn wire_identity(ui: &AppWindow, _ut: UiThread, shared: &SharedCtx) {
                 serde_json::json!({ "type": "hello", "agent_id": id.to_string() }).to_string();
             tx_c.send(payload).ok();
             if let Some(ui) = ui_w.upgrade() {
+                ui.set_identity_can_dismiss(false);
                 ui.set_identity_wizard_open(false);
             }
         });
@@ -545,6 +585,95 @@ pub(crate) fn wire_identity(ui: &AppWindow, _ut: UiThread, shared: &SharedCtx) {
             ui.set_identity_pin_error(false);
             ui.set_identity_pin_message("".into());
             ui.set_identity_step(0);
+        });
+    }
+
+    // Switch Profile / Lock / Sign Out (`U1` `UB-11`):
+    // • Human session-token client (`/api/auth/me` returns `user_id`) -> `POST /api/auth/logout` + re-exec to login.
+    // • Kiosk device-token / loopback dev client -> reload `/api/identities` and open dismissible `IdentityWizard`.
+    {
+        let ui_w = ui.as_weak();
+        let client_c = Arc::clone(&http_client);
+        let base_c = http_base.clone();
+        let rt_h = rt.clone();
+        ui.global::<ShellBridge>().on_switch_profile(move || {
+            let client = Arc::clone(&client_c);
+            let base = base_c.clone();
+            let ui_w2 = ui_w.clone();
+            let tok = std::env::var("AGENTD_TOKEN").unwrap_or_default();
+            rt_h.spawn(async move {
+                let me = json_get(&client, format!("{base}/api/auth/me")).await;
+                if me["user_id"].as_str().is_some() && !tok.is_empty() {
+                    let _ = client
+                        .post(format!("{base}/api/auth/logout"))
+                        .json(&serde_json::json!({ "token": tok }))
+                        .timeout(std::time::Duration::from_secs(3))
+                        .send()
+                        .await;
+                    let e = reexec_to_login();
+                    notify(ToastKind::Error, format!("Re-launch to login failed: {e}"));
+                    return;
+                }
+
+                let v = json_get(&client, format!("{base}/api/identities")).await;
+                let users: Vec<UserRow> = v["users"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|u| UserRow {
+                                id: u["id"].as_str().unwrap_or("").to_string(),
+                                name: u["name"].as_str().unwrap_or("").to_string(),
+                                has_pin: u["has_pin"].as_bool().unwrap_or(false),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let agents: Vec<AgentRow> = v["agents"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|g| AgentRow {
+                                id: g["id"].as_str().unwrap_or("").to_string(),
+                                name: g["name"].as_str().unwrap_or("").to_string(),
+                                owner: g["owner"].as_str().unwrap_or("").to_string(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                slint::invoke_from_event_loop(move || {
+                    let Some(ui) = ui_w2.upgrade() else { return };
+                    let user_defs: Vec<UserDef> = users
+                        .iter()
+                        .map(|u| UserDef {
+                            id: u.id.clone().into(),
+                            name: u.name.clone().into(),
+                            has_pin: u.has_pin,
+                            glyph: id_glyph(&u.name),
+                        })
+                        .collect();
+                    let ut = UiThread::current();
+                    ID_STATE.with(|s| {
+                        let mut s = s.borrow_mut(ut);
+                        s.users = users;
+                        s.agents = agents;
+                        s.login = false;
+                        s.setup = false;
+                        s.pin.clear();
+                    });
+                    ID_USERS.with(|m| {
+                        if let Some(model) = m.borrow(ut).as_ref() {
+                            model.set_vec(user_defs);
+                        }
+                    });
+                    ui.set_identity_step(0);
+                    ui.set_identity_pin_filled(0);
+                    ui.set_identity_pin_error(false);
+                    ui.set_identity_pin_message("".into());
+                    ui.set_identity_can_dismiss(true);
+                    ui.set_identity_wizard_open(true);
+                })
+                .ok();
+            });
         });
     }
 }

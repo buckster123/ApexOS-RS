@@ -1,4 +1,5 @@
 import { Palette } from "../palette.slint";
+import { Personas } from "../personas.slint";
 
 // Text input + send button.
 // Calls send(text) when user presses Enter or the send button.
@@ -99,7 +100,7 @@ export component InputBar {
 
                     field := TextInput {
                         width: parent.width;
-                        font-size: 13px;
+                        font-size: 13px * Personas.font-scale;
                         color: Palette.text;
                         selection-background-color: Palette.primary-dim;
                         selection-foreground-color: Palette.text-bright;
@@ -132,15 +133,15 @@ export component InputBar {
                             : root.recording ? "listening…"
                             : "Message apex…";
                         color: Palette.text-dim;
-                        font-size: 13px;
+                        font-size: 13px * Personas.font-scale;
                         vertical-alignment: center;
                     }
                 }
 
                 // Attach button — pick a workspace image to send to APEX.
                 attach-btn := Rectangle {
-                    width: 36px;
-                    height: 36px;
+                    width: Palette.touch-mode ? 40px : 36px;
+                    height: Palette.touch-mode ? 40px : 36px;
                     border-radius: Palette.radius;
                     background: root.staged-name != "" ? Palette.primary-dim : Palette.surface-hi;
                     border-width: 1px;
@@ -162,8 +163,8 @@ export component InputBar {
 
                 // Mic button — tap to start/stop server-side recording
                 mic-btn := Rectangle {
-                    width: 36px;
-                    height: 36px;
+                    width: Palette.touch-mode ? 40px : 36px;
+                    height: Palette.touch-mode ? 40px : 36px;
                     border-radius: Palette.radius;
                     background: root.recording
                         ? rgba(239, 68, 68, 0.15)
@@ -191,22 +192,30 @@ export component InputBar {
                     }
                 }
 
-                // Send button — while busy it becomes a Stop button (abort the turn).
+                // Send button — while busy it becomes a Stop button (`UB-08`: high contrast at rest).
                 send-btn := Rectangle {
-                    width: 36px;
-                    height: 36px;
+                    width: Palette.touch-mode ? 40px : 36px;
+                    height: Palette.touch-mode ? 40px : 36px;
                     border-radius: Palette.radius;
                     background: root.busy
-                        ? (send-area.has-hover ? Palette.error : rgba(239, 68, 68, 0.15))
-                        : (send-area.has-hover ? Palette.primary : Palette.primary-dim);
+                        ? (send-area.has-hover ? Palette.error : rgba(239, 68, 68, 0.18))
+                        : (field.text == ""
+                            ? Palette.surface-hi
+                            : (send-area.has-hover ? Palette.primary : Palette.primary-dim));
+                    border-width: 1px;
+                    border-color: root.busy
+                        ? Palette.error
+                        : (field.text == "" ? Palette.border : Palette.primary);
 
-                    animate background { duration: 150ms; easing: ease; }
+                    animate background, border-color { duration: 150ms; easing: ease; }
 
                     Text {
                         text: root.busy ? "■" : "↑";
                         color: root.busy
-                            ? (send-area.has-hover ? #ffffff : #ef4444)
-                            : Palette.bg;
+                            ? (send-area.has-hover ? #ffffff : Palette.error)
+                            : (field.text == ""
+                                ? Palette.text-dim
+                                : (send-area.has-hover ? Palette.on-primary : Palette.primary));
                         font-size: root.busy ? 12px : 16px;
                         font-weight: 700;
                         horizontal-alignment: center;

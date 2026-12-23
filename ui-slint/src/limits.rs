@@ -33,3 +33,17 @@ pub(crate) const ARRANGE_MAX: usize = 6;
 pub(crate) const UI_TURN_MUTATION_CAP: u32 = 4;
 /// Maximum installed `ui_reflex` rules.
 pub(crate) const REFLEX_MAX: usize = 8;
+
+/// Minimum PIN length accepted by `IdentityWizard` (`UB-11` — matches `gateway` & `web/`).
+pub(crate) const MIN_PIN_DIGITS: usize = 4;
+/// Maximum PIN length accepted by `IdentityWizard` (`UB-11` — matches `gateway` & `web/`).
+pub(crate) const MAX_PIN_DIGITS: usize = 8;
+
+/// Minimum horizontal caption width kept visible inside the desktop area on drag (`UB-09`).
+pub(crate) const MIN_WINDOW_VISIBLE_X_PX: f32 = 96.0;
+/// Minimum vertical room kept at the bottom of the desktop area so a titlebar never ducks under the taskbar (`UB-09`).
+pub(crate) const MIN_WINDOW_BOTTOM_MARGIN_PX: f32 = 32.0;
+/// Maximum elapsed time between two caption taps to toggle maximize (`U1`, KMS-safe).
+pub(crate) const DOUBLE_CLICK_MAX_MS: u128 = 380;
+/// Maximum pointer travel (logical px) between two caption taps to count as a double-click (`U1`).
+pub(crate) const DOUBLE_CLICK_MAX_DIST_PX: f32 = 12.0;

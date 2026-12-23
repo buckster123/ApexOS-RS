@@ -1,7 +1,7 @@
 import { ScrollView } from "std-widgets.slint";
 import { Palette } from "../palette.slint";
 import { Personas } from "../personas.slint";
-import { ModelItem, EndpointItem } from "../types.slint";
+import { ModelItem, EndpointItem, ShellBridge } from "../types.slint";
 import { PersonaTile } from "persona_picker.slint";
 
 // ── SettingsView ───────────────────────────────────────────────────────────────
@@ -218,10 +218,12 @@ export component SettingsView {
                     }
 
                     Rectangle {
-                        width: 72px;
-                        height: 30px;
+                        width: 84px;
+                        height: Palette.touch-mode ? 36px : 30px;
                         border-radius: Palette.radius;
                         background: save-area.has-hover ? Palette.primary : Palette.primary-dim;
+                        border-width: 1px;
+                        border-color: Palette.primary;
                         animate background { duration: 150ms; }
 
                         save-area := TouchArea {
@@ -230,8 +232,8 @@ export component SettingsView {
 
                         Text {
                             text: "SAVE";
-                            color: Palette.bg;
-                            font-size: 10px;
+                            color: save-area.has-hover ? Palette.on-primary : Palette.primary;
+                            font-size: 10px * Personas.font-scale;
                             font-weight: 700;
                             letter-spacing: 1px;
                             horizontal-alignment: center;
@@ -1009,8 +1011,30 @@ export component SettingsView {
                     if root.login-user-name == "": Text {
                         text: "Signed in with the device token — per-profile auto-login applies to human (session-token) logins.";
                         color: Palette.text-dim;
-                        font-size: 10px;
+                        font-size: 10px * Personas.font-scale;
                         wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        width: 196px;
+                        height: Palette.touch-mode ? 38px : 34px;
+                        border-radius: Palette.radius;
+                        background: switch-ta.has-hover ? Palette.primary : Palette.primary-dim;
+                        border-width: 1px;
+                        border-color: Palette.primary;
+                        animate background { duration: 150ms; }
+                        switch-ta := TouchArea {
+                            clicked => { ShellBridge.switch-profile(); }
+                        }
+                        Text {
+                            text: root.login-user-name != "" ? "🔒 SIGN OUT / SWITCH PROFILE" : "🔒 SWITCH PROFILE / AGENT";
+                            color: switch-ta.has-hover ? Palette.on-primary : Palette.primary;
+                            font-size: 10px * Personas.font-scale;
+                            font-weight: 700;
+                            letter-spacing: 0.8px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
