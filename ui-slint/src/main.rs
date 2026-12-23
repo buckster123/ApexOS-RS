@@ -359,6 +359,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     wire_audio_and_sonus(&ui, &shared);
     wire_explorer_and_notes(&ui, &shared);
     wire_calc_and_sketch(&ui, &shared);
+    wire_hadron(&ui, &shared);
+    wire_astro(&ui, &shared);
 
     update_clock(&ui);
     let clock_timer = slint::Timer::default();

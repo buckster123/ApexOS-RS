@@ -705,6 +705,8 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/sketch/latest", get(sketch_latest_handler))
         .route("/api/telemetry", get(telemetry_handler))
         .route("/api/colony/surfaces", get(colony_surfaces_handler))
+        .route("/api/astro/state", get(astro_state_handler))
+        .route("/api/astro/plate", get(astro_plate_handler))
         .route("/api/auth/logout", post(auth_logout_handler))
         .route("/api/auth/me", get(auth_me_handler))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
@@ -759,6 +761,13 @@ pub fn router(state: GatewayState) -> Router {
         .route("/api/schedules", get(schedules_list_handler))
         .route("/api/schedules/cancel", post(schedules_cancel_handler))
         .route("/api/approvals/decide", post(approvals_decide_handler))
+        .route("/api/hadron/reach", get(hadron_reach_handler))
+        .route("/api/hadron/runs", get(hadron_runs_handler))
+        .route("/api/hadron/poll", get(hadron_poll_handler))
+        .route("/api/hadron/dossier", get(hadron_dossier_handler))
+        .route("/api/hadron/start", post(hadron_start_handler))
+        .route("/api/hadron/intervene", post(hadron_intervene_handler))
+        .route("/api/astro/action", post(astro_action_handler))
         .route("/api/sensors/config", post(sensor_config_post_handler))
         .route("/api/voice", post(set_voice_handler))
         .route("/api/mesh/peers", post(mesh_peers_post_handler))
@@ -12012,6 +12021,761 @@ mod u6_fabrica_schedules_council_tests {
         assert_eq!(crons.len(), 1);
         assert_eq!(wakes.len(), 1);
         assert_eq!(wakes[0]["session_id"], "12");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+// ── U7: Hadron-RS 4-Ring Collider & ApexAstro-RS Sky Deck Gateway Bridge ────
+
+fn unwrap_mcp_json_output(out: &apexos_core::ToolOutput) -> Result<serde_json::Value, String> {
+    if !out.ok {
+        let msg = out
+            .content
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| out.content.to_string());
+        return Err(msg);
+    }
+    if out.content.is_object() {
+        return Ok(out.content.clone());
+    }
+    if let Some(s) = out.content.as_str() {
+        return serde_json::from_str::<serde_json::Value>(s).map_err(|e| e.to_string());
+    }
+    if let Some(arr) = out.content.as_array() {
+        for item in arr {
+            if item.get("type").and_then(|t| t.as_str()) == Some("text") {
+                if let Some(txt) = item.get("text").and_then(|t| t.as_str()) {
+                    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(txt) {
+                        return Ok(parsed);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out.content.clone())
+}
+
+async fn call_plugin_direct_json(
+    state: &GatewayState,
+    tool: &str,
+    args: serde_json::Value,
+    timeout_secs: u64,
+) -> Result<serde_json::Value, String> {
+    let Some(sv_tx) = state.supervisor_tx.get().cloned() else {
+        return Err("supervisor not attached".into());
+    };
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    sv_tx
+        .send(apexos_plugins::SupervisorCmd::DirectCall {
+            tool: tool.to_string(),
+            args,
+            reply: reply_tx,
+        })
+        .await
+        .map_err(|_| "supervisor channel closed".to_string())?;
+    let out = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), reply_rx)
+        .await
+        .map_err(|_| format!("tool '{tool}' timed out"))?
+        .map_err(|_| "supervisor dropped reply".to_string())?;
+    unwrap_mcp_json_output(&out)
+}
+
+fn is_valid_uuid_slug(s: &str) -> bool {
+    (8..=64).contains(&s.len()) && s.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+}
+
+fn hadron_candidate_runs_dirs(ws_path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    let ws_runs = ws_path.join(".hadron").join("runs");
+    if ws_runs.is_dir() {
+        dirs.push(ws_runs);
+    }
+    if let Ok(d) = std::env::var("HADRON_DATA_DIR") {
+        let p = std::path::PathBuf::from(d).join("runs");
+        if p.is_dir() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    for cand in ["/var/lib/agentd/hadron/runs", "/var/lib/hadron/runs"] {
+        let p = std::path::PathBuf::from(cand);
+        if p.is_dir() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        for rel in [".local/share/hadron/runs", ".hadron/runs"] {
+            let p = std::path::PathBuf::from(&home).join(rel);
+            if p.is_dir() && !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+    }
+    dirs
+}
+
+fn scan_hadron_runs_on_disk(runs_dirs: &[std::path::PathBuf]) -> Vec<serde_json::Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut rows: Vec<(u64, serde_json::Value)> = Vec::new();
+    for dir in runs_dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let run_dir = entry.path();
+            if !run_dir.is_dir() {
+                continue;
+            }
+            let Some(run_id) = run_dir.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !is_valid_uuid_slug(run_id) || !seen.insert(run_id.to_string()) {
+                continue;
+            }
+            let state_path = run_dir.join("state.json");
+            let mtime = std::fs::metadata(&state_path)
+                .or_else(|_| std::fs::metadata(run_dir.join("events.jsonl")))
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if let Ok(txt) = std::fs::read_to_string(&state_path) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) {
+                    rows.push((
+                        mtime,
+                        serde_json::json!({
+                            "run_id": run_id,
+                            "task": v["task"].as_str().unwrap_or(""),
+                            "status": v["status"].as_str().unwrap_or("circulating"),
+                            "current_ring": v["current_ring"].as_str().unwrap_or("linac"),
+                            "total_orbits": v["total_orbits"].as_u64().unwrap_or(0),
+                            "total_tokens": v["total_tokens"].as_u64().unwrap_or(0),
+                        }),
+                    ));
+                    continue;
+                }
+            }
+            if run_dir.join("events.jsonl").is_file() {
+                rows.push((
+                    mtime,
+                    serde_json::json!({
+                        "run_id": run_id,
+                        "task": "(flight log)",
+                        "status": "recorded",
+                        "current_ring": "linac",
+                        "total_orbits": 0,
+                        "total_tokens": 0,
+                    }),
+                ));
+            }
+        }
+    }
+    rows.sort_by_key(|b| std::cmp::Reverse(b.0));
+    rows.into_iter().take(24).map(|(_, v)| v).collect()
+}
+
+/// GET /api/hadron/reach (`admin_gated`, `U7`) — check `hadron-mcp` / `hadron` installation
+/// and probe `hadron-viz` 3D Observatory on `127.0.0.1:7520` (`CHARTER.md` `D17`).
+async fn hadron_reach_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let mut bin_installed = std::path::Path::new("/usr/local/bin/hadron-mcp").is_file();
+    if !bin_installed {
+        if let Ok(home) = std::env::var("HOME") {
+            bin_installed = std::path::PathBuf::from(home)
+                .join(".local/bin/hadron-mcp")
+                .is_file();
+        }
+    }
+    let viz_online = probe_loopback_port(7520).await;
+    let plugin_live = call_plugin_direct_json(&state, "hadron_status", serde_json::json!({}), 3)
+        .await
+        .is_ok();
+    Json(serde_json::json!({
+        "ok": true,
+        "installed": bin_installed || plugin_live,
+        "plugin_live": plugin_live,
+        "viz_port": 7520,
+        "viz_online": viz_online,
+    }))
+}
+
+/// GET /api/hadron/runs (`admin_gated`, `U7`) — list recent/active Hadron runs.
+async fn hadron_runs_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let ws_path = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+    let ws_str = ws_path.to_string_lossy().to_string();
+    if let Ok(doc) = call_plugin_direct_json(
+        &state,
+        "hadron_status",
+        serde_json::json!({
+            "leaderboard": true,
+            "limit": 20,
+            "workspace_path": ws_str,
+        }),
+        5,
+    )
+    .await
+    {
+        let mut runs: Vec<serde_json::Value> = doc["rows"].as_array().cloned().unwrap_or_default();
+        // Merge any brand-new circulating `state.json` runs not yet in leaderboard
+        let disk = scan_hadron_runs_on_disk(&hadron_candidate_runs_dirs(&ws_path));
+        for d in disk {
+            let rid = d["run_id"].as_str().unwrap_or("");
+            if !rid.is_empty() && !runs.iter().any(|r| r["run_id"].as_str() == Some(rid)) {
+                runs.insert(0, d);
+            }
+        }
+        return Json(serde_json::json!({
+            "ok": true,
+            "plugin_live": true,
+            "runs": runs,
+        }));
+    }
+    let runs = scan_hadron_runs_on_disk(&hadron_candidate_runs_dirs(&ws_path));
+    Json(serde_json::json!({
+        "ok": true,
+        "plugin_live": false,
+        "runs": runs,
+    }))
+}
+
+#[derive(Deserialize)]
+struct HadronPollQuery {
+    #[serde(default)]
+    run_id: Option<String>,
+    #[serde(default)]
+    since_seq: Option<u64>,
+}
+
+/// GET /api/hadron/poll (`admin_gated`, `U7`) — cursor-based `HudState` poll (`hadron_poll`).
+async fn hadron_poll_handler(
+    State(state): State<GatewayState>,
+    Query(q): Query<HadronPollQuery>,
+) -> impl IntoResponse {
+    let since_seq = q.since_seq.unwrap_or(0);
+    let mut args = serde_json::json!({
+        "since_seq": since_seq,
+        "max_events": 120,
+    });
+    if let Some(ref rid) = q.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_valid_uuid_slug(rid) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "invalid run_id" })),
+            )
+                .into_response();
+        }
+        args["run_id"] = serde_json::json!(rid);
+    }
+
+    match call_plugin_direct_json(&state, "hadron_poll", args, 6).await {
+        Ok(mut doc) => {
+            doc["ok"] = serde_json::json!(true);
+            Json(doc).into_response()
+        }
+        Err(err) => {
+            // Disk fallback when `hadron-mcp` is not registered in `plugins.toml`
+            let ws_path = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+            let dirs = hadron_candidate_runs_dirs(&ws_path);
+            if let Some(ref rid) = q.run_id.as_deref().filter(|s| is_valid_uuid_slug(s)) {
+                for d in &dirs {
+                    let st_file = d.join(rid).join("state.json");
+                    if let Ok(txt) = std::fs::read_to_string(&st_file) {
+                        if let Ok(mut snap) = serde_json::from_str::<serde_json::Value>(&txt) {
+                            snap["ok"] = serde_json::json!(true);
+                            snap["run_id"] = serde_json::json!(rid);
+                            return Json(snap).into_response();
+                        }
+                    }
+                }
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({
+                    "ok": false,
+                    "error": err,
+                })),
+            )
+                .into_response()
+        }
+    }
+}
+
+/// GET /api/hadron/dossier (`admin_gated`, `U7`) — fetch deterministic `RunDossier` Markdown.
+async fn hadron_dossier_handler(
+    State(state): State<GatewayState>,
+    Query(q): Query<HadronPollQuery>,
+) -> impl IntoResponse {
+    let mut args = serde_json::json!({ "dossier": true });
+    if let Some(ref rid) = q.run_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !is_valid_uuid_slug(rid) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "ok": false, "error": "invalid run_id" })),
+            )
+                .into_response();
+        }
+        args["run_id"] = serde_json::json!(rid);
+    }
+    let ws_path = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+    args["workspace_path"] = serde_json::json!(ws_path.to_string_lossy());
+    match call_plugin_direct_json(&state, "hadron_status", args, 8).await {
+        Ok(mut doc) => {
+            doc["ok"] = serde_json::json!(true);
+            Json(doc).into_response()
+        }
+        Err(e) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/hadron/start (`admin_gated`, `U7`) — explicit human operator beam launch from `HadronView`.
+async fn hadron_start_handler(
+    State(state): State<GatewayState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let task = body["task"].as_str().unwrap_or("").trim().to_string();
+    if task.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "task description required" })),
+        )
+            .into_response();
+    }
+    let default_ws = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+    let ws_str = body["workspace_path"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_ws.to_string_lossy().to_string());
+    let target_ring = match body["target_ring"].as_str().unwrap_or("lhc") {
+        "linac" => "linac",
+        "ps" => "ps",
+        "sps" => "sps",
+        _ => "lhc",
+    };
+    let args = serde_json::json!({
+        "task": task,
+        "workspace_path": ws_str,
+        "target_ring": target_ring,
+        "apply_on_extract": body["apply_on_extract"].as_bool().unwrap_or(false),
+    });
+    match call_plugin_direct_json(&state, "hadron_start", args, 15).await {
+        Ok(mut doc) => {
+            doc["ok"] = serde_json::json!(true);
+            Json(doc).into_response()
+        }
+        Err(e) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/hadron/intervene (`admin_gated`, `U7`) — System 5 `P6` Abort / S4 Pivot / Force Extract.
+async fn hadron_intervene_handler(
+    State(state): State<GatewayState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let Some(rid) = body["run_id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| is_valid_uuid_slug(s))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "valid run_id required" })),
+        )
+            .into_response();
+    };
+    let action = body["action"].as_str().unwrap_or("abort");
+    let note = body["note"]
+        .as_str()
+        .unwrap_or("Operator control from ApexOS HadronView");
+    let (tool, args) = if action == "abort" {
+        (
+            "hadron_abort",
+            serde_json::json!({ "run_id": rid, "note": note }),
+        )
+    } else {
+        (
+            "hadron_intervene",
+            serde_json::json!({ "run_id": rid, "action": action, "note": note }),
+        )
+    };
+    match call_plugin_direct_json(&state, tool, args, 10).await {
+        Ok(mut doc) => {
+            doc["ok"] = serde_json::json!(true);
+            Json(doc).into_response()
+        }
+        Err(e) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+// ── ApexAstro-RS Sky & Nordic Aurora Deck (`/api/astro/*`, `U7`) ─────────────
+
+#[derive(Default, Clone)]
+struct AstroCachedState {
+    station: String,
+    space_weather: Option<serde_json::Value>,
+    dsn: Option<serde_json::Value>,
+    seismo: Option<serde_json::Value>,
+    digest: Option<serde_json::Value>,
+}
+
+static ASTRO_STATE_CACHE: OnceLock<Mutex<AstroCachedState>> = OnceLock::new();
+
+fn astro_cache_cell() -> &'static Mutex<AstroCachedState> {
+    ASTRO_STATE_CACHE.get_or_init(|| {
+        Mutex::new(AstroCachedState {
+            station: "ABK".into(),
+            ..Default::default()
+        })
+    })
+}
+
+fn astro_artifact_dirs(ws_path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(d) = std::env::var("APEX_ASTRO_DATA_DIR") {
+        let p = std::path::PathBuf::from(d).join("artifacts");
+        if p.is_dir() {
+            dirs.push(p);
+        }
+    }
+    let sys_p = std::path::PathBuf::from("/var/lib/apex-astro/artifacts");
+    if sys_p.is_dir() && !dirs.contains(&sys_p) {
+        dirs.push(sys_p);
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let hp = std::path::PathBuf::from(home).join(".apex-astro/artifacts");
+        if hp.is_dir() && !dirs.contains(&hp) {
+            dirs.push(hp);
+        }
+    }
+    let ws_art = ws_path.join("astro");
+    if ws_art.is_dir() && !dirs.contains(&ws_art) {
+        dirs.push(ws_art);
+    }
+    dirs
+}
+
+fn find_latest_astro_plate(dirs: &[std::path::PathBuf]) -> Option<(std::path::PathBuf, String)> {
+    let mut best: Option<(u64, std::path::PathBuf)> = None;
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("png") {
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            if best.as_ref().is_none_or(|(b_ts, _)| mtime >= *b_ts) {
+                best = Some((mtime, path));
+            }
+        }
+    }
+    best.map(|(_, p)| {
+        let title = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sky-plate")
+            .to_string();
+        (p, title)
+    })
+}
+
+/// GET /api/astro/state (`user_gated`, `U7`) — live proxy to Desktop `astro-hud` (`127.0.0.1:7420/state`)
+/// with automatic headless/kiosk fallback to cached `astro-mcp` telemetry + sky-plate artifacts.
+async fn astro_state_handler(State(state): State<GatewayState>) -> impl IntoResponse {
+    let ws_path = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+    let art_dirs = astro_artifact_dirs(&ws_path);
+
+    // 1. Probe live Desktop `astro-hud` on `127.0.0.1:7420/state` (`CHARTER.md` `D17`).
+    let hud_doc = async {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(350))
+            .build()
+            .ok()?;
+        let resp = client
+            .get("http://127.0.0.1:7420/state")
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<serde_json::Value>().await.ok()
+    }
+    .await;
+
+    let cache = astro_cache_cell().lock().await.clone();
+    let latest_plate = find_latest_astro_plate(&art_dirs);
+
+    if let Some(hud) = hud_doc {
+        let plate_name = hud["pinned_plate"]["path"]
+            .as_str()
+            .and_then(|p| std::path::Path::new(p).file_name()?.to_str())
+            .map(str::to_string)
+            .or_else(|| {
+                latest_plate
+                    .as_ref()
+                    .and_then(|(p, _)| p.file_name()?.to_str().map(str::to_string))
+            })
+            .unwrap_or_default();
+        let plate_title = hud["pinned_plate"]["title"]
+            .as_str()
+            .map(str::to_string)
+            .or_else(|| latest_plate.as_ref().map(|(_, t)| t.clone()))
+            .unwrap_or_default();
+        return Json(serde_json::json!({
+            "ok": true,
+            "hud_online": true,
+            "station": hud["nordic_station"].as_str().unwrap_or(&cache.station),
+            "space_weather": hud.get("space_weather_summary").cloned().or(cache.space_weather),
+            "dsn": hud.get("dsn_summary").cloned().or(cache.dsn),
+            "seismo": hud.get("seismo_summary").cloned().or(cache.seismo),
+            "digest": cache.digest,
+            "banner": hud.get("banner").cloned().unwrap_or(serde_json::Value::Null),
+            "plate_name": plate_name,
+            "plate_title": plate_title,
+        }));
+    }
+
+    let (plate_name, plate_title) = latest_plate
+        .and_then(|(p, t)| Some((p.file_name()?.to_str()?.to_string(), t)))
+        .unwrap_or_default();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "hud_online": false,
+        "station": cache.station,
+        "space_weather": cache.space_weather,
+        "dsn": cache.dsn,
+        "seismo": cache.seismo,
+        "digest": cache.digest,
+        "banner": serde_json::Value::Null,
+        "plate_name": plate_name,
+        "plate_title": plate_title,
+    }))
+}
+
+#[derive(Deserialize)]
+struct AstroPlateQuery {
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// GET /api/astro/plate (`user_gated`, `U7`) — serve a confined sky-plate PNG from
+/// `/var/lib/apex-astro/artifacts` (refusing symlinks and path traversal).
+async fn astro_plate_handler(
+    State(state): State<GatewayState>,
+    Query(q): Query<AstroPlateQuery>,
+) -> Response {
+    let ws_path = workspace_dir().unwrap_or_else(|_| state.sessions_dir.clone());
+    let dirs = astro_artifact_dirs(&ws_path);
+    let target = if let Some(name) = q.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if name.contains('/')
+            || name.contains('\\')
+            || name.contains("..")
+            || !name.ends_with(".png")
+        {
+            return (StatusCode::BAD_REQUEST, "invalid plate name").into_response();
+        }
+        dirs.iter().map(|d| d.join(name)).find(|p| {
+            std::fs::symlink_metadata(p)
+                .map(|m| !m.file_type().is_symlink() && m.is_file())
+                .unwrap_or(false)
+        })
+    } else {
+        find_latest_astro_plate(&dirs).map(|(p, _)| p)
+    };
+
+    let Some(path) = target else {
+        return (StatusCode::NOT_FOUND, "no sky plate found").into_response();
+    };
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(header::CONTENT_TYPE, "image/png")], bytes).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "plate read failed").into_response(),
+    }
+}
+
+/// POST /api/astro/action (`admin_gated`, `U7`) — trigger live `astro-mcp` space-weather,
+/// NASA DSN, Kongsberg seismology, morning digest, or Nordic station switch (`ABK`/`SOD`/`NUR`/`LER`).
+async fn astro_action_handler(
+    State(state): State<GatewayState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    let action = body["action"].as_str().unwrap_or("");
+    match action {
+        "set_station" => {
+            let st = match body["station"].as_str().unwrap_or("ABK") {
+                "SOD" => "SOD",
+                "NUR" => "NUR",
+                "LER" => "LER",
+                _ => "ABK",
+            };
+            astro_cache_cell().lock().await.station = st.to_string();
+            // Best-effort forward to `astro-hud` if running on `:7420`
+            if let Ok(client) = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(350))
+                .build()
+            {
+                let _ = client
+                    .post("http://127.0.0.1:7420/command")
+                    .json(&serde_json::json!({ "op": "set_station", "station": st }))
+                    .send()
+                    .await;
+            }
+            Json(serde_json::json!({ "ok": true, "station": st })).into_response()
+        }
+        "space_weather" => {
+            let st = {
+                let c = astro_cache_cell().lock().await;
+                body["station"]
+                    .as_str()
+                    .unwrap_or(&c.station)
+                    .to_string()
+            };
+            match call_plugin_direct_json(
+                &state,
+                "astro_space_weather",
+                serde_json::json!({ "station": st }),
+                15,
+            )
+            .await
+            {
+                Ok(doc) => {
+                    let mut c = astro_cache_cell().lock().await;
+                    c.station = st;
+                    c.space_weather = Some(doc.clone());
+                    Json(serde_json::json!({ "ok": true, "result": doc })).into_response()
+                }
+                Err(e) => Json(serde_json::json!({ "ok": false, "error": e })).into_response(),
+            }
+        }
+        "spacecraft_dsn" => {
+            match call_plugin_direct_json(
+                &state,
+                "astro_spacecraft_telemetry",
+                serde_json::json!({}),
+                15,
+            )
+            .await
+            {
+                Ok(doc) => {
+                    astro_cache_cell().lock().await.dsn = Some(doc.clone());
+                    Json(serde_json::json!({ "ok": true, "result": doc })).into_response()
+                }
+                Err(e) => Json(serde_json::json!({ "ok": false, "error": e })).into_response(),
+            }
+        }
+        "seismo" => {
+            match call_plugin_direct_json(
+                &state,
+                "astro_correlate_seismo",
+                serde_json::json!({ "network": "IU", "station": "KONO" }),
+                15,
+            )
+            .await
+            {
+                Ok(doc) => {
+                    astro_cache_cell().lock().await.seismo = Some(doc.clone());
+                    Json(serde_json::json!({ "ok": true, "result": doc })).into_response()
+                }
+                Err(e) => Json(serde_json::json!({ "ok": false, "error": e })).into_response(),
+            }
+        }
+        "morning_digest" => {
+            match call_plugin_direct_json(
+                &state,
+                "astro_morning_digest",
+                serde_json::json!({}),
+                20,
+            )
+            .await
+            {
+                Ok(doc) => {
+                    astro_cache_cell().lock().await.digest = Some(doc.clone());
+                    Json(serde_json::json!({ "ok": true, "result": doc })).into_response()
+                }
+                Err(e) => Json(serde_json::json!({ "ok": false, "error": e })).into_response(),
+            }
+        }
+        other => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": format!("unknown astro action '{other}'") })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod u7_hadron_and_astro_gateway_tests {
+    use super::*;
+
+    #[test]
+    fn unwrap_mcp_json_output_handles_raw_and_mcp_text_array() {
+        let wrapped = apexos_core::ToolOutput {
+            ok: true,
+            content: serde_json::json!([{
+                "type": "text",
+                "text": "{\"run_id\":\"f7b018c8-bc8c-43fc-8f02-92842860b407\",\"phase\":\"circulating\"}"
+            }]),
+        };
+        let doc = unwrap_mcp_json_output(&wrapped).expect("parsed");
+        assert_eq!(doc["phase"], "circulating");
+        assert!(is_valid_uuid_slug("f7b018c8-bc8c-43fc-8f02-92842860b407"));
+        assert!(!is_valid_uuid_slug("../etc/hadron/env"));
+    }
+
+    #[test]
+    fn scan_hadron_runs_and_astro_plates_read_confined_artifacts() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("apexos-u7-{}-{nanos}", std::process::id()));
+        let run_dir = dir
+            .join("runs")
+            .join("f7b018c8-bc8c-43fc-8f02-92842860b407");
+        let art_dir = dir.join("artifacts");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::create_dir_all(&art_dir).unwrap();
+        std::fs::write(
+            run_dir.join("state.json"),
+            r#"{"task":"harden framing","status":"extracted","current_ring":"lhc","total_orbits":4,"total_tokens":12800}"#,
+        )
+        .unwrap();
+        std::fs::write(art_dir.join("ztf_triplet_01.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let runs = scan_hadron_runs_on_disk(&[dir.join("runs")]);
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["status"], "extracted");
+        assert_eq!(runs[0]["current_ring"], "lhc");
+
+        let (_, title) = find_latest_astro_plate(&[art_dir]).expect("plate");
+        assert_eq!(title, "ztf_triplet_01");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

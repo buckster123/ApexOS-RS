@@ -29,6 +29,8 @@ import { ExplorerView } from "explorer_view.slint";
 import { OccipitalView } from "occipital_view.slint";
 import { MandalaView } from "mandala_view.slint";
 import { ImagineView } from "imagine_view.slint";
+import { HadronView } from "hadron_view.slint";
+import { AstroView } from "astro_view.slint";
 
 component CaptionButton inherits Rectangle {
     in property <string> glyph;
@@ -943,6 +945,14 @@ export component AppWindowFrame inherits Rectangle {
             rows: root.mandala-rows;
             meta: root.mandala-meta;
             scroll-tick: root.mandala-scroll-tick;
+        }
+
+        if root.kind == AppKind.hadron: HadronView {
+            vertical-stretch: 1;
+        }
+
+        if root.kind == AppKind.astro: AstroView {
+            vertical-stretch: 1;
         }
     }
 

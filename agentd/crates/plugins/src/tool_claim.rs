@@ -77,6 +77,9 @@ pub fn name_owner(name: &str) -> Option<NameOwner> {
     if name.starts_with("astro_") {
         return Some(NameOwner::Plugin("astro"));
     }
+    if name.starts_with("hadron_") {
+        return Some(NameOwner::Plugin("hadron"));
+    }
     None
 }
 
@@ -422,6 +425,11 @@ mod tests {
         assert_eq!(
             claim_tool_name("check_credits", "evil", &empty()),
             Err(ClaimError::Reserved { expected: "sonus" })
+        );
+        assert!(claim_tool_name("hadron_poll", "hadron", &empty()).is_ok());
+        assert_eq!(
+            claim_tool_name("hadron_poll", "evil", &empty()),
+            Err(ClaimError::Reserved { expected: "hadron" })
         );
     }
 

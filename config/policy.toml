@@ -337,6 +337,21 @@ mode = "suggest"
 "astro_run_sandbox_script"   = "ask"
 "astro_register_detector"    = "ask"
 
+# Hadron-RS (4-ring cybernetic particle accelerator, opt-in --hadron) ----------
+# Non-blocking cursor polls, run status/dossier reads, particle inspections, and
+# preemptive P6 beam dumps (`hadron_abort`, strictly de-escalating like goal_cancel)
+# are allow. Multi-orbit RF Cavity runs, System 5 interventions, worktree collision
+# audits, and memory dreams spend LLM/compute tokens or touch git worktrees → ask.
+"hadron_poll"             = "allow"
+"hadron_status"           = "allow"
+"hadron_inspect_particle" = "allow"
+"hadron_abort"            = "allow"
+"hadron_start"            = "ask"
+"hadron_accelerate"       = "ask"
+"hadron_intervene"        = "ask"
+"hadron_collide_verify"   = "ask"
+"hadron_dream"            = "ask"
+
 # Cerebro plugin tools --------------------------------------------------------
 "remember"     = "allow"
 "recall"       = "allow"

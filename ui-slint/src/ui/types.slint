@@ -10,7 +10,7 @@ export enum ShellMode { desktop, focus }
 // Every app is a window. Rust owns the set (which windows exist, z-order =
 // model order with the last element on top); Slint owns live-drag geometry
 // for smoothness and commits back to Rust on release.
-export enum AppKind { chat, system, sensor, sessions, settings, terminal, council, event-log, mesh, inference, audio-editor, sonus, notes, face, sketchpad, web, calculator, explorer, occipital, board, imagine, mandala }
+export enum AppKind { chat, system, sensor, sessions, settings, terminal, council, event-log, mesh, inference, audio-editor, sonus, notes, face, sketchpad, web, calculator, explorer, occipital, board, imagine, mandala, hadron, astro }
 
 // ── Persona system (glowup G4) ───────────────────────────────────────────
 // A persona is a named bundle: theme + chrome + wallpaper + default shell mode
@@ -834,4 +834,101 @@ export global MeshBridge {
 
     callback refresh-apexnet();
     callback send-radio-ping(string, string); // target_radio_id_str, text
+}
+
+// ── U7: Native Hadron 4-Ring Synchrotron (`AppKind::Hadron`) & ApexAstro (`AppKind::Astro`) ──
+
+export struct HadronRunChoice {
+    id:     string,
+    label:  string,
+    status: string,
+}
+
+export struct HadronPipItem {
+    x-norm:   float,  // 0.0..1.0 across synchrotron canvas
+    y-norm:   float,  // 0.0..1.0 across synchrotron canvas
+    label:    string, // "H" | "He" | "C" | "Ne" | "Ar"
+    polarity: string, // "matter" | "antimatter" | "neutral"
+    coulomb:  bool,
+}
+
+export struct HadronParticleItem {
+    id:         string,
+    module:     string,
+    polarity:   string,
+    ring:       string,
+    octant:     string,
+    isotope:    string,
+    coulomb:    bool,
+    k:          float,
+    f:          float,
+    l:          float,
+    c:          float,
+    composite:  float,
+    loc:        int,
+    diagnostic: string,
+}
+
+export struct HadronFeedItem {
+    tag:     string,
+    ok:      bool,
+    summary: string,
+}
+
+export global HadronBridge {
+    in-out property <bool>                 installed: false;
+    in-out property <bool>                 plugin-live: false;
+    in-out property <bool>                 viz-online: false;
+    in-out property <string>               viz-url: "http://localhost:7520";
+    in-out property <string>               active-run-id: "";
+    in-out property <string>               task-title: "Waiting for beam injection…";
+    in-out property <string>               phase: "waiting";
+    in-out property <string>               current-ring: "linac";
+    in-out property <string>               target-ring: "lhc";
+    in-out property <string>               reaction-line: "";
+    in-out property <string>               tokens-line: "";
+    in-out property <string>               collision-line: "";
+    in-out property <string>               wavefront-line: "";
+    in-out property <string>               s3-line: "";
+    in-out property <string>               cognitive-line: "";
+    in-out property <[float]>              s3-sparkline;
+    in-out property <[HadronRunChoice]>    runs;
+    in-out property <[HadronPipItem]>      pips;
+    in-out property <[HadronParticleItem]> particles;
+    in-out property <[HadronFeedItem]>     feed;
+    in-out property <bool>                 dossier-open: false;
+    in-out property <string>               dossier-markdown: "";
+    in-out property <string>               launch-ring: "lhc";
+
+    callback refresh();
+    callback select-run(string);
+    callback start-run(string, string); // task, target_ring
+    callback intervene(string);         // "abort" | "trigger_s4_pivot" | "force_extract"
+    callback open-dossier();
+    callback close-dossier();
+    callback open-viz-browser();
+}
+
+export global AstroBridge {
+    in-out property <bool>   hud-online: false;
+    in-out property <string> station: "ABK";
+    in-out property <bool>   aurora-alert: false;
+    in-out property <string> aurora-banner: "";
+    in-out property <string> mag-dbdt-label: "— nT/min";
+    in-out property <string> kp-label: "Kp —";
+    in-out property <string> bz-label: "IMF Bz — nT";
+    in-out property <string> wind-label: "Solar Wind — km/s";
+    in-out property <string> weather-summary: "Tap ⟳ SPACE WEATHER to poll NOAA SWPC + Nordic INTERMAGNET magnetometers.";
+    in-out property <bool>   has-plate: false;
+    in-out property <image>  sky-plate;
+    in-out property <string> plate-title: "No sky-plate triplet rendered yet";
+    in-out property <string> dsn-line: "NASA DSN: tap 📡 DSN for live deep-space dish telemetry";
+    in-out property <string> seismo-line: "FDSN Kongsberg (IU.KONO): tap 🌋 SEISMO for Nordic waveform RMS";
+    in-out property <string> digest-line: "";
+    in-out property <bool>   busy: false;
+
+    callback refresh();
+    callback select-station(string);
+    callback run-action(string);
+    callback open-hud-browser();
 }

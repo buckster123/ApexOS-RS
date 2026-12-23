@@ -1,0 +1,565 @@
+// HadronView (`⚛`, `U7`, `AppKind::Hadron`, ordinal `22`, slug `"hadron"`):
+// Pure-Slint 60fps vector 4-Ring Synchrotron (`Linac -> PS -> SPS -> LHC`) +
+// counter-rotating `Matter ↻` & `Antimatter ↺` isotope pips (`H`/`He`/`C`/`Ne`/`Ar`) +
+// `TT10` Multi-Crate Wavefront bar + Particle Bunch Table + `VSM S3` Homeostat
+// sparkline + `D24` Micro-JEPA/Layer-5 pills + Live Flight Feed + `P6` Beam Dump,
+// `RunDossier` drawer & `🌐 3D Collider :7520` browser launcher.
+
+import { ScrollView } from "std-widgets.slint";
+import { Palette } from "../palette.slint";
+import { Personas } from "../personas.slint";
+import { HadronBridge } from "../types.slint";
+
+component HBtn inherits Rectangle {
+    in property <string> label;
+    in property <color>  tone: Palette.primary;
+    in property <bool>   active: false;
+    in property <bool>   danger: false;
+    callback clicked;
+
+    height: 24px;
+    width: txt.preferred-width + 14px;
+    border-radius: Palette.radius-sm;
+    background: root.danger
+        ? (ta.has-hover ? Palette.error.with-alpha(0.28) : Palette.error.with-alpha(0.16))
+        : root.active
+            ? Palette.primary-dim
+            : (ta.has-hover ? root.tone.with-alpha(0.24) : Palette.surface-hi);
+    border-width: 1px;
+    border-color: root.danger ? Palette.error : (root.active ? Palette.primary : root.tone.with-alpha(0.55));
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    txt := Text {
+        text: root.label;
+        color: root.danger ? Palette.error : (root.active ? Palette.primary : Palette.text-bright);
+        font-size: 9px * Personas.font-scale;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component HadronView {
+    preferred-height: 0px;
+    min-height: 0px;
+
+    function phase-color(ph: string) -> color {
+        ph == "extracted"   ? Palette.success :
+        ph == "beam_dumped" ? Palette.error :
+        ph == "circulating" ? Palette.primary :
+        Palette.text-dim;
+    }
+
+    VerticalLayout {
+        // ── Header Bar ──────────────────────────────────────────────────
+        Rectangle {
+            height: 46px;
+            background: Palette.surface;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                Text {
+                    text: "⚛ HADRON · 4-RING SYNCHROTRON";
+                    color: Palette.primary;
+                    font-size: 10px * Personas.font-scale;
+                    font-weight: 700;
+                    letter-spacing: 1.8px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 20px;
+                    width: ptxt.preferred-width + 14px;
+                    border-radius: 10px;
+                    background: phase-color(HadronBridge.phase).with-alpha(0.18);
+                    border-width: 1px;
+                    border-color: phase-color(HadronBridge.phase);
+                    ptxt := Text {
+                        text: HadronBridge.phase + " · " + HadronBridge.current-ring + " → " + HadronBridge.target-ring;
+                        color: phase-color(HadronBridge.phase);
+                        font-family: "monospace";
+                        font-size: 9px * Personas.font-scale;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { horizontal-stretch: 1; }
+
+                if HadronBridge.active-run-id != "": HBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "📋 DOSSIER";
+                    tone: Palette.info;
+                    active: HadronBridge.dossier-open;
+                    clicked => {
+                        if (HadronBridge.dossier-open) {
+                            HadronBridge.close-dossier();
+                        } else {
+                            HadronBridge.open-dossier();
+                        }
+                    }
+                }
+
+                if HadronBridge.phase == "circulating" && HadronBridge.active-run-id != "": HBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "⚖ S4 PIVOT";
+                    tone: Palette.warning;
+                    clicked => { HadronBridge.intervene("trigger_s4_pivot"); }
+                }
+
+                if HadronBridge.phase == "circulating" && HadronBridge.active-run-id != "": HBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "☢ P6 DUMP";
+                    danger: true;
+                    clicked => { HadronBridge.intervene("abort"); }
+                }
+
+                HBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: HadronBridge.viz-online ? "🌐 3D COLLIDER :7520 ●" : "🌐 3D :7520";
+                    tone: HadronBridge.viz-online ? Palette.success : Palette.border-hi;
+                    clicked => { HadronBridge.open-viz-browser(); }
+                }
+
+                HBtn {
+                    y: (parent.height - self.height) / 2;
+                    label: "⟳";
+                    clicked => { HadronBridge.refresh(); }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+
+        // ── Run Selector + Beam Injection Bar ───────────────────────────
+        Rectangle {
+            height: inj-col.preferred-height;
+            background: Palette.surface-hi;
+            inj-col := VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 5px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 28px;
+                        border-radius: Palette.radius-sm;
+                        background: Palette.bg;
+                        border-width: 1px;
+                        border-color: task-in.has-focus ? Palette.primary : Palette.border;
+                        task-in := TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            vertical-alignment: center;
+                            single-line: true;
+                            color: Palette.text-bright;
+                            font-size: 11px * Personas.font-scale;
+                            accepted => {
+                                if (self.text != "") {
+                                    HadronBridge.start-run(self.text, HadronBridge.launch-ring);
+                                    self.text = "";
+                                }
+                            }
+                        }
+                        if task-in.text == "": Text {
+                            x: 8px;
+                            text: HadronBridge.plugin-live
+                                ? "Inject coding task into Linac (Matter ↻ × Antimatter ↺)…"
+                                : "Provision with `apexos-update --hadron` to inject live accelerator runs (or inspect recorded flight logs below)";
+                            color: Palette.text-dim;
+                            font-size: 10px * Personas.font-scale;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    for rname in ["linac", "ps", "sps", "lhc"]: HBtn {
+                        y: 2px;
+                        label: rname;
+                        active: HadronBridge.launch-ring == rname;
+                        clicked => { HadronBridge.launch-ring = rname; }
+                    }
+
+                    HBtn {
+                        y: 2px;
+                        label: "⚛ INJECT";
+                        clicked => {
+                            if (task-in.text != "") {
+                                HadronBridge.start-run(task-in.text, HadronBridge.launch-ring);
+                                task-in.text = "";
+                            }
+                        }
+                    }
+                }
+
+                if HadronBridge.runs.length > 0: HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    for rn in HadronBridge.runs: HBtn {
+                        label: rn.label;
+                        active: rn.id == HadronBridge.active-run-id;
+                        tone: rn.status == "extracted" ? Palette.success
+                            : rn.status == "circulating" ? Palette.primary
+                            : Palette.border-hi;
+                        clicked => { HadronBridge.select-run(rn.id); }
+                    }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Palette.border; }
+
+        // ── Main Cockpit Split: Left 4-Ring Synchrotron + S3 | Right Particles + Feed ──
+        HorizontalLayout {
+            vertical-stretch: 1;
+
+            // Left Column: Vector Concentric 4-Ring Synchrotron + S3 Sparkline + D24 Cognitive
+            VerticalLayout {
+                width: 280px;
+                padding: 10px;
+                spacing: 8px;
+
+                // Vector 4-Ring Synchrotron Canvas (0 FBOs — pure KMS-safe Circles & Pips!)
+                ring-stage := Rectangle {
+                    height: 224px;
+                    border-radius: Palette.radius;
+                    background: #07090e;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    // Crosshair octant axes
+                    Rectangle {
+                        x: parent.width / 2;
+                        y: 12px;
+                        width: 1px;
+                        height: parent.height - 24px;
+                        background: Palette.border;
+                    }
+                    Rectangle {
+                        x: 12px;
+                        y: parent.height / 2;
+                        width: parent.width - 24px;
+                        height: 1px;
+                        background: Palette.border;
+                    }
+
+                    // Ring 4 (outer): LHC
+                    Rectangle {
+                        width: 192px;
+                        height: 192px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 96px;
+                        background: transparent;
+                        border-width: HadronBridge.current-ring == "lhc" ? 2px : 1px;
+                        border-color: HadronBridge.current-ring == "lhc" ? Palette.success : Palette.border-hi;
+                    }
+                    // Ring 3: SPS
+                    Rectangle {
+                        width: 146px;
+                        height: 146px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 73px;
+                        background: transparent;
+                        border-width: HadronBridge.current-ring == "sps" ? 2px : 1px;
+                        border-color: HadronBridge.current-ring == "sps" ? Palette.info : Palette.border-hi;
+                    }
+                    // Ring 2: PS
+                    Rectangle {
+                        width: 100px;
+                        height: 100px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 50px;
+                        background: transparent;
+                        border-width: HadronBridge.current-ring == "ps" ? 2px : 1px;
+                        border-color: HadronBridge.current-ring == "ps" ? Palette.primary : Palette.border-hi;
+                    }
+                    // Ring 1 (inner): LINAC
+                    Rectangle {
+                        width: 54px;
+                        height: 54px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 27px;
+                        background: Palette.primary.with-alpha(0.07);
+                        border-width: HadronBridge.current-ring == "linac" ? 2px : 1px;
+                        border-color: HadronBridge.current-ring == "linac" ? Palette.primary : Palette.border-hi;
+                    }
+
+                    Text {
+                        x: 8px;
+                        y: 6px;
+                        text: "Matter ↻ (gold) · Antimatter ↺ (crimson)";
+                        color: Palette.text-dim;
+                        font-family: "monospace";
+                        font-size: 8px * Personas.font-scale;
+                    }
+
+                    // Live Particle Isotope Pips (`H`/`He`/`C`/`Ne`/`Ar` + `↯` Coulomb halo)
+                    for pip in HadronBridge.pips: Rectangle {
+                        width: pip.coulomb ? 22px : 18px;
+                        height: pip.coulomb ? 22px : 18px;
+                        x: pip.x-norm * ring-stage.width - self.width / 2;
+                        y: pip.y-norm * ring-stage.height - self.height / 2;
+                        border-radius: self.width / 2;
+                        background: pip.polarity == "antimatter" ? #ec4899
+                                  : pip.polarity == "matter" ? Palette.primary
+                                  : Palette.info;
+                        border-width: pip.coulomb ? 2px : 1px;
+                        border-color: pip.coulomb ? #fef08a : Palette.bg;
+
+                        Text {
+                            text: pip.coulomb ? pip.label + "↯" : pip.label;
+                            color: #090b10;
+                            font-family: "monospace";
+                            font-size: 8px;
+                            font-weight: 800;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // VSM S3 Homeostat + 32-Bar Sparkline + D24 Cognitive Lift
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Palette.radius;
+                    background: Palette.surface;
+                    border-width: 1px;
+                    border-color: Palette.border;
+
+                    VerticalLayout {
+                        padding: 9px;
+                        spacing: 5px;
+
+                        Text {
+                            text: HadronBridge.task-title;
+                            color: Palette.text-bright;
+                            font-size: 10px * Personas.font-scale;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        if HadronBridge.reaction-line != "": Text {
+                            text: HadronBridge.reaction-line;
+                            color: Palette.primary;
+                            font-family: "monospace";
+                            font-size: 9px * Personas.font-scale;
+                            overflow: elide;
+                        }
+                        if HadronBridge.tokens-line != "": Text {
+                            text: HadronBridge.tokens-line;
+                            color: Palette.text-dim;
+                            font-family: "monospace";
+                            font-size: 9px * Personas.font-scale;
+                            overflow: elide;
+                        }
+                        if HadronBridge.collision-line != "": Text {
+                            text: HadronBridge.collision-line;
+                            color: Palette.success;
+                            font-family: "monospace";
+                            font-size: 9px * Personas.font-scale;
+                            overflow: elide;
+                        }
+                        if HadronBridge.s3-line != "": Text {
+                            text: HadronBridge.s3-line;
+                            color: Palette.info;
+                            font-family: "monospace";
+                            font-size: 9px * Personas.font-scale;
+                            overflow: elide;
+                        }
+
+                        if HadronBridge.s3-sparkline.length > 0: Rectangle {
+                            height: 26px;
+                            border-radius: 3px;
+                            background: Palette.bg;
+                            HorizontalLayout {
+                                padding: 3px;
+                                spacing: 2px;
+                                for val in HadronBridge.s3-sparkline: Rectangle {
+                                    horizontal-stretch: 1;
+                                    background: transparent;
+                                    Rectangle {
+                                        width: parent.width;
+                                        height: max(2px, 20px * clamp(val, 0.0, 1.0));
+                                        y: 20px - self.height;
+                                        border-radius: 1px;
+                                        background: val > 0.45 ? Palette.warning : Palette.info;
+                                    }
+                                }
+                            }
+                        }
+
+                        if HadronBridge.cognitive-line != "": Text {
+                            text: HadronBridge.cognitive-line;
+                            color: Palette.text-dim;
+                            font-family: "monospace";
+                            font-size: 8.5px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { width: 1px; background: Palette.border; }
+
+            // Right Column: Wavefront Banner + Particle Bunch Table + Flight Feed / Dossier
+            VerticalLayout {
+                horizontal-stretch: 1;
+
+                if HadronBridge.wavefront-line != "": Rectangle {
+                    height: 26px;
+                    background: Palette.surface;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Text {
+                            text: "⇢ " + HadronBridge.wavefront-line;
+                            color: Palette.info;
+                            font-family: "monospace";
+                            font-size: 9.5px * Personas.font-scale;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                // Particle Bunch Table
+                ScrollView {
+                    vertical-stretch: 3;
+                    min-height: 110px;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    viewport-width: self.visible-width;
+                    viewport-height: part-col.preferred-height;
+
+                    part-col := VerticalLayout {
+                        padding: 10px;
+                        spacing: 5px;
+                        alignment: start;
+
+                        if HadronBridge.particles.length == 0: Text {
+                            text: "No particles circulating — select a recorded run above or inject a new coding task into Linac.";
+                            color: Palette.text-dim;
+                            font-size: 11px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+
+                        for p in HadronBridge.particles: Rectangle {
+                            height: prow.preferred-height;
+                            border-radius: Palette.radius-sm;
+                            background: Palette.surface;
+                            border-width: 1px;
+                            border-color: p.coulomb ? Palette.warning : Palette.border;
+
+                            prow := VerticalLayout {
+                                padding: 8px;
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: (p.polarity == "antimatter" ? "↺ " : p.polarity == "matter" ? "↻ " : "◦ ")
+                                            + p.module;
+                                        color: p.polarity == "antimatter" ? #f472b6
+                                             : p.polarity == "matter" ? Palette.primary
+                                             : Palette.info;
+                                        font-family: "monospace";
+                                        font-size: 11px * Personas.font-scale;
+                                        font-weight: 700;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: p.isotope + (p.coulomb ? "↯" : "") + " · " + p.ring + "/" + p.octant + " · " + p.loc + " LOC";
+                                        color: Palette.text-dim;
+                                        font-family: "monospace";
+                                        font-size: 9.5px * Personas.font-scale;
+                                    }
+                                }
+
+                                // K / F / L / C EnergyVector micro-bars
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "E=" + Math.round(p.composite * 100) + "%  K:" + Math.round(p.k * 100)
+                                            + " F:" + Math.round(p.f * 100) + " L:" + Math.round(p.l * 100) + " C:" + Math.round(p.c * 100);
+                                        color: p.composite >= 0.85 ? Palette.success : Palette.text;
+                                        font-family: "monospace";
+                                        font-size: 9px * Personas.font-scale;
+                                    }
+                                }
+
+                                if p.diagnostic != "": Text {
+                                    text: p.diagnostic;
+                                    color: Palette.warning;
+                                    font-family: "monospace";
+                                    font-size: 9px * Personas.font-scale;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Palette.border; }
+
+                // Bottom Pane: Live Flight Recorder Feed OR `RunDossier` Markdown Drawer
+                ScrollView {
+                    vertical-stretch: 2;
+                    min-height: 90px;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                    viewport-width: self.visible-width;
+                    viewport-height: feed-col.preferred-height;
+
+                    feed-col := VerticalLayout {
+                        padding: 10px;
+                        spacing: 3px;
+                        alignment: start;
+
+                        if HadronBridge.dossier-open: Text {
+                            text: HadronBridge.dossier-markdown;
+                            color: Palette.text;
+                            font-family: "monospace";
+                            font-size: 10px * Personas.font-scale;
+                            wrap: word-wrap;
+                        }
+
+                        if !HadronBridge.dossier-open: VerticalLayout {
+                            spacing: 3px;
+                            for fd in HadronBridge.feed: HorizontalLayout {
+                                spacing: 6px;
+                                Text {
+                                    text: "[" + fd.tag + "]";
+                                    color: fd.ok ? Palette.info : Palette.error;
+                                    font-family: "monospace";
+                                    font-size: 9.5px * Personas.font-scale;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: fd.summary;
+                                    color: fd.ok ? Palette.text : Palette.warning;
+                                    font-family: "monospace";
+                                    font-size: 9.5px * Personas.font-scale;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

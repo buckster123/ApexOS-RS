@@ -3928,14 +3928,19 @@ const UI_APPS: &[&str] = &[
     "board",
     "imaginarium",
     "mandala",
+    "hadron",
+    "astro",
 ];
 
-/// Normalize an app slug against `UI_APPS`, keeping legacy `"imagine"` working
-/// seamlessly for saved reflexes and procedures (`U4`).
+/// Normalize an app slug against `UI_APPS`, keeping legacy `"imagine"` and
+/// `"apex-astro"` working seamlessly for saved reflexes and procedures (`U4`, `U7`).
 fn normalize_ui_app(raw: &str) -> Option<&'static str> {
     let trimmed = raw.trim();
     if trimmed == "imagine" {
         return Some("imaginarium");
+    }
+    if trimmed == "apex-astro" {
+        return Some("astro");
     }
     UI_APPS.iter().copied().find(|&a| a == trimmed)
 }

@@ -48,7 +48,7 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 ReadOnlyPaths=/etc
-InaccessiblePaths=-/etc/agentd/env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus
+InaccessiblePaths=-/etc/agentd/env -/etc/agentd/apexnet.psk -/etc/imaginarium -/etc/sonus -/etc/hadron
 CapabilityBoundingSet=
 AmbientCapabilities=
 # AF_NETLINK is mandatory: libinput/libudev/DRM enumerate via udev netlink.

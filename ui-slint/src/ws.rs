@@ -703,6 +703,14 @@ pub(crate) fn dispatch_event(
                         {
                             apply_imaginarium_follow_along(&ui, job_id, is_review);
                         }
+                        if let Some(hadron_rid) =
+                            hadron_follow_along_run_id(&completed_tool, &out.content)
+                        {
+                            apply_hadron_follow_along(&ui, hadron_rid);
+                        }
+                        if astro_follow_along_detected(&completed_tool) {
+                            apply_astro_follow_along(&ui);
+                        }
                     }
                     if let Some(r) = occ {
                         apply_occipital_render(&ui, r);
