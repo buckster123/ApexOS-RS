@@ -1,7 +1,8 @@
 # BACKLOG.md — ApexOS-RS Active Roadmap & Outstanding Work
 
 > **Historical Ledger:** Shipped June–August 2026 mk1, Fabrica, and ApexNET wave narratives are preserved verbatim in [`docs/archive/2026-08-03-BACKLOG-HISTORY.md`](docs/archive/2026-08-03-BACKLOG-HISTORY.md).  
-> **December 2026 Audit & Makeover Ledger:** [`docs/MAKEOVER_AND_REVIEW_PLAN.md`](docs/MAKEOVER_AND_REVIEW_PLAN.md) & [`docs/reviews/2026-12-21-FULL-REVIEW.md`](docs/reviews/2026-12-21-FULL-REVIEW.md) — **all 82/82 adversarial audit findings (`C-01..C-18`, `H-01..H-26`, `M-01..M-24`, `L-01..L-14`) closed and verified across PRs `#405`–`#414` + `CerebroCortex-RS#50`.**
+> **December 2026 Audit & Makeover Ledger:** [`docs/MAKEOVER_AND_REVIEW_PLAN.md`](docs/MAKEOVER_AND_REVIEW_PLAN.md) & [`docs/reviews/2026-12-21-FULL-REVIEW.md`](docs/reviews/2026-12-21-FULL-REVIEW.md) — **all 82/82 adversarial audit findings (`C-01..C-18`, `H-01..H-26`, `M-01..M-24`, `L-01..L-14`) closed and verified across PRs `#405`–`#414` + `CerebroCortex-RS#50`.**  
+> **UI Refresh & Sibling Cockpit Blueprint (`U0`–`U8`):** [`docs/UI_REFRESH_AND_MAKEOVER_PLAN.md`](docs/UI_REFRESH_AND_MAKEOVER_PLAN.md) — **24-surface audit (`UB-01..UB-22`) & trunk-based makeover roadmap across `ui-slint/`, `web/` PWA, `Hadron-RS`, `ApexAstro-RS`, and `Imaginarium-RS` Mk2.**
 
 ---
 

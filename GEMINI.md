@@ -91,7 +91,7 @@ bash deploy/apexos-self-update-drill.sh && bash deploy/usb/usb-confine-drill.sh
 
 1. **Boot:** `cognitive_bootstrap(query="ApexOS-RS status slice progress", agent_id="FORGE", mode="standard")`.
 2. **Work & Wrap-Up:** Capture durable insights with `remember`/`associate`, store & grade workflows with `store_procedure`/`record_procedure_outcome`, and checkpoint milestones via `session_save(agent_id="FORGE", priority="HIGH", session_type="technical", ...)`.
-3. **Key Docs:** [`docs/CHARTER.md`](docs/CHARTER.md) (decisions `D1–D18`) · [`docs/gotchas.md`](docs/gotchas.md) (mandatory subsystem grep) · [`docs/MAKEOVER_AND_REVIEW_PLAN.md`](docs/MAKEOVER_AND_REVIEW_PLAN.md) (82-finding audit & `S0..S3` roadmap) · [`docs/repo-map.md`](docs/repo-map.md) · [`docs/agentd-protocol.md`](docs/agentd-protocol.md) · [`docs/env-vars.md`](docs/env-vars.md) · [`docs/apexnet.md`](docs/apexnet.md) · [`docs/fabrica.md`](docs/fabrica.md) · [`BACKLOG.md`](BACKLOG.md) · [`PATTERNS.md`](PATTERNS.md).
+3. **Key Docs:** [`docs/CHARTER.md`](docs/CHARTER.md) (decisions `D1–D18`) · [`docs/gotchas.md`](docs/gotchas.md) (mandatory subsystem grep) · [`docs/MAKEOVER_AND_REVIEW_PLAN.md`](docs/MAKEOVER_AND_REVIEW_PLAN.md) (82-finding audit & `S0..S3` roadmap) · [`docs/UI_REFRESH_AND_MAKEOVER_PLAN.md`](docs/UI_REFRESH_AND_MAKEOVER_PLAN.md) (`U0..U8` UI makeover & Hadron/Astro blueprint) · [`docs/repo-map.md`](docs/repo-map.md) · [`docs/agentd-protocol.md`](docs/agentd-protocol.md) · [`docs/env-vars.md`](docs/env-vars.md) · [`docs/apexnet.md`](docs/apexnet.md) · [`docs/fabrica.md`](docs/fabrica.md) · [`BACKLOG.md`](BACKLOG.md) · [`PATTERNS.md`](PATTERNS.md).
 
 ## 5. Self-Evolutionary Charter Loop (Unprompted)
 
