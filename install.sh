@@ -1421,6 +1421,12 @@ if [[ -d "$REPO_DIR/web" ]]; then
   for f in index.html style.css app.js sw.js manifest.json icon.svg; do
     [[ -f "$REPO_DIR/web/$f" ]] && install -Dm 644 "$REPO_DIR/web/$f" "$WEB_DST/$f"
   done
+  if [[ -d "$REPO_DIR/web/lib" ]]; then
+    install -d -m 755 "$WEB_DST/lib"
+    for lf in "$REPO_DIR/web/lib"/*.js "$REPO_DIR/web/lib"/*.css; do
+      [[ -f "$lf" ]] && install -Dm 644 "$lf" "$WEB_DST/lib/$(basename "$lf")"
+    done
+  fi
   chown -hR agentd:agentd "$WEB_DST" 2>/dev/null || true
   ok "Web UI → $WEB_DST (open http://<node>:8787/ — log in with your profile)"
 else

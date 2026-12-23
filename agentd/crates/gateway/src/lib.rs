@@ -1595,10 +1595,13 @@ async fn static_handler(State(state): State<GatewayState>, uri: axum::http::Uri)
         return StatusCode::NOT_FOUND.into_response();
     }
 
-    let content_type: &'static str = if file_name.starts_with("lib/") {
-        if file_name.ends_with(".js") {
+    let content_type: &'static str = if let Some(sub) = file_name.strip_prefix("lib/") {
+        if sub.is_empty() || sub.contains('/') || sub.contains('\\') {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if sub.ends_with(".js") {
             "application/javascript; charset=utf-8"
-        } else if file_name.ends_with(".css") {
+        } else if sub.ends_with(".css") {
             "text/css; charset=utf-8"
         } else {
             return StatusCode::NOT_FOUND.into_response();
