@@ -318,12 +318,24 @@ the *live* desktop area), and reflexes are agent-installed event→action rules 
 inference — the trigger vocabulary is a literal-locked mirror between the tool and UI crates, so
 drift is a test failure.
 · pure cores: `arrange_rects()` (tiling math) + `restore_geom()` (geometry clamp) in
-  [`ui-slint/src/main.rs`](ui-slint/src/main.rs) (unit-tested); the trigger mirror
-  `REFLEX_TRIGGERS` ↔ `UI_REFLEX_TRIGGERS` (`ui-slint/src/main.rs` ↔
+  [`ui-slint/src/shell/adaptive.rs`](ui-slint/src/shell/adaptive.rs) & [`ui-slint/src/shell/wm.rs`](ui-slint/src/shell/wm.rs) (unit-tested); the trigger mirror
+  `REFLEX_TRIGGERS` ↔ `UI_REFLEX_TRIGGERS` (`ui-slint/src/shell/adaptive.rs` ↔
   [`tools/crates/apexos-tools/src/tools.rs`](tools/crates/apexos-tools/src/tools.rs), test-locked)
 · explained (contract-first) in [`docs/adaptive-ui.md`](docs/adaptive-ui.md)
 · **Lift:** the etiquette contract (human-wins latch · per-turn cap · drag guard) + the pure
 tiling/restore math port to any window manager; the verbs are 🟡 (event-stream coupled).
+
+**`!Send` `UiThread` capability token — zero-cost compile-time main-thread guard** ✅
+Raw `thread_local!` compiles silently inside `tokio::spawn`, reading a fresh empty default on a worker thread instead of the UI thread's model. Minting a zero-sized `!Send + !Sync` `UiThread(PhantomData<*const ()>)` token only on `init_main_thread()` and inside `on_ui_thread(...)` (`slint::invoke_from_event_loop`) and gating `UiCell<T>` / `UiScalar<T>` borrows on `UiThread` turns off-thread UI state access into a **compile-time error** with zero mutex overhead at 60 fps.
+· [`ui-slint/src/ui_thread.rs`](ui-slint/src/ui_thread.rs) · **Lift:** 80 lines of pure `std` Rust — drop into any Slint, `winit`, GTK, or `eframe` app.
+
+**Pure-Rust zero-dep VT100 / xterm / `?1049h` cell grid (`VtGrid`)** ✅
+Streaming UTF-8 + ANSI/CSI/OSC terminal emulator state machine with 16/256/TrueColor SGR, DEC box-drawing charset, scrollback ring, `?1049h`/`?1049l` Alternate Screen Buffer (`htop`, `ratatui` TUIs), run-length span projection, and xterm keystroke encoder — zero external crates.
+· [`ui-slint/src/vt_grid.rs`](ui-slint/src/vt_grid.rs) (unit-tested) · **Lift:** single self-contained `std`-only file (`Apache-2.0`).
+
+**Single-pass 64-bit JSON integer preserver (`parseJsonPreserving64Bit`)** ✅
+Browsers' `JSON.parse` rounds 64-bit Rust `u64` IDs (e.g. `1 << 62` worker `SessionId`s) in IEEE-754 float64. A 70-line string-aware single-pass JS lexer quotes bare $\ge 16$-digit integer values (and named 64-bit ID keys) *before* `JSON.parse` without corrupting string literals.
+· [`web/lib/cockpit.js`](web/lib/cockpit.js) · **Lift:** zero-dep browser/Node JS function.
 
 ---
 

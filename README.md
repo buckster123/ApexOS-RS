@@ -93,8 +93,8 @@ flowchart TB
 </div>
 
 ### Two Equal Human Surfaces (Same Typed Wire Contract)
-1. **Zero-Build Headless Browser & Mobile PWA (`web/` on `:8787`):** Deployed on *every* node. Features 3e profile-tile / PIN login, reconnect-resilient streaming chat (`hello{resume_session}`), in-place tool approval cards, **Sessions Drawer** (switch, archive, delete, or one-tap distill into `CerebroCortex-RS`), Owner-gated **Node Settings Sheet** (live 7-backend switcher, model picker, `:8888` `ApexRouter` preset, `0600` API key saver, policy & voice toggles, Lucida `:8765` launcher, `soul.md` editor), single-use ticketed file handoff, and client-side Kokoro TTS / Whisper STT.
-2. **Optional Native `ui-slint` Shell (`KMS/DRM` or Desktop `winit`):** Single ~47 MB binary booting straight to HDMI via `linuxkms` in ~200 ms (~115 MB RSS on Pi 5 — zero X11, zero Wayland, zero Chromium), with 6 switchable persona chromes (Apex, Mac, Adwaita, HUD, Windows-98, Mom), raymarched OpenGL SDF face, adaptive `ui_open`/`ui_arrange`/`ui_reflex` stage etiquette, Sketchpad, Mandala tree inspector, and Imaginarium cutting room.
+1. **Zero-Build Headless Browser & Mobile PWA Cockpit v2 (`web/` on `:8787`):** Deployed on *every* node. Features single-pass 64-bit `SessionId` & 53-bit `nonce` JSON preservation (`web/lib/cockpit.js`), 3e profile-tile / 4–8 digit PIN login, reconnect-resilient streaming chat (`hello{resume_session}`) with collapsible reasoning traces & Copy-Code headers, hydrated pending tool approvals, **Sessions Drawer** (FTS5 search, switch, archive, delete, or one-tap distill into `CerebroCortex-RS`), **`☸` Autonomy / Mandala / Hadron Drawer**, **`🛰` 4-Tier ApexNET / USB-Courier / Cerebro Sheet**, Owner-gated **Node Settings Sheet** (live backend switcher, `:8888` `ApexRouter` preset, `0600` API key saver, Lucida `:8765` launcher, `soul.md` editor), LAN-HTTP `<canvas>` camera/photo vision prompts, and iOS-safe persistent Kokoro TTS / Whisper STT.
+2. **Optional Native `ui-slint` Cyber-Aurum Shell (`KMS/DRM` or Desktop `winit`):** Modular 24-app binary booting straight to HDMI via `linuxkms` in ~200 ms (~115 MB RSS on Pi 5 — zero X11, zero Wayland, zero Chromium), with flagship **Cyber-Aurum** obsidian-and-gold theme across 6 switchable persona chromes, 8-way window resize/snap, pure-Rust VT100/ANSI TUI **Terminal** (`htop` / `hadron top` alt-screen over `/terminal-ws`), raymarched OpenGL SDF **Face** (+ screensaver), adaptive `ui_open`/`ui_arrange`/`ui_reflex` stage etiquette, client-side desktop/kiosk media player (**Sonus**, **Audio Editor**, **Files**), **Imaginarium Studio Mk2** (`$0` Blender 5.2.6 / SVG craft, Forge Mk2, Screening Room, Cutting Room v1.1), **Fabrica Mandala** inspector, **ApexAstro Sky Deck** (`🔭`), and opt-in **Hadron 4-Ring Synchrotron** (`⚛`, `--hadron` for `Pro`/`Titan` fat nodes).
 
 ---
 
@@ -147,7 +147,8 @@ sudo bash install.sh --gemini-key=AIza...                 # Native Google Gemini
 sudo bash install.sh --backend=apexrouter                 # Local ApexRouter on 127.0.0.1:8888
 sudo bash install.sh --no-ui                              # Headless server / GPU node (PWA on :8787)
 sudo bash install.sh --tier=nano --no-ui                  # 512 MB Pi Zero 2W (lean FTS5 Cerebro)
-sudo bash install.sh --mode=desktop --imaginarium --sonus # Desktop window + creative sibling suite
+sudo bash install.sh --mode=desktop --imaginarium --sonus --astro # Desktop UI + creative & sky suite
+sudo bash install.sh --mode=desktop --hadron              # Opt-in Hadron 4-ring collider (fat Pro/Titan nodes)
 ```
 
 > [!IMPORTANT]
@@ -185,6 +186,8 @@ config/ & deploy/    # Seeded TOMLs/soul.md, hardened systemd units, root self-u
 | :--- | :--- | :--- | :--- |
 | `127.0.0.1:7320` | `prefrontald` | `Prefrontal-RS` | Project garden index |
 | `127.0.0.1:7420` | `astro-hud` | `ApexAstro-RS` | Cosmic surveillance & discovery HUD bridge |
+| `127.0.0.1:7520` | `hadron-viz` | `Hadron-RS` | Opt-in 3D GPU Synchrotron Collider Observatory (`--hadron`, fat `Pro`/`Titan` nodes) |
+| `127.0.0.1:7664` | `neuralsymphony` | `NeuralSymphony-RS` | Memory graph sonification |
 | `127.0.0.1:8080` | `sensorhead-api` | `SensorHead-RS` | BME688 IAQ + MLX90640 32×24 thermal service |
 | `127.0.0.1:8765` | `cerebro-api` | [`CerebroCortex-RS`](https://github.com/buckster123/CerebroCortex-RS) | Cognitive REST API + embedded **Lucida** 5-lens observatory |
 | `127.0.0.1:8770` / `:8771` | `apex-tts` / `apex-stt` | `ApexOS-RS` (sidecars) | Local Kokoro-82M neural TTS & Whisper STT |
@@ -212,6 +215,8 @@ bash deploy/apexos-self-update-drill.sh && bash deploy/usb/usb-confine-drill.sh
 | :--- | :--- |
 | [`GEMINI.md`](GEMINI.md) & [`docs/CHARTER.md`](docs/CHARTER.md) | Operating charter, port registry, and binding architectural decisions `D1`–`D18` |
 | [`docs/gotchas.md`](docs/gotchas.md) | Failure-earned engineering & security invariant ledger |
+| [`docs/UI_REFRESH_AND_MAKEOVER_PLAN.md`](docs/UI_REFRESH_AND_MAKEOVER_PLAN.md) & [`docs/web-ui.md`](docs/web-ui.md) | Cyber-Aurum 24-app Slint shell, `web/` PWA Cockpit v2, & sibling UI architecture |
+| [`docs/workflow-canvas.md`](docs/workflow-canvas.md) | `CanvasGraph v1` two-way visual skill & procedure builder charter |
 | [`docs/architecture.md`](docs/architecture.md) & [`docs/repo-map.md`](docs/repo-map.md) | Subsystem graph, message lifecycle, and crate/file navigation |
 | [`docs/fabrica.md`](docs/fabrica.md) | Conductor goals, parkable workers, and recursive Mandala Mode |
 | [`docs/apexnet.md`](docs/apexnet.md) | 4-tier resilient radio/UART/USB-courier colony networking |

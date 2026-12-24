@@ -13,7 +13,7 @@
 - `docs/agentd-protocol.md` — the WS wire contract (events, frames, session routing, examples).
 - Deferred/post-v1 ledger → end of `docs/build-roadmap.md`.
 
-Reference runtime: `../ApexOS` (Rust — **do NOT modify**). Core mandatory sibling: `../CerebroCortex-RS` (`cerebro-mcp` 67-tool cognitive substrate + `:8765` `cerebro-api`/Lucida + `cerebro` CLI). Optional siblings: `../Occipital-RS` (web cortex, default-on), `../Imaginarium-RS` (image/video/audio/visual studio), `../Sonus-RS` (Suno music-gen MCP plugin), `../Aditus-RS` (MCP/OpenAPI airlock), `../ApexAstro-RS` (cosmic discovery MCP), ApexOS-RV (`github.com/buckster123/ApexOS-RV`, `no_std` RISC-V — pins `apexos-protocol` as its wire contract).
+Reference runtime: `../ApexOS` (Rust — **do NOT modify**). Core mandatory sibling: `../CerebroCortex-RS` (`cerebro-mcp` 67-tool cognitive substrate + `:8765` `cerebro-api`/Lucida + `cerebro` CLI). Optional siblings: `../Occipital-RS` (web cortex, default-on), `../Imaginarium-RS` (image/video/audio/visual studio Mk2), `../Sonus-RS` (Suno music-gen MCP plugin), `../Aditus-RS` (MCP/OpenAPI airlock), `../ApexAstro-RS` (cosmic & space-weather discovery MCP + `:7420` `astro-hud`), `../Hadron-RS` (opt-in `--hadron` 4-ring accelerator + `:7520` `hadron-viz`; recommended for fat `Pro`/`Titan` nodes so concurrent `cargo` collider runs don't saturate low-RAM SBCs), ApexOS-RV (`github.com/buckster123/ApexOS-RV`, `no_std` RISC-V — pins `apexos-protocol` as its wire contract).
 
 ---
 
@@ -172,7 +172,7 @@ Full table: **`docs/env-vars.md`**. Dev-critical: `AGENTD_WS` (default `ws://loc
 The full ledger is **`docs/gotchas.md`** — grep it for your subsystem; entries end with explicit "don't do X" invariants. Topic map (grep keys):
 
 - **Build/deploy**: fontconfig + KMS build deps · `text file busy` · low-RAM OOM build guard · verify deploys by *running commit* (`health.json`) · `apexos-update` idempotency (`install.conf`) · policy additive sync (quote-insensitive, validate-before-persist) · self-update watchdog never trusts a `staged` path from JSON · `apply_daemon_update` has no `test_cmd` (review then locked isolated build) · kiosk `ui.env` (token-only; `User=apexos-ui`)
-- **Slint/UI**: `#[tokio::main]` ban · `invoke_from_event_loop` · `SharedString` · bare `Rectangle` ≠ layout · no key-repeat / no wheel-scroll on linuxkms (→ `ScrollView` pattern) · mono emoji · `touch build.rs`
+- **Slint/UI**: `#[tokio::main]` ban · `!Send` `UiThread`/`UiCell` (`D9`) · Rust 2021 `if let` borrow clone · never read layout geometry (`width`/`height`) in `Timer.running` or `changed` · `invoke_from_event_loop` · `SharedString` · bare `Rectangle` ≠ layout · no key-repeat / no wheel-scroll on linuxkms (→ `ScrollView` pattern) · `ExecStopPost` `vtcon*` rebind & `SyslogIdentifier` under `PAMName=login` · mono emoji · `touch build.rs`
 - **agentd core**: per-session turn gate · history trim + honest markers · `session_search` over JSONL (not Cerebro) · session JSONL append order + `repair_history` · delete/archive tombstone blocks late persist · worker fanout persists txn before ack · serde `#[derive(Default)]` shadowing trap · prompt-cache byte-stable prefix (never put volatile text in soul/embodiment/priming) · pending approvals are session+nonce bound and purged on cancel/complete/timeout · LAN login closed until owner PIN; guest session ≠ `/api/run` · policy mode persists to `policy.toml` before `{ok:true}`
 - **Identity/memory**: `agent_id` is system-**stamped**, never model-supplied · caller aliases (`set_agent_id`/`from_agent_id`) stamped/clamped too · per-agent workspace stamping · CCBS boot priming · evolution undo snapshots private + H4 snapshot gate (owner+target, consume after commit) · PAC lint gate · `soul_rehearse` · wakeup bounds · torn `identities.toml` is quarantined, never treated as empty
 - **ApexNET radio**: brainstem commissioning (asymmetric acceptance, TOFU on the wire) · counters RESERVED not recorded (a repeat is a key compromise) · flash-read of the high-water fails closed (never treat as 0) · sealed provision increments a persisted ctr · the `apexnet` partition split · gossip advertises NON-connectable (a connection silences a node permanently) · scan with duplicate filtering OFF · seal-at-drain for the outbox · replay windows never forget (persisted `ReplayTable`, never evict) · router class policy (Critical fans out ⇒ the seen-cache is mandatory) · `/mesh-bridge` dials IN and needs its own token · `POST /api/mesh/gossip` is admin-only (unicast, bounded, not a mesh-token route) · P5d: a2a is class-routed (WifiLan → BLE → courier); `send_to_agent` floor is `minimal`; bridge unit idles without `MESH_BRIDGE_DEV` (never guess a port)
@@ -199,7 +199,7 @@ The full ledger is **`docs/gotchas.md`** — grep it for your subsystem; entries
 
 All Cerebro MCP calls use agent `FORGE` (agent_id=`"FORGE"`, ⚒, #B7410E).
 
-**Session START** — `session_recall(query="ApexOS-RS build status step progress", agent_id="FORGE")` before touching code.
+**Session START** — `cognitive_bootstrap(query="ApexOS-RS status slice progress", agent_id="FORGE", mode="standard")` before touching code.
 **Session END** (and at milestones on long sessions) — `session_save(session_summary=…, key_discoveries=[…], unfinished_business=[…], agent_id="FORGE", priority="HIGH")`; plus `store_procedure` / `store_intention` / `episode_*` as needed.
 
 The vaults: **CLAUDE.md** = lean core + pointers · **docs/gotchas.md** = invariants · **docs/*.md** = per-topic detail · **cerebro** = session memory, survives compaction · **git** = code truth.
@@ -213,6 +213,9 @@ Load only the relevant doc when entering a subsystem.
 | File | Load when working on |
 |------|----------------------|
 | `docs/gotchas.md` | **Any subsystem change — grep it first (mandatory)** |
+| `docs/CHARTER.md` | **Binding architectural, licensing & port decisions (`D1`–`D18`)** |
+| `docs/UI_REFRESH_AND_MAKEOVER_PLAN.md` | Cyber-Aurum 24-app UI refresh (`U0`–`U8`) & sibling cockpits |
+| `docs/workflow-canvas.md` | `CanvasGraph v1` two-way visual workflow & procedure canvas charter |
 | `docs/env-vars.md` | Any knob/config question — the full env reference |
 | `docs/agentd-protocol.md` | WS wire contract — events, frames, session routing |
 | `docs/repo-map.md` | Navigation — crate tree, key files, "where do I change X?" |

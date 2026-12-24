@@ -2284,12 +2284,19 @@ mod u7_hadron_and_astro_ui_tests {
                 });
                 ui.global::<crate::TerminalBridge>()
                     .invoke_resize_grid(92, 26);
-                pump_frame();
                 assert_eq!(ui.global::<crate::TerminalBridge>().get_cols(), 92);
                 assert_eq!(ui.global::<crate::TerminalBridge>().get_grid_rows(), 26);
                 assert!(
                     ui.global::<crate::TerminalBridge>().get_rows().row_count() >= 26,
                     "TerminalBridge.rows should project >= 26 VT rows"
+                );
+                // Advance past the 350ms geometry sampler Timer so `triggered =>` also runs deterministically
+                std::thread::sleep(std::time::Duration::from_millis(370));
+                pump_frame();
+                let auto_cols = ui.global::<crate::TerminalBridge>().get_cols();
+                assert!(
+                    (24..=220).contains(&auto_cols),
+                    "350ms Timer should auto-size cols from live stage width, got {auto_cols}"
                 );
             }
         }
