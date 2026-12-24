@@ -275,3 +275,31 @@ sudo apt-get install -y libfontconfig1-dev
 ```bash
 sudo apt-get install -y libgl1-mesa-dev
 ```
+
+---
+
+## Hard-Won `U0`–`U8` Slint & KMS Invariants
+
+### 1. `!Send` `UiThread` capability token & Rust 2021 `if let` borrow rule (`D9`)
+`ui-slint/src/ui_thread.rs` wraps UI `thread_local!` models in `UiCell<T>` / `UiScalar<T>` gated by a zero-sized `!Send + !Sync` `UiThread` token so accidental off-thread `thread_local!` access inside `tokio::spawn` is a **compile-time error**.
+
+In Rust Edition 2021, temporaries in an `if let` scrutinee live until the end of the entire `if / else` block. **Never** write:
+```rust
+// WRONG — panics with `RefCell already borrowed` on first `None`!
+if let Some(m) = CELL.with(|c| c.borrow(ut).as_ref()) { ... }
+else { CELL.with(|c| *c.borrow_mut(ut) = Some(new_model)); }
+```
+Always clone the `Option<Rc<_>>` out on its own statement *before* `if let` (and before synchronous Slint callbacks like `ui.invoke_*` or `agent_open_window`):
+```rust
+let existing = CELL.with(|c| c.borrow(ut).clone());
+if let Some(m) = existing { m.set_vec(rows); }
+else { CELL.with(|c| *c.borrow_mut(ut) = Some(new_model)); }
+```
+
+### 2. Never read layout geometry inside `Timer.running:` or `changed` in conditional views
+When a view is mounted conditionally (`if root.kind == AppKind.terminal: TerminalView { ... }`), Slint's `Conditional::ensure_updated` runs the child's `user_init` (`ChangeTracker::init`) **synchronously while the parent `VerticalLayout`'s `layout_cache` is mid-update**. Binding `Timer { running: stage.width > 120px && stage.height > 80px; }` re-queries the parent `layout_cache` and panics immediately with `i-slint-core/properties.rs: Recursion detected` (exit `101`).
+
+Keep `Timer.running:` bound only to non-layout booleans (`true` or a bridge flag) and sample `stage.width` / `stage.height` strictly inside `triggered => { ... }`.
+
+### 3. Headless 24-app `MinimalSoftwareWindow` regression gate
+`ui-slint/src/tests.rs` (`all_24_apps_launch_and_render_in_desktop_and_focus_without_recursion_panic`) drives `slint::platform::software_renderer::MinimalSoftwareWindow` across every `AppKind` (`0..=23`) in both `Desktop` and `Focus` modes so layout-recursion and `UiCell` borrow bugs are caught offline in `cargo test -p ui-slint` without needing a GPU or display server.

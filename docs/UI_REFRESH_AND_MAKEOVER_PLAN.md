@@ -1,6 +1,6 @@
 # ApexOS-RS — Comprehensive UI Refresh, App Makeover & Sibling Cockpit Plan (`U0`–`U8`)
 
-> **Status:** `✅ ALL SLICES U0–U8 & BUGS UB-01–UB-22 SHIPPED` (`PR #419`–`#427` + `Hadron-RS PR #56`, `2026-12-23`)  
+> **Status:** `✅ ALL SLICES U0–U8, BUGS UB-01–UB-22 & KMS FIELD HOTFIXES SHIPPED` (`PR #419`–`#429` + `Hadron-RS PR #56`, field-verified on desktop `winit` & Raspberry Pi `linuxkms` kiosks `2026-12-24`)  
 > **Scope:** Native Slint KMS/Desktop Shell (`ui-slint/`, modularized into 27 Rust modules + 24 `AppKind` apps including `HadronView` & `AstroView`), Headless/Mobile Zero-Build PWA Cockpit v2 (`web/`), `apexos-gateway` UI endpoints, Two-Way Workflow Canvas Charter ([`docs/workflow-canvas.md`](workflow-canvas.md)), and first-class native UI + daemon integration for **`Hadron-RS`**, **`ApexAstro-RS`**, **`Imaginarium-RS` Mk2**, and **`CerebroCortex-RS` (`D17` Topology + `D18` `cerebro-infer`)**.  
 > **Companion Charter Docs:** [`GEMINI.md`](../GEMINI.md) · [`docs/CHARTER.md`](CHARTER.md) (`D8`, `D9`, `D15`, `D17`, `D18`) · [`docs/gotchas.md`](gotchas.md) · [`BACKLOG.md`](../BACKLOG.md).
 

@@ -236,6 +236,8 @@ Seed-only note: the four plan pickers below persist to `AGENTD_VOICE_CONFIG` —
 |-----|---------|---------|
 | `APEXOS_UI_SNAPSHOT_ADDR` | `127.0.0.1:8789` | loopback bind for the screen-mirror snapshot server (`/snapshot` PNG + `/state` JSON) |
 | `APEXOS_UI_SNAPSHOT_URL` / `APEXOS_UI_STATE_URL` | `http://127.0.0.1:8789/snapshot` / `…/state` | where the `screenshot_mirror` / `ui_*` tools fetch them; connection-refused degrades gracefully on headless nodes |
+| `APEXOS_UI_EFFECTS` | `auto` (`low` on `linuxkms`/`software`/`femtovg`, `high` on desktop `winit`) | tier-gates multi-pass `drop-shadow-blur` FBOs (`UB-06`) to protect Raspberry Pi V3D CMA memory and 60fps KMS rendering (`high`/`1` or `low`/`0` overrides) |
+| `APEXOS_UI_TOUCH` | `auto` (`1` on `linuxkms` or `Simple` persona) | enlarges touch hit-targets (`36–40px`) and reveals the `TerminalView` bottom touch-kiosk command line (`1`/`true` or `0`/`false` overrides) |
 | `APEX_FACE_GL` | auto | GL/SDF face wherever a real GL context exists; `0` forces the 2D face |
 | `APEX_FACE_AUTOOPEN` / `APEX_FACE_STATE` / `APEX_SKETCH_AUTOOPEN` / `APEX_OCCIPITAL_DEMO` | unset | dev hooks: auto-open Face/Sketchpad at launch, pin a face emote, open the Occipital reader with a sample payload — no agentd needed |
 | `FONTCONFIG_FILE` | UI-generated | the UI writes `$XDG_CACHE_HOME/apexos-rs/fonts.conf` (mono emoji, no tofu) and sets this — a pre-set value is respected as an operator override |
@@ -285,7 +287,9 @@ udev note: `ID_FS_LABEL` (only `APEX-*` sticks are claimed), `UDISKS_IGNORE`, an
 | `OCCIPITAL_DB` / `OCCIPITAL_KEYS_FILE` / `OCCIPITAL_EMBED_MODEL` | `/var/lib/agentd/occipital/…` / bge-small (micro+) | Occipital web-cortex plugin env, seeded into `plugins.toml` by install.sh |
 | `SUNO_API_KEY` | empty placeholder | sunoapi.org key — sonus-mcp **self-loads** `/etc/sonus/env` (0640 root:agentd); deliberately never in agentd's env or plugins.toml |
 | `SUNO_DOWNLOAD_DIR` | `/var/lib/agentd/workspace/sonus` | downloaded tracks (inside the workspace so the player sees them). Note the `SUNO_` prefix |
-| `SONUS_AUDIO_DEVICE` | `default` | ALSA output for server-side Sonus playback (`/api/sonus/play`; Pi 5 kiosks often need `plughw:1,0`) |
+| `SONUS_AUDIO_DEVICE` | `default` | ALSA output for server-side Sonus playback (`/api/sonus/play`; Pi 5 kiosks often need `plughw:1,0`; desktop `ui-slint` plays audio/video client-side via `ffplay`) |
+| `ASTRO_HUD_URL` | `http://127.0.0.1:7420` | optional `ApexAstro-RS` live `astro-hud` bridge polled by `GET /api/astro/state` (gracefully falls back to headless `astro-mcp` reports when offline) |
+| `HADRON_VIZ_URL` / `HADRON_HOME` | `http://127.0.0.1:7520` / `/var/lib/agentd/hadron` | `Hadron-RS` read-only 3D synchrotron observatory URL (`D17`) & run-ledger root when `--hadron` is provisioned (`/etc/hadron/env` is `0640 root:agentd`, masked via `InaccessiblePaths` from `apexos-tools*` & `apexos-rs-ui`) |
 
 ## Installer — boot-file flags & build knobs
 
@@ -301,8 +305,11 @@ udev note: `ID_FS_LABEL` (only `APEX-*` sticks are claimed), `UDISKS_IGNORE`, an
 | `APEXOS_IMAGINARIUM` | off | `1` provisions the Imaginarium node (needs an `XAI_API_KEY` for ACTIVE) |
 | `APEXOS_SONUS` | off | `1` provisions Sonus-RS — boot/USB file, install.conf, or `--sonus`, same provenance precedence as the other add-on flags (USB-parse gap closed `#326`) |
 | `APEXOS_ADITUS` | off | `1` provisions Aditus-RS (`aditus-mcp` + `aditus` CLI) — boot/USB, install.conf, or `--aditus`. Does **not** mint `/etc/aditus/token` |
+| `APEXOS_ASTRO` | off | `1` (or `--astro` / `--apex-astro`) provisions `ApexAstro-RS` (`astro-mcp` + `apex-astro` CLI; `--no-astro` disables) |
+| `APEXOS_HADRON` | off | `1` (or `--hadron`) provisions `Hadron-RS` (`hadron-mcp` + `hadron` CLI + `:7520` `hadron-viz.service`, `--no-default-features` on `Nano`). **Recommended for fat `Pro`/`Titan` nodes** — concurrent `cargo` collider runs can saturate CPU/RAM on smaller SBCs (`--no-hadron` disables) |
+| `APEXOS_CEREBRO_VULKAN` | off | `1` (or `--cerebro-vulkan`) compiles `CerebroCortex-RS` with CubeCL Vulkan GPU/UMA acceleration (`--features vulkan`) |
 | `APEXOS_UI_AS_ROOT` | `false` | kiosk DRM fallback (SA-13). Default unit is `User=apexos-ui`. `true` (or `--ui-as-root`) installs a systemd drop-in that runs the UI as root with `CAP_SYS_ADMIN`+`CAP_SYS_TTY_CONFIG` only — still loads `/etc/agentd/ui.env`, never `/etc/agentd/env`. install.sh auto-sets this if the unprivileged start fails. `--ui-unpriv` clears it |
-| `CARGO_BUILD_JOBS` (+ `CARGO_PROFILE_RELEASE_{OPT_LEVEL,LTO,CODEGEN_UNITS}`) | low-RAM only | the OOM build guard: ≤4 GiB nodes build with jobs 1, opt-level 2, LTO off, 16 codegen units — installer-set for the build only, never persisted |
+| `CARGO_BUILD_JOBS` (+ `CARGO_PROFILE_RELEASE_{OPT_LEVEL,LTO,CODEGEN_UNITS}`) | low-RAM only | the OOM build guard: ≤4 GiB nodes build with jobs 1, opt-level 2, LTO off, 16 codegen units, while `ensure_build_swap` tops live available non-zram headroom (`MemAvailable + free_disk_swap`) up to **10 GiB** at `/var/tmp/apexos-build-swap` — installer-set for the build only, never persisted |
 | `KOKORO_MODEL_URL` / `KOKORO_VOICES_URL` / `WHISPER_GGML_URL` | upstream releases | model download overrides (mirrors / air-gapped installs) |
 | `SUDO_USER` | ambient | the unprivileged user cargo builds as (falls back to the repo owner) |
 
