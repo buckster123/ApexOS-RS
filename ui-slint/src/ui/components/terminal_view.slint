@@ -55,16 +55,22 @@ export component TerminalView {
 
     // Periodically sample viewport pixel geometry and push `TIOCSWINSZ` resize
     // whenever the terminal window is resized (`~7.4px × 15.5px` monospace cell).
+    // IMPORTANT: never read `stage.width` / `stage.height` in `running:` — Slint
+    // evaluates `Timer.running` synchronously inside `Conditional::ensure_updated`
+    // (`user_init`) while the parent `AppWindowFrame` `VerticalLayout` `layout_cache`
+    // is mid-update, triggering `properties.rs: Recursion detected` (exit 101).
     Timer {
         interval: 350ms;
-        running: stage.width > 120px && stage.height > 80px;
+        running: true;
         triggered => {
-            let c = Math.max(24, Math.min(220, Math.floor((stage.width - 20px) / 7.4px)));
-            let r = Math.max(6, Math.min(100, Math.floor((stage.height - 14px) / 15.5px)));
-            if (c != root.last-cols || r != root.last-rows) {
-                root.last-cols = c;
-                root.last-rows = r;
-                TerminalBridge.resize-grid(c, r);
+            if (stage.width > 120px && stage.height > 80px) {
+                let c = Math.max(24, Math.min(220, Math.floor((stage.width - 20px) / 7.4px)));
+                let r = Math.max(6, Math.min(100, Math.floor((stage.height - 14px) / 15.5px)));
+                if (c != root.last-cols || r != root.last-rows) {
+                    root.last-cols = c;
+                    root.last-rows = r;
+                    TerminalBridge.resize-grid(c, r);
+                }
             }
         }
     }

@@ -7,6 +7,8 @@ Description=ApexOS-RS Native UI (Slint/KMS)
 # manual restart. Wants keeps the boot ordering (After) without the teardown coupling.
 After=agentd.service network.target
 Wants=agentd.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 # Dedicated kiosk account (SA-13). Not root: compromise of Slint/GL must not yield
@@ -34,8 +36,11 @@ StateDirectory=apexos-ui
 EnvironmentFile=-/etc/agentd/ui.env
 ExecStart=/usr/local/bin/apexos-rs-ui
 # + prefix: unsandboxed root. Drop the framebuffer console's DRM master so the
-# unprivileged linuxkms process can become master on open (seatless Pi).
+# unprivileged linuxkms process can become master on open (seatless Pi), and
+# re-bind fbcon on stop/crash so HDMI returns to a live TTY instead of freezing.
 ExecStartPre=+/bin/sh -c 'for b in /sys/class/vtconsole/vtcon*/bind; do [ -w "$b" ] && echo 0 > "$b" || true; done'
+ExecStopPost=+/bin/sh -c 'for b in /sys/class/vtconsole/vtcon*/bind; do [ -w "$b" ] && echo 1 > "$b" || true; done'
+SyslogIdentifier=apexos-rs-ui
 StandardOutput=journal
 StandardError=journal
 Restart=on-failure

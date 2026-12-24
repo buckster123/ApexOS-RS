@@ -2152,4 +2152,171 @@ mod u7_hadron_and_astro_ui_tests {
             }
         }
     }
+
+    #[test]
+    fn all_24_apps_launch_and_render_in_desktop_and_focus_without_recursion_panic() {
+        use slint::platform::software_renderer::{
+            LineBufferProvider, MinimalSoftwareWindow, RepaintBufferType, Rgb565Pixel,
+        };
+        use slint::platform::{Platform, WindowAdapter};
+        use slint::{ComponentHandle, Model};
+        use std::rc::Rc;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+
+        struct HeadlessPlatform {
+            win: Rc<MinimalSoftwareWindow>,
+        }
+        impl Platform for HeadlessPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+                Ok(self.win.clone())
+            }
+        }
+
+        struct LineSink<'a>(&'a mut [Rgb565Pixel]);
+        impl LineBufferProvider for &mut LineSink<'_> {
+            type TargetPixel = Rgb565Pixel;
+            fn process_line(
+                &mut self,
+                _line: usize,
+                range: core::ops::Range<usize>,
+                render_fn: impl FnOnce(&mut [Self::TargetPixel]),
+            ) {
+                render_fn(&mut self.0[range]);
+            }
+        }
+
+        let sw_win = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+        sw_win.set_size(slint::PhysicalSize::new(1280, 720));
+        let _ = slint::platform::set_platform(Box::new(HeadlessPlatform {
+            win: sw_win.clone(),
+        }));
+
+        let ut = crate::UiThread::current();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let ui = crate::AppWindow::new().unwrap();
+        crate::wire_personas(&ui);
+        // Simulate `linuxkms` kiosk environment flags (`Palette.touch_mode = true`, `effects_high = false`)
+        ui.global::<crate::Palette>().set_touch_mode(true);
+        ui.global::<crate::Palette>().set_effects_high(false);
+
+        let messages = Rc::new(slint::VecModel::default());
+        ui.set_messages(slint::ModelRc::from(messages.clone()));
+        crate::MESSAGES.with(|m| *m.borrow_mut(ut) = Some(messages.clone()));
+
+        crate::wire_notifications(&ui, ut);
+        ui.set_sys_stats(crate::empty_sys_stats());
+
+        let windows: Rc<slint::VecModel<crate::WindowDesc>> = Rc::new(slint::VecModel::default());
+        ui.set_windows(slint::ModelRc::from(windows.clone()));
+        crate::WINDOWS.with(|w| *w.borrow_mut(ut) = Some(windows.clone()));
+        crate::wm_launch(&ui, &windows, crate::AppKind::Chat);
+
+        // Bind a dead loopback port so background HTTP/WS probes fail fast with zero external traffic
+        let (ws_tx, _ws_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let shared = crate::SharedCtx {
+            rt: rt.handle().clone(),
+            http: Arc::new(reqwest::Client::new()),
+            http_base: "http://127.0.0.1:9".to_string(),
+            ws_tx,
+            tts_enabled: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(crate::AppState::default())),
+        };
+
+        let _ = crate::wire_terminal(&ui, rt.handle());
+        crate::wire_window_manager(
+            &ui,
+            &windows,
+            rt.handle(),
+            "ws://127.0.0.1:9/terminal-ws".to_string(),
+        );
+        crate::wire_chat(&ui, &messages, &shared);
+        crate::wire_occipital(&ui, &shared);
+        crate::wire_fabrica(&ui, &shared);
+        crate::wire_council(&ui, &shared);
+        crate::wire_imagine(&ui, &shared);
+        crate::wire_sessions(&ui, &shared);
+        crate::wire_identity(&ui, ut, &shared);
+        crate::wire_voice(&ui, &shared);
+        crate::wire_settings(&ui, &shared);
+        crate::wire_telemetry_and_mesh(&ui, &shared);
+        crate::wire_audio_and_sonus(&ui, &shared);
+        crate::wire_explorer_and_notes(&ui, &shared);
+        crate::wire_calc_and_sketch(&ui, &shared);
+        crate::wire_hadron(&ui, &shared);
+        crate::wire_astro(&ui, &shared);
+
+        let mut line_buf = vec![Rgb565Pixel(0); 1280];
+        let mut pump_frame = || {
+            slint::platform::update_timers_and_animations();
+            sw_win.request_redraw();
+            sw_win.draw_if_needed(|renderer| {
+                renderer.render_by_line(&mut LineSink(&mut line_buf));
+            });
+        };
+
+        pump_frame();
+
+        // 1. Desktop mode: open & render EVERY single AppKind (`0..=23`)
+        ui.set_shell_mode(crate::ShellMode::Desktop);
+        for &(kind, slug) in crate::APP_TABLE {
+            let ord = crate::kind_ordinal(kind);
+            ui.set_start_menu_open(true);
+            pump_frame();
+            ui.invoke_launch_app(ord);
+            ui.set_start_menu_open(false);
+            pump_frame();
+            assert!(
+                crate::app_kind_is_visible(&ui, kind),
+                "Desktop mode failed to launch/render app {slug} (ord={ord})"
+            );
+
+            if kind == crate::AppKind::Terminal {
+                // Exercise live VT100/ANSI cell-grid rendering & resize callback
+                crate::TERM_GRID.with(|g| {
+                    g.borrow_mut(ut).feed(
+                        b"\x1b]0;apex1@ApexOS-RS: ~\x07\x1b[01;32mapex1@ApexOS-RS\x1b[00m:\x1b[01;34m~\x1b[00m$ ls -la\r\ndrwxr-xr-x 4 agentd apexos-workspace 4096 Dec 24 02:00 .\r\n",
+                    );
+                });
+                ui.global::<crate::TerminalBridge>()
+                    .invoke_resize_grid(92, 26);
+                pump_frame();
+                assert_eq!(ui.global::<crate::TerminalBridge>().get_cols(), 92);
+                assert_eq!(ui.global::<crate::TerminalBridge>().get_grid_rows(), 26);
+                assert!(
+                    ui.global::<crate::TerminalBridge>().get_rows().row_count() >= 26,
+                    "TerminalBridge.rows should project >= 26 VT rows"
+                );
+            }
+        }
+
+        // Close non-Chat windows cleanly
+        let open_ids: Vec<i32> = (0..windows.row_count())
+            .filter_map(|i| windows.row_data(i))
+            .filter(|w| w.kind != crate::AppKind::Chat)
+            .map(|w| w.id)
+            .collect();
+        for id in open_ids {
+            ui.invoke_close_window(id);
+        }
+        pump_frame();
+
+        // 2. Focus mode (7" appliance kiosk): switch through & render EVERY AppKind (`0..=23`)
+        ui.set_shell_mode(crate::ShellMode::Focus);
+        for &(kind, slug) in crate::APP_TABLE {
+            let ord = crate::kind_ordinal(kind);
+            ui.invoke_launch_app(ord);
+            pump_frame();
+            assert!(
+                crate::app_kind_is_visible(&ui, kind),
+                "Focus mode failed to switch/render app {slug} (ord={ord})"
+            );
+        }
+
+        crate::kill_terminal_ws();
+    }
 }

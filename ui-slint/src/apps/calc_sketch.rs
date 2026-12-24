@@ -483,11 +483,10 @@ pub(crate) fn parse_agent_strokes(args: &Value) -> Vec<AgentStroke> {
 }
 
 pub(crate) fn reveal_sketchpad(ui: &AppWindow) {
-    WINDOWS.with(|w| {
-        if let Some(model) = w.borrow(UiThread::current()).as_ref() {
-            wm_launch(ui, model, AppKind::Sketchpad);
-        }
-    });
+    let model = WINDOWS.with(|w| w.borrow(UiThread::current()).clone());
+    if let Some(model) = model {
+        wm_launch(ui, &model, AppKind::Sketchpad);
+    }
 }
 
 /// Apply agent-drawn normalized `0..=1` strokes directly into the normalized stroke model (`UB-14`).
