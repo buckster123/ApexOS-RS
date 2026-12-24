@@ -4192,15 +4192,15 @@ fn agent_spawn_spec() -> ToolSpec {
             "properties": {
                 "prompt": {
                     "type":        "string",
-                    "description": "The task for the sub-agent to perform. Author it in PAC — the \
-                                    colony's compressed authoring dialect (docs/pac.md): token-lean, \
-                                    identity-coherent delegation. PAC is the colony default."
+                    "description": "The task for the sub-agent to perform. Author in crisp, high-signal \
+                                    structured Markdown or grounded PAC notation (docs/pac.md) — concrete \
+                                    scope, exact constraints, zero filler."
                 },
                 "system": {
                     "type":        "string",
                     "description": "Optional system prompt override for the sub-agent (wins over the \
-                                    default task charter and inherit_soul). Author in PAC \
-                                    (docs/pac.md) — PAC operational scaffold + thin prose voice."
+                                    default task charter and inherit_soul). Author in crisp structured \
+                                    Markdown or grounded PAC (docs/pac.md)."
                 },
                 "inherit_soul": {
                     "type":        "boolean",
@@ -4358,9 +4358,10 @@ fn propose_evolution_spec() -> ToolSpec {
                     "type":        "string",
                     "description": "Full replacement text for /etc/agentd/soul.md (update_system_prompt). \
                                     Call read_soul_md first to get the current content before editing. \
-                                    Author it in PAC — the colony default (docs/pac.md): PAC operational \
-                                    scaffold + thin prose identity voice, every symbol grounded, glyph-lean \
-                                    (~40% fewer tokens, behaviourally lossless)."
+                                    Keep timeless (no timestamps/counters — preserves token-0 prompt cache) \
+                                    and author in crisp, high-signal structured Markdown (Gemini-era default) \
+                                    or grounded PAC notation (docs/pac.md; PAC-2 Dense '∴' payloads are \
+                                    structurally linted at apply time)."
                 },
                 "subsystem": {
                     "type":        "string",
