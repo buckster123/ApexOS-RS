@@ -954,12 +954,15 @@ hdr "System dependencies"
 # exists, but jq makes the recovery path robust — see docs/self-update.md).
 PKGS=(curl git pkg-config build-essential libssl-dev whiptail ffmpeg avahi-daemon avahi-utils jq)
 if ! $NO_UI; then
-  PKGS+=(libfontconfig1-dev libgbm-dev libegl-dev libudev-dev libinput-dev libxkbcommon-dev)
+  PKGS+=(libfontconfig1-dev libgbm-dev libegl-dev libudev-dev libinput-dev libxkbcommon-dev fonts-dejavu-core)
 fi
 
 apt-get update -qq
 apt-get install -y --no-install-recommends "${PKGS[@]}" 2>&1 \
   | grep -E "(installed|upgraded|error)" || true
+if ! $NO_UI; then
+  apt-get install -y --no-install-recommends fonts-dejavu-mono >/dev/null 2>&1 || true
+fi
 ok "System packages installed"
 
 # Camera eyes: USB/laptop webcams are captured via ffmpeg's V4L2 input (installed
