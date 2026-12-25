@@ -283,7 +283,7 @@ udev note: `ID_FS_LABEL` (only `APEX-*` sticks are claimed), `UDISKS_IGNORE`, an
 | `IMAGINARIUM_URL` | `http://127.0.0.1:8791` | the local Imaginarium node — presence selects the MCP plugin's proxy mode; ui-slint's Imagine app pins an env-set URL over the agentd-supplied one. Seeded when provisioned |
 | `IMAGINARIUM_TOKEN` | minted at install | LAN bearer for the node — the ONLY credential agentd-side processes hold (the xAI key stays in `/etc/imaginarium/env`, 0600, never mirrored). Minted into `/etc/imaginarium/env` + seed-if-absent mirror into `/etc/agentd/env`; rotate both together. Desktop UIs fetch it from `GET /api/imaginarium` after login |
 | `IMAGINARIUM_HOME` | `/var/lib/imaginarium` | media library + jobs DB root (imaginarium unit) |
-| `XAI_API_KEY` | empty placeholder | xAI/Grok key — lives ONLY in `/etc/imaginarium/env`; installer reads it back to gate INSTALLED→ACTIVE |
+| `XAI_API_KEY` / `GEMINI_API_KEY` / `FAL_KEY` | empty placeholders | optional upstream cloud media keys — live ONLY in `/etc/imaginarium/env` (`$0` local Audio/Visual Forge Mk2 & Craft run without them) |
 | `OCCIPITAL_DB` / `OCCIPITAL_KEYS_FILE` / `OCCIPITAL_EMBED_MODEL` | `/var/lib/agentd/occipital/…` / bge-small (micro+) | Occipital web-cortex plugin env, seeded into `plugins.toml` by install.sh |
 | `SUNO_API_KEY` | empty placeholder | sunoapi.org key — sonus-mcp **self-loads** `/etc/sonus/env` (0640 root:agentd); deliberately never in agentd's env or plugins.toml |
 | `SUNO_DOWNLOAD_DIR` | `/var/lib/agentd/workspace/sonus` | downloaded tracks (inside the workspace so the player sees them). Note the `SUNO_` prefix |
@@ -302,7 +302,7 @@ udev note: `ID_FS_LABEL` (only `APEX-*` sticks are claimed), `UDISKS_IGNORE`, an
 | `APEXOS_NO_UI` / `APEXOS_NO_OCCIPITAL` / `APEXOS_NO_CEREBRO_API` | `false` | skip the Slint UI build / the Occipital plugin / the cerebro REST dashboard |
 | `APEXOS_NO_SENSOR` | `true` (sensor OFF) | `false` is how you turn the BME688+MLX90640 head ON |
 | `APEXOS_VOICE` | off | `1` provisions Kokoro TTS + Whisper STT |
-| `APEXOS_IMAGINARIUM` | off | `1` provisions the Imaginarium node (needs an `XAI_API_KEY` for ACTIVE) |
+| `APEXOS_IMAGINARIUM` | off | `1` (or `--imaginarium`) provisions the Imaginarium-RS node (`$0` local Audio/Visual Forge Mk2 & Craft active immediately; optional cloud keys in `/etc/imaginarium/env`) |
 | `APEXOS_SONUS` | off | `1` provisions Sonus-RS — boot/USB file, install.conf, or `--sonus`, same provenance precedence as the other add-on flags (USB-parse gap closed `#326`) |
 | `APEXOS_ADITUS` | off | `1` provisions Aditus-RS (`aditus-mcp` + `aditus` CLI) — boot/USB, install.conf, or `--aditus`. Does **not** mint `/etc/aditus/token` |
 | `APEXOS_ASTRO` | off | `1` (or `--astro` / `--apex-astro`) provisions `ApexAstro-RS` (`astro-mcp` + `apex-astro` CLI; `--no-astro` disables) |

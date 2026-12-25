@@ -50,7 +50,7 @@
 #   --no-cerebro-api        Skip cerebro-api REST dashboard
 #   --no-sensor             Skip apex-sensor-bridge (no sensorhead attached)
 #   --no-occipital          Skip the Occipital web cortex (clone + build of the sibling repo)
-#   --imaginarium           Install the Imaginarium image/video-gen node (xAI Imagine, BYOK — opt-in)
+#   --imaginarium           Install Imaginarium-RS studio ($0 Audio/Visual Forge, Craft & BYOK media gen — opt-in)
 #   --sonus                 Install Sonus-RS music generation (Suno via sunoapi.org, BYOK — opt-in)
 #   --aditus                Install Aditus-RS third-party MCP/OpenAPI/skill airlock (opt-in)
 #   --astro                 Install ApexAstro-RS astronomical discovery workbench (opt-in)
@@ -390,12 +390,12 @@ NO_UI=false; NO_CEREBRO_API=false; NO_SENSOR=true; NO_VOICE=true
 # sibling repo and registers occipital-mcp. Skip with --no-occipital / a boot-file
 # APEXOS_NO_OCCIPITAL=1. (OCC_FEATURES/OCCIPITAL_INSTALLED initialised for `set -u`.)
 NO_OCCIPITAL=false; OCC_FEATURES=""; OCCIPITAL_INSTALLED=false
-# Imaginarium (xAI Imagine image/video-gen node) defaults OFF — it needs a paid
-# xAI key to do anything (BYOK), so it's opt-in like voice: --imaginarium, the TUI
-# add-on, or a boot-file APEXOS_IMAGINARIUM=1. INSTALLED = binary + env provisioned;
-# ACTIVE = an XAI_API_KEY is present too, so the daemon may be enabled + the MCP
-# plugin registered. IMAG_ENV is the ONE file that ever holds the xAI key.
-NO_IMAGINARIUM=true; IMAGINARIUM_INSTALLED=false; IMAGINARIUM_ACTIVE=false
+# Imaginarium-RS studio node defaults OFF — opt-in like voice: --imaginarium, the
+# TUI add-on, or a boot-file APEXOS_IMAGINARIUM=1. Runs $0 local Audio Forge Mk2,
+# Visual Forge Mk2 (wgpu V3DV/lavapipe Vulkan), Craft, Tier-0 Video QA & Screening
+# Room immediately on install (INSTALLED == ACTIVE); optional upstream cloud keys
+# (XAI_API_KEY / GEMINI_API_KEY / FAL_KEY) live ONLY in IMAG_ENV (0600 root:root).
+NO_IMAGINARIUM=true; IMAGINARIUM_INSTALLED=false; IMAGINARIUM_ACTIVE=false; IMAGINARIUM_HAS_CLOUD_KEYS=false
 IMAG_ENV=/etc/imaginarium/env
 # Sonus (Suno music-gen MCP sibling, Sonus-RS) defaults OFF — BYOK paid key, so
 # opt-in like imaginarium: --sonus, the TUI add-on, or APEXOS_SONUS=1.
@@ -874,7 +874,7 @@ if ! $YES; then
   OCC_RECALL="FTS5 keyword recall"
   case "$TIER" in micro|standard|pro) OCC_RECALL="semantic recall (bge-small)" ;; esac
   ! $NO_OCCIPITAL   && ADDONS_LIST+="  ✓ occipital     (web cortex — $OCC_RECALL)\n"
-  ! $NO_IMAGINARIUM && ADDONS_LIST+="  ✓ imaginarium   (xAI Imagine image/video gen)\n"
+  ! $NO_IMAGINARIUM && ADDONS_LIST+="  ✓ imaginarium   (Audio/Visual Forge Mk2, Craft & image/video studio)\n"
   ! $NO_SONUS       && ADDONS_LIST+="  ✓ sonus         (Suno music generation)\n"
   ! $NO_ADITUS      && ADDONS_LIST+="  ✓ aditus        (third-party MCP/OpenAPI/skill airlock)\n"
   ! $NO_ASTRO       && ADDONS_LIST+="  ✓ apex-astro    (autonomous astronomical discovery workbench)\n"
@@ -1262,6 +1262,12 @@ run_sibling_cargo_build() { # $1=label $2=grep_regex $3...=cargo args
       )
     fi
     ensure_build_swap "$BUILD_HEADROOM_KB"
+  else
+    local _sib_avail
+    _sib_avail=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null || echo 0)
+    if [[ "$_sib_avail" -gt 0 && "$_sib_avail" -lt "$BUILD_HEADROOM_KB" ]]; then
+      ensure_build_swap "$BUILD_HEADROOM_KB"
+    fi
   fi
   local slog
   slog=$(mktemp "/tmp/apexos-${label}-build.XXXXXX.log")
@@ -1673,22 +1679,35 @@ if ! $NO_VOICE; then
   fi
 fi
 
-# ── Imaginarium (image/video generation node) ─────────────────────────────────
-# Imaginarium-RS is a standalone sibling repo (github.com/buckster123/Imaginarium-RS)
-# wrapping xAI's Imagine API: one fat-node daemon (`imaginarium serve`, loopback
-# :8791) holds the XAI_API_KEY + the media library/jobs DB; agentd registers the
-# same binary as an MCP plugin in PROXY mode, and the ui-slint Imagine app speaks
-# the same HTTP contract — everything funnels through the daemon, so agent and
-# human share one library. KEY ISOLATION IS STRUCTURAL: the xAI key lives ONLY in
-# /etc/imaginarium/env (read by imaginarium.service); agentd, the MCP child and
-# the UI hold only the minted IMAGINARIUM_TOKEN. Opt-in (default OFF — it needs a
-# paid key to do anything); best-effort like occipital: a failure warns + continues.
+# ── Imaginarium (Audio/Visual Forge Mk2, Craft & media studio node) ──────────
+# Imaginarium-RS is a standalone sibling repo (github.com/buckster123/Imaginarium-RS):
+# one fat-node daemon (`imaginarium serve`, loopback :8791) powers $0 local Audio Forge
+# Mk2 (20 pure-Rust synths + signalsmith-stretch + MIR), Visual Forge Mk2 (headless
+# wgpu 30 Vulkan via Pi 4/5 Broadcom V3DV / Mesa lavapipe), Craft (ffmpeg/Blender/SVG),
+# Tier-0 Video QA & LAN Screening Room, plus optional BYOK cloud media providers.
+# agentd registers the same binary as an MCP plugin in PROXY mode, and ui-slint speaks
+# the same HTTP contract — one shared library & jobs DB. KEY ISOLATION IS STRUCTURAL:
+# upstream cloud keys live ONLY in /etc/imaginarium/env (0600 root:root); agentd, the
+# MCP child and the UI hold only the minted IMAGINARIUM_TOKEN.
 if ! $NO_IMAGINARIUM; then
-  hdr "Imaginarium (image/video generation)"
+  hdr "Imaginarium (Audio/Visual Forge, Craft & media studio)"
   IMAGINARIUM_DIR="$(dirname "$REPO_DIR")/Imaginarium-RS"   # sibling of the ApexOS-RS clone
 
   imaginarium_provision() {
     ensure_bootstrap_deps
+    # signalsmith-stretch v0.1.3 (Audio Forge sample/time-stretch DSP) runs bindgen in
+    # build.rs, which loads libclang.so (absent on Raspberry Pi OS Lite by default).
+    info "Ensuring Imaginarium build & Vulkan runtime dependencies (libclang-dev, mesa-vulkan-drivers) …"
+    if ! apt-get install -y --no-install-recommends libclang-dev >/dev/null 2>&1; then
+      apt-get update -qq >/dev/null 2>&1 || true
+      apt-get install -y --no-install-recommends libclang-dev >/dev/null 2>&1 \
+        || { warn "libclang-dev install failed — required by signalsmith-stretch (bindgen)"; return 1; }
+    fi
+    # Broadcom V3DV hardware Vulkan on Pi 4/5 + Mesa lavapipe CPU Vulkan fallback so
+    # headless wgpu 30 Visual Forge Mk2 renders shaders alongside KMS apexos-rs-ui.
+    apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 >/dev/null 2>&1 \
+      || warn "mesa-vulkan-drivers install skipped — Visual Forge wgpu needs a Vulkan ICD (V3DV or lavapipe)"
+
     if [[ -d "$IMAGINARIUM_DIR/.git" ]]; then
       [[ "$BUILD_USER" != "root" ]] && chown -hR "$BUILD_USER:" "$IMAGINARIUM_DIR"
       info "Updating Imaginarium-RS clone at $IMAGINARIUM_DIR …"
@@ -1708,18 +1727,18 @@ if ! $NO_IMAGINARIUM; then
       || { warn "imaginarium build produced no binary"; return 1; }
     install -m 755 "$IMAGINARIUM_DIR/target/release/imaginarium" /usr/local/bin/imaginarium
 
-    # Dedicated system user + data home — the daemon (and the xAI key) never run
-    # as the agentd user. Library + jobs DB live under /var/lib/imaginarium.
+    # Dedicated system user + data home — the daemon (and upstream keys) never run
+    # as the agentd user. Library, jobs DB, and Mesa Vulkan shader caches live here.
     id -u imaginarium &>/dev/null \
       || useradd --system --home /var/lib/imaginarium --shell /usr/sbin/nologin imaginarium
     install -d -o imaginarium -g imaginarium /var/lib/imaginarium
+    install -d -o imaginarium -g imaginarium /var/lib/imaginarium/cache
 
-    # ffmpeg powers the video-craft render (drawtext/timeline) — best-effort,
-    # image + plain video generation work without it.
+    # ffmpeg powers video-craft & Visual Forge MP4 renders — best-effort.
     apt-get install -y --no-install-recommends ffmpeg >/dev/null 2>&1 \
-      || warn "ffmpeg install failed — video craft renders need it (image gen unaffected)"
+      || warn "ffmpeg install failed — video craft renders need it"
 
-    # /etc/imaginarium/env — the ONE file that ever holds the xAI key. 0600
+    # /etc/imaginarium/env — the ONE file that ever holds upstream cloud keys. 0600
     # root:root; systemd (pid 1) reads it for the unit, the daemon runs unprivileged.
     # The node LAN token is minted here once (never overwritten) and mirrored into
     # /etc/agentd/env below so the MCP proxy + UI can authenticate.
@@ -1731,10 +1750,12 @@ if ! $NO_IMAGINARIUM; then
       {
         echo "# Imaginarium node env — upstream API keys live HERE and only here."
         echo "# agentd / the MCP proxy / the UI never see them; they use IMAGINARIUM_TOKEN."
+        echo "# Audio Forge Mk2, Visual Forge Mk2, Craft, Video QA & Screening Room run"
+        echo "# locally with zero cloud keys; add optional keys below + restart imaginarium:"
         echo "IMAGINARIUM_TOKEN=${_itok}"
-        echo "# Add your xAI and/or Google Gemini key to activate the node, then re-run apexos-update:"
         echo "XAI_API_KEY="
         echo "# GEMINI_API_KEY="
+        echo "# FAL_KEY="
       } > "$IMAG_ENV"
       chmod 600 "$IMAG_ENV"; chown root:root "$IMAG_ENV"
       ok "IMAGINARIUM_TOKEN generated → $IMAG_ENV"
@@ -1751,6 +1772,7 @@ if ! $NO_IMAGINARIUM; then
 
   if imaginarium_provision; then
     IMAGINARIUM_INSTALLED=true
+    IMAGINARIUM_ACTIVE=true
     for _ig in video render; do
       getent group "$_ig" &>/dev/null && usermod -aG "$_ig" imaginarium 2>/dev/null || true
     done
@@ -1762,23 +1784,17 @@ if ! $NO_IMAGINARIUM; then
         && ln -sfn /opt/blender/blender-thumbnailer /usr/local/bin/blender-thumbnailer || true
       ok "Blender exposed for imaginarium.service (/usr/local/bin/blender → /opt/blender/blender)"
     fi
-    # ACTIVE when any upstream provider key is configured OR imaginarium.service
-    # was already enabled/running on this node (Audio/Visual Forge, Blender & SVG
-    # craft run 100% locally without cloud keys, and an active :8791 daemon must
-    # restart onto the newly compiled binary so new MCP routes don't 404).
     if [[ -n "$(_envval "$IMAG_ENV" XAI_API_KEY)" \
        || -n "$(_envval "$IMAG_ENV" GEMINI_API_KEY)" \
        || -n "$(_envval "$IMAG_ENV" GOOGLE_API_KEY)" \
        || -n "$(_envval "$IMAG_ENV" FAL_KEY)" \
-       || -n "$(_envval "$IMAG_ENV" OPENAI_API_KEY)" ]] \
-       || systemctl is-active --quiet imaginarium 2>/dev/null \
-       || systemctl is-enabled --quiet imaginarium 2>/dev/null; then
-      IMAGINARIUM_ACTIVE=true
+       || -n "$(_envval "$IMAG_ENV" OPENAI_API_KEY)" ]]; then
+      IMAGINARIUM_HAS_CLOUD_KEYS=true
     else
-      warn "No provider key in $IMAG_ENV yet — imaginarium installed (enable imaginarium.service for local Forge/craft, or add a key and re-run apexos-update)."
+      info "No cloud provider keys in $IMAG_ENV — enabling Imaginarium in \$0 local Audio/Visual Forge & Craft mode"
     fi
   else
-    warn "Imaginarium not installed — node runs without image/video gen; apexos-update retries"
+    warn "Imaginarium not installed — node runs without Forge/media studio; apexos-update retries"
   fi
 fi
 
@@ -2288,13 +2304,12 @@ if $OCCIPITAL_INSTALLED && [[ -f /etc/agentd/plugins.toml ]] \
   ok "Occipital plugin registered in /etc/agentd/plugins.toml"
 fi
 
-# Enable the Imaginarium MCP plugin only when the node is ACTIVE (binary built AND
-# an xAI key present, so imaginarium.service actually runs). The plugin invokes
-# `imaginarium mcp` with no proxy arg: PROXY mode auto-activates from
-# IMAGINARIUM_URL + IMAGINARIUM_TOKEN in /etc/agentd/env, inherited only by
-# this plugin id after spawn_plugin env_clear (finding 11). The xAI key stays
-# out of every agentd-side process. Same anchored-grep idempotency as occipital: skips
-# the commented template AND a prior run / an APEX register_mcp_server entry.
+# Enable the Imaginarium MCP plugin whenever provisioned (ACTIVE == INSTALLED:
+# Audio/Visual Forge Mk2, Craft, Video QA & Screening Room run $0 locally even
+# without cloud keys). The plugin invokes `imaginarium mcp` with no proxy arg:
+# PROXY mode auto-activates from IMAGINARIUM_URL + IMAGINARIUM_TOKEN in
+# /etc/agentd/env, inherited only by this plugin id after spawn_plugin env_clear
+# (finding 11). Upstream keys stay out of every agentd-side process.
 if $IMAGINARIUM_ACTIVE && [[ -f /etc/agentd/plugins.toml ]] \
    && ! grep -qE '^[[:space:]]*id[[:space:]]*=[[:space:]]*"imaginarium"' /etc/agentd/plugins.toml; then
   {
@@ -2914,8 +2929,8 @@ fi
 # would crash-loop on a missing model.
 $VOICE_INSTALLED && install_svc apex-tts || true
 $STT_INSTALLED   && install_svc apex-stt || true
-# imaginarium: unit installed whenever the binary landed (ready for activation),
-# but enabled only when ACTIVE — a keyless `imaginarium serve` refuses to start.
+# imaginarium: unit installed & enabled whenever provisioned ($0 local Forge/Craft
+# mode runs with zero cloud keys; optional cloud keys live in /etc/imaginarium/env).
 $IMAGINARIUM_INSTALLED && install_svc imaginarium || true
 if $HADRON_INSTALLED && [[ -x /usr/local/bin/hadron ]]; then
   install_svc hadron-viz || true
@@ -3143,12 +3158,14 @@ $NO_CEREBRO_API || { systemctl is-active cerebro-api &>/dev/null \
 # imaginarium: /health is the one unauthenticated route — a clean liveness probe.
 if $IMAGINARIUM_ACTIVE; then
   if curl -sf --max-time 4 -o /dev/null http://127.0.0.1:8791/health 2>/dev/null; then
-    check "imaginarium node on :8791" "pass"
+    if $IMAGINARIUM_HAS_CLOUD_KEYS; then
+      check "imaginarium node on :8791 (Forge + cloud gen)" "pass"
+    else
+      check "imaginarium node on :8791 (\$0 local Forge/Craft mode)" "pass"
+    fi
   else
     check "imaginarium node on :8791" "not responding"
   fi
-elif $IMAGINARIUM_INSTALLED; then
-  check "imaginarium (no xAI key yet)" "installed, inactive — add XAI_API_KEY to $IMAG_ENV"
 fi
 
 { $NO_UI || $IS_DESKTOP; } || { systemctl is-active apexos-rs-ui &>/dev/null \
@@ -3184,8 +3201,8 @@ echo -e "  ${DIM}Agent UI:         http://$(hostname -I | awk '{print $1}'):8787
 ! $NO_UI          && echo -e "  ${DIM}Display:          KMS/DRM on /dev/tty7 (1920×1080)${NC}" || true
 [[ -n "$API_CHECK" ]] && \
   echo -e "  ${YELLOW}  ⚠  Set key in :8787 Settings or echo 'GEMINI_API_KEY=...' >> $ENV_FILE${NC}" || true
-if $IMAGINARIUM_INSTALLED && ! $IMAGINARIUM_ACTIVE; then
-  echo -e "  ${YELLOW}  🖼  Imaginarium: add XAI_API_KEY to $IMAG_ENV, then re-run apexos-update${NC}"
+if $IMAGINARIUM_INSTALLED && ! $IMAGINARIUM_HAS_CLOUD_KEYS; then
+  echo -e "  ${DIM}  🖼  Imaginarium: \$0 local Audio/Visual Forge & Craft live (:8791); add XAI_API_KEY / GEMINI_API_KEY to $IMAG_ENV + restart imaginarium for cloud gen${NC}"
 fi
 echo ""
 echo -e "  ${DIM}Logs:    sudo journalctl -u agentd -f${NC}"

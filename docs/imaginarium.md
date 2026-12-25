@@ -47,46 +47,54 @@ See `docs/xai-provider.md`.
 
 ## Provisioning
 
-Opt-in (it needs a paid xAI key to do anything): `--imaginarium`, the TUI
-"Imaginarium" add-on, or a boot-file `APEXOS_IMAGINARIUM=1`; persisted in
-`install.conf` like every add-on. install.sh then:
+Opt-in: `--imaginarium`, the TUI "Imaginarium" add-on, or a boot-file
+`APEXOS_IMAGINARIUM=1`; persisted in `install.conf` like every add-on.
+`install.sh` then:
 
-1. clones/pulls `Imaginarium-RS` beside the ApexOS-RS clone, builds
-   `imaginarium-cli` (headless — the GPL slint app is never built), installs
+1. installs **`libclang-dev`** (required at compile time by `signalsmith-stretch`'s
+   `bindgen` build script) plus **`mesa-vulkan-drivers` & `libvulkan1`**
+   (enabling Broadcom **`V3DV` hardware Vulkan** on Raspberry Pi 4/5 via
+   `/dev/dri/renderD128` alongside `apexos-rs-ui`'s KMS display + Mesa
+   `lavapipe` CPU Vulkan fallback for Visual Forge Mk2 `wgpu 30`), clones/pulls
+   `Imaginarium-RS` beside the ApexOS-RS clone, builds `imaginarium-cli`
+   (headless — the GPL slint app is never built), and installs
    `/usr/local/bin/imaginarium`;
-2. creates the `imaginarium` system user + `/var/lib/imaginarium`, best-effort
-   `ffmpeg` (video-craft renders);
+2. creates the `imaginarium` system user (`video` + `render` groups) +
+   `/var/lib/imaginarium` (+ `/var/lib/imaginarium/cache` for Mesa Vulkan shader
+   caches under `ProtectSystem=strict`), plus `ffmpeg` (video-craft renders);
 3. seeds `/etc/imaginarium/env` with a minted `IMAGINARIUM_TOKEN` (never
-   overwritten) and an empty `XAI_API_KEY=` slot;
+   overwritten) and optional `XAI_API_KEY=` / `GEMINI_API_KEY=` / `FAL_KEY=` slots;
 4. mirrors `IMAGINARIUM_URL` + `IMAGINARIUM_TOKEN` into `/etc/agentd/env`
    (seed-if-absent) — the MCP proxy inherits them **only as the `imaginarium`
-   plugin** (`env_clear` + id-gated extra inherit; finding 11); the kiosk
-   UI reads the same file;
-5. installs `deploy/imaginarium.service` — but **enables it, and registers the
-   MCP plugin block, only when an `XAI_API_KEY` is present** (INSTALLED vs
-   ACTIVE). A keyless `imaginarium serve` refuses to start, and a dead plugin
-   would hand the agent ten dead tools.
+   plugin** (`env_clear` + id-gated extra inherit; finding 11);
+5. installs and enables `deploy/imaginarium.service` + appends the MCP plugin
+   block immediately — **`$0` local Audio Forge Mk2, Visual Forge Mk2, Craft,
+   Tier-0 Video QA, and LAN Screening Room work out of the box with zero cloud
+   API keys** (including on Raspberry Pi 4 & Pi 5!).
 
-**Activating a keyless node:** add the key to `/etc/imaginarium/env`, then re-run
-`apexos-update` (or `systemctl enable --now imaginarium` + uncomment/append the
-plugin block by hand). The install summary prints exactly this hint.
+**Adding cloud generation keys later:** add `XAI_API_KEY` and/or `GEMINI_API_KEY`
+to `/etc/imaginarium/env`, then run `sudo systemctl restart imaginarium` (no
+rebuild required). Unconfigured cloud providers return an honest `503` missing-key
+diagnostic while all local Forge/Craft tools run normally.
 
 Best-effort like occipital: a clone/build failure warns and continues; the next
 `apexos-update` retries.
 
 ## The agent's tools (MCP, policy-gated)
 
-`imaginarium mcp` in proxy mode exposes eleven tools (`imaginarium_craft_video`
-joined with the studio craft arc — local ffmpeg assembly, policy allow);
-`config/policy.toml` seeds
+`imaginarium mcp` in proxy mode exposes 48 tools across Audio Forge Mk2, Visual
+Forge Mk2, Craft, Video QA, Screening Room, and multi-provider cloud image/video/audio
+generation; `config/policy.toml` seeds
 explicit rules (live nodes gain them via `sync_policy_rules` on the next
 `apexos-update`):
 
 | Tool | Rule | Why |
 |------|------|-----|
 | `imaginarium_models` / `_estimate` / `_job_status` / `_job_wait` / `_jobs_list` | `allow` | free reads |
-| `imaginarium_image_generate` / `_image_edit` | `allow` | cents per image (~$0.02–0.05); estimate first when unsure |
-| `imaginarium_video_generate` / `_video_edit` / `_video_extend` | `ask` | dollars per clip (~$0.05–0.08/s) — the `web_submit` footing; flip to `allow` per node once trusted |
+| `imaginarium_forge_*` (except `_plugin_load`) / `imaginarium_visual_*` (except `_io`) / `imaginarium_craft_*` / `imaginarium_video_qa` / `imaginarium_review_*` / `imaginarium_analyze_audio` / `imaginarium_slice_audio` / `imaginarium_extract_frame` / `imaginarium_import_media` | `allow` | `$0` local DSP, headless `wgpu` shaders, `ffmpeg`/SVG/Blender craft & Screening Room |
+| `imaginarium_forge_plugin_load` / `imaginarium_visual_io` | `ask` | loads external CLAP `.clap` DSP binaries or drives LAN OSC/Art-Net/sACN/WLED lighting |
+| `imaginarium_image_generate` / `_image_edit` / `_image_decompose` / `_image_upscale` | `allow` | cents per image (~$0.02–0.05); estimate first when unsure |
+| `imaginarium_video_generate` / `_video_edit` / `_video_extend` / `imaginarium_music_generate` / `imaginarium_sfx_generate` / `imaginarium_speech_generate` | `ask` | spend-heavy cloud verbs — the `web_submit` footing; flip to `allow` per node once trusted |
 
 Results carry the job id, status, and asset URLs on the node
 (`/v1/library/{id}/content`). The proxy client is per-call, so agentd never

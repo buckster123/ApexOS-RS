@@ -1,18 +1,21 @@
 [Unit]
-Description=Imaginarium fat node (xAI Imagine gateway — image/video generation)
-# The ONE process that holds XAI_API_KEY. agentd's MCP proxy plugin and the UI
-# reach it over loopback :8791 with the LAN token — never the key. Node-local by
-# design for now; to serve the whole colony later, widen --bind (the token gate
-# already refuses a non-loopback bind without auth, same posture as agentd).
+Description=Imaginarium Mk2 studio node (Audio/Visual Forge, Craft & BYOK image/video gateway)
+# The ONE process that holds upstream cloud keys (XAI_API_KEY / GEMINI_API_KEY / FAL_KEY)
+# when configured; runs $0 local Audio Forge Mk2, Visual Forge Mk2 (headless wgpu Vulkan
+# via /dev/dri/renderD128 V3DV or lavapipe), Craft, Tier-0 Video QA & Screening Room even
+# without cloud keys. agentd's MCP proxy plugin and ui-slint reach it over loopback :8791
+# with IMAGINARIUM_TOKEN — never upstream API keys.
 After=network.target
 
 [Service]
 User=imaginarium
 Group=imaginarium
-# Library + jobs DB + token store all live under the data home.
+# Library + jobs DB + token store + Mesa Vulkan/wgpu shader caches live under /var/lib/imaginarium.
 Environment=IMAGINARIUM_HOME=/var/lib/imaginarium
-# XAI_API_KEY + IMAGINARIUM_TOKEN. Deliberately NOT the `-` (optional) form:
-# this file is load-bearing — without it the node is misconfigured, fail loudly.
+Environment=HOME=/var/lib/imaginarium
+Environment=XDG_CACHE_HOME=/var/lib/imaginarium/cache
+# IMAGINARIUM_TOKEN (+ optional XAI_API_KEY / GEMINI_API_KEY / FAL_KEY). Deliberately
+# NOT the `-` (optional) form: without it the node is misconfigured, fail loudly.
 EnvironmentFile=/etc/imaginarium/env
 ExecStart=/usr/local/bin/imaginarium serve --bind 127.0.0.1:8791
 StandardOutput=journal
